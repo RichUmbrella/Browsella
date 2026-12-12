@@ -1707,6 +1707,7 @@ struct Shell {
     /// When the popover was last shown: the page-focus close waits until
     /// the popover's own focus request has landed (as ext_opened_at).
     popover_shown_at: std::cell::Cell<Option<std::time::Instant>>,
+    ext_had_focus: std::cell::Cell<bool>,
     /// A ResizeExtPopup content report has arrived for the current popup
     /// (its page exists and has measured itself); never show before it.
     ext_ready: std::cell::Cell<bool>,
@@ -2562,6 +2563,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         self.ext_anchor_right.set(x.map(|cx| self.window.size().width - cx));
         self.ext_opened_at.set(Some(std::time::Instant::now()));
         self.ext_ready.set(false);
+        self.ext_had_focus.set(false);
         self.ext_shown.set(false);
         self.ext_gen.set(self.ext_gen.get() + 1);
         self.ext_popup_y = y;
@@ -2920,8 +2922,13 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     /// the resulting focus change on the next bridge poll (<=250ms).
     fn ext_outside_focused(&self) -> bool {
         let Some(ext) = &self.ext_popup else { return false };
-        if !self.ext_shown.get() || View::from(ext).has_focus() != 0 { return false; }
+        if !self.ext_shown.get() { return false; }
+        if View::from(ext).has_focus() != 0 { self.ext_had_focus.set(true); return false; }
         if self.ext_opened_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) { return false; }
+        // Focus never reached the popup (e.g. the opening click also activated
+        // the window): the toolbar still holding focus is not an outside click,
+        // only a page click is. Closing here made Bitwarden flash and vanish.
+        if !self.ext_had_focus.get() { return self.tab_focused(); }
         let Some(focused) = self.window.focused_view() else { return false };
         let mut ext_view = View::from(ext);
         focused.is_same(Some(&mut ext_view)) == 0
@@ -5176,7 +5183,7 @@ wrap_window_delegate! {
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
                 popover_x: None, popover_w: None, popover_y: None, omni_query: String::new(), omni_open: false, omni_index: -1,
                 ext_popup: None, ext_popup_overlay: None, ext_popup_dir: None, ext_popup_x: 0, ext_popup_y: None, ext_corner_rect: std::cell::Cell::new(None), ext_bounds_key: std::cell::Cell::new(-1),
-                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), ext_ready: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
+                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), ext_had_focus: std::cell::Cell::new(false), ext_ready: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
                 retired_ext_popups: Vec::new(),
                 content_panel, content_layout,
                 tabs: Vec::new(), tab_overlays: Vec::new(), active, split_id: None, split_left: None, private: self.private, style: self.style,
