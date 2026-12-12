@@ -2845,7 +2845,19 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         }
         let find = |id| self.tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id));
         match command {
-            Command::State => {},
+            Command::State => {
+                // A finished install/open message is feedback, not state: it
+                // otherwise stayed as the button label on every later page.
+                thread_local! { static SEEN: RefCell<Option<((String, String), std::time::Instant)>> = const { RefCell::new(None) }; }
+                let expired = SEEN.with_borrow_mut(|seen| match &self.web_app_status {
+                    Some(status) if status.0 != "installing" => match seen {
+                        Some((s, at)) if s == status => at.elapsed().as_secs() >= 8,
+                        _ => { *seen = Some((status.clone(), std::time::Instant::now())); false }
+                    },
+                    _ => { *seen = None; false }
+                });
+                if expired { self.web_app_status = None; }
+            }
             Command::ClearHistory => {
                 self.history.clear();
                 refresh_top_sites(&self.history);
@@ -4882,12 +4894,18 @@ wrap_window_delegate! {
             // desktop entry); the browser itself keeps the umbrella logo.
             let app_icon_image = |host: &WindowHost| -> Option<Image> {
                 if host.app_name.is_none() { return None; }
-                let slug = web_app_slug(host.urls.first()?);
-                let path = user_data_home()?.join(format!("icons/hicolor/512x512/apps/browsella-app-{slug}.png"));
-                let bytes = std::fs::read(path).ok()?;
+                // The installed icon under this app's identity, largest raster
+                // first (icon_dir_size files a 192px icon under 128x128).
+                let class = app_window_class();
+                let icons = user_data_home()?.join("icons/hicolor");
+                let bytes = web_app::ICON_SIZES.iter().rev()
+                    .find_map(|s| std::fs::read(icons.join(format!("{s}x{s}/apps/{class}.png"))).ok())?;
                 let image = image_create()?;
                 let ok = if bytes.starts_with(b"\x89PNG") {
-                    image.add_png(1.0, Some(&bytes))
+                    // X11 drops a 512px _NET_WM_ICON (the window had none): add
+                    // it as the high-DPI form of a 128 DIP icon (IHDR width).
+                    let width = bytes.get(16..20).map_or(128, |w| u32::from_be_bytes([w[0], w[1], w[2], w[3]]));
+                    image.add_png((width as f32 / 128.0).max(1.0), Some(&bytes))
                 } else {
                     image.add_jpeg(1.0, Some(&bytes))
                 };
