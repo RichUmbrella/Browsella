@@ -461,7 +461,9 @@ pub fn resolve_download(id: u32, allow: bool) -> Option<()> {
         let item = items.get_mut(&id)?;
         if let Some(start) = item.start.take() {
             item.state = if allow { "saving" } else { "cancelled" };
-            Some((Some(start), None, item.name.clone()))
+            // A denied download also cancels through its update callback if
+            // CEF already reported one (Chrome style starts it early).
+            Some((Some(start), if allow { None } else { item.controls.take() }, item.name.clone()))
         } else if !allow && matches!(item.state, "downloading" | "paused") {
             item.state = "cancelling";
             Some((None, item.controls.take(), String::new()))
@@ -478,9 +480,10 @@ pub fn resolve_download(id: u32, allow: bool) -> Option<()> {
                 start.cont(None, 1);
             }
         } else {
-            // Denied at the prompt: complete the callback or CEF hangs the
-            // download pending forever.
-            start.cont(None, 0);
+            // Denied: destroying the callback unexecuted cancels the download
+            // (cef_download_handler_capi.h). cont(None, 0) would save it to
+            // the default directory instead.
+            drop(start);
         }
     }
     if let Some(controls) = controls { controls.cancel(); }
