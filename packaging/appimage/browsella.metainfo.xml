@@ -21,4 +21,7 @@
     <category>Network</category>
     <category>WebBrowser</category>
   </categories>
+  <releases>
+    <release version="0.2.0" date="2026-12-13"/>
+  </releases>
 </component>

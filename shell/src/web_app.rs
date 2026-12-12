@@ -254,7 +254,9 @@ pub fn slug(id: &str) -> String {
     let mut raw = u.host_str().unwrap_or("app").to_owned();
     if let Some(port) = u.port() { raw.push_str(&format!("-{port}")); }
     raw.push_str(u.path());
-    if let Some(q) = u.query() { raw.push('-'); raw.push_str(q); }
+    // Tracking parameters (Spotify's ?utm_source=pwa_install) are not identity.
+    let q: Vec<&str> = u.query().unwrap_or("").split('&').filter(|kv| !kv.is_empty() && !kv.starts_with("utm_")).collect();
+    if !q.is_empty() { raw.push('-'); raw.push_str(&q.join("&")); }
     let mut s = String::new();
     for c in raw.chars() {
         if c.is_ascii_alphanumeric() { s.push(c.to_ascii_lowercase()); }
@@ -466,6 +468,8 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.len() <= 48 && valid_slug(&a) && valid_slug(&b));
         assert_eq!(slug("https://a.example/?app=mail"), "a-example-app-mail");
+        assert_eq!(slug("https://open.spotify.com/?utm_source=pwa_install"), "open-spotify-com");
+        assert_eq!(slug("https://x.com/?utm_source=homescreen&utm_medium=shortcut"), "x-com");
     }
 
     #[test]
