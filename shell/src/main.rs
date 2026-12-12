@@ -29,6 +29,18 @@ const EXT_POPUP_HEIGHT_PREFIX: &str = "__BROWSELLA_EXT_POPUP_HEIGHT__";
 const WEBSTORE_PREFIX: &str = "__BROWSELLA_WEBSTORE_INSTALL__";
 const POPOVER_KINDS: [&str; 7] = ["more", "extensions", "bookmarks", "history", "downloads", "suggestions", "siteinfo"];
 static CHROME_HEIGHT: AtomicI32 = AtomicI32::new(112);
+/// Window close passes; can_close closes the browsers first (see there).
+static CLOSE_ATTEMPTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static COOKIES_FLUSHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A private window's throwaway profile, removed on exit.
+static PRIVATE_PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+wrap_completion_callback! {
+    struct CookiesFlushed;
+    impl CompletionCallback {
+        fn on_complete(&self) { COOKIES_FLUSHED.store(true, Ordering::Relaxed); }
+    }
+}
 static HEADER_HEIGHT: AtomicI32 = AtomicI32::new(112);
 /// Collapsed toolbar bottom (last non-full-height header measurement).
 /// Popovers/ext-popup anchor below the toolbar even while a full-height
@@ -4656,6 +4668,9 @@ fn normalize_origin(raw: &str) -> Option<String> {
 fn web_url(input: &str) -> Option<Url> {
     let parsed = Url::parse(input).ok().filter(|url| matches!(url.scheme(), "http" | "https"));
     let url = if let Some(url) = parsed { url } else {
+        // Another scheme (browsella://start/) is not a host: "https://browsella://…"
+        // parses as host "browsella" with an empty port.
+        if input.contains("://") { return None; }
         // Typed without a scheme: https, except plain http for localhost and IP addresses, as Chrome does.
         let mut url = Url::parse(&format!("https://{input}")).ok()?;
         let local = match url.host() {
@@ -4786,11 +4801,7 @@ wrap_window_delegate! {
                 // Web-app windows get their own WM_CLASS (matching the
                 // desktop entry's StartupWMClass) so the taskbar/app grid
                 // group and badge them with the site's icon, not ours.
-                let class = app_window_class();
-                p.wayland_app_id = class.as_str().into();
-                p.wm_class_class = class.as_str().into();
-                p.wm_class_name = class.as_str().into();
-                p.wm_role_name = "browsella".into();
+                set_window_identity(p);
                 1
             } else { 0 }
         }
@@ -4799,7 +4810,46 @@ wrap_window_delegate! {
         fn can_resize(&self, _window: Option<&mut Window>) -> i32 { 1 }
         fn can_maximize(&self, _window: Option<&mut Window>) -> i32 { 1 }
         fn can_minimize(&self, _window: Option<&mut Window>) -> i32 { 1 }
-        fn can_close(&self, _window: Option<&mut Window>) -> i32 { 1 }
+        fn can_close(&self, window: Option<&mut Window>) -> i32 {
+            // Close every browser before the window, CEF's documented order.
+            // Tearing the window down with browsers attached crashed in
+            // Browser::~Browser (UnownedUserDataHost CHECK) on every quit:
+            // a core dump, unflushed cookies, and Chromium crash-restore
+            // windows on the next start. Save the session first, while the
+            // tabs still have their URLs.
+            let Some(window) = window else { return 1 };
+            let attempt = CLOSE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+            let pending = SHELL.with_borrow_mut(|slot| {
+                let Some(shell) = slot else { return false };
+                if attempt == 0 {
+                    reader_view::close();
+                    shell.close_ext_popup();
+                    let _ = shell.dispatch(Command::State);
+                    shell.save_session(true);
+                    // on_window_destroyed exits without CEF shutdown, so the
+                    // cookie store must be on disk before the window goes.
+                    match cookie_manager_get_global_manager(None) {
+                        Some(cookies) if cookies.flush_store(Some(&mut CookiesFlushed::new())) != 0 => {}
+                        _ => COOKIES_FLUSHED.store(true, Ordering::Relaxed),
+                    }
+                }
+                let mut pending = !COOKIES_FLUSHED.load(Ordering::Relaxed);
+                for view in shell.tabs.iter().chain(shell.popover.iter()).chain(std::iter::once(&shell.chrome)) {
+                    if let Some(host) = view.browser().and_then(|b| b.host()) {
+                        if host.try_close_browser() == 0 { pending = true; }
+                    }
+                }
+                pending
+            });
+            drain_pending();
+            // shortcut: a page that never finishes closing (hung unload) gets
+            // the old immediate window close after ~5 s.
+            if pending && attempt < 100 {
+                post_delayed_task(ThreadId::UI, Some(&mut PerformWindowAction::new(window.clone(), WindowAction::Close)), 50);
+                return 0;
+            }
+            1
+        }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
             // Web-app windows carry the site's icon (installed beside the
@@ -5099,6 +5149,8 @@ wrap_window_delegate! {
         fn on_window_closing(&self, _window: Option<&mut Window>) {
             reader_view::close();
             SHELL.with_borrow_mut(|slot| {
+                // can_close already saved while the tabs were alive.
+                if CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 { return; }
                 if let Some(shell) = slot {
                     shell.close_ext_popup();
                     let _ = shell.dispatch(Command::State);
@@ -5111,6 +5163,15 @@ wrap_window_delegate! {
         fn on_window_destroyed(&self, _unused: Option<&mut Window>) {
             SHELL.with_borrow_mut(|slot| { slot.take(); });
             drain_pending();
+            // Every browser is closed, the session saved and cookies flushed
+            // (can_close). Exit now: the pinned CEF 156 next runs
+            // BrowserManagerService::DeleteBrowser, whose Browser::~Browser
+            // hits an UnownedUserDataHost CHECK (SIGTRAP, core dump) on
+            // every Chrome-style window close.
+            if CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 {
+                if let Some(dir) = PRIVATE_PROFILE.get() { let _ = std::fs::remove_dir_all(dir); }
+                std::process::exit(0);
+            }
             quit_message_loop();
             // CEF shutdown() can hang indefinitely when an extension
             // service-worker browser outlives the window: the process then
@@ -5130,6 +5191,24 @@ wrap_window_delegate! {
 /// WM_CLASS / Wayland app-id for this process's windows: the installed
 /// app's desktop id (browsella-app-<slug>, same as its desktop file name
 /// and StartupWMClass), else Browsella's own.
+/// Fill a window's WM_CLASS / app-id / role with app_window_class().
+/// cef-rs 156 writes struct out-params back to CEF only for borrowed
+/// strings (string.rs `From<CefStringUtf16> for _cef_string_utf16_t`):
+/// an owned CefString becomes empty, so every window had no WM_CLASS.
+/// Hand CEF strings it allocated itself; it frees them with their dtor.
+pub(crate) fn set_window_identity(p: &mut LinuxWindowProperties) {
+    fn cef_allocated(s: &str) -> CefString {
+        let mut raw: cef::sys::_cef_string_utf16_t = unsafe { std::mem::zeroed() };
+        unsafe { cef::sys::cef_string_utf8_to_utf16(s.as_ptr().cast(), s.len(), &mut raw) };
+        CefString::from(raw)
+    }
+    let class = app_window_class();
+    p.wayland_app_id = cef_allocated(&class);
+    p.wm_class_class = cef_allocated(&class);
+    p.wm_class_name = cef_allocated(&class);
+    p.wm_role_name = cef_allocated("browsella");
+}
+
 fn app_window_class() -> String {
     APP_IDENTITY.get().map_or_else(|| "browsella".to_owned(), |app| web_app::class_for(&app.slug))
 }
@@ -5336,6 +5415,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 0 {
         std::process::exit(get_exit_code());
     }
+    if private && profile.file_name().is_some_and(|n| n.to_string_lossy().starts_with("private-")) {
+        let _ = PRIVATE_PROFILE.set(profile.clone());
+    }
     run_message_loop();
     shutdown();
     if private && profile.file_name().is_some_and(|n| n.to_string_lossy().starts_with("private-")) {
@@ -5363,6 +5445,14 @@ fn sweep_private_profiles(root: &std::path::Path, alive: impl Fn(u32) -> bool) -
 #[cfg(test)]
 mod import_decrypt_tests {
     use super::*;
+
+    #[test]
+    fn web_url_rejects_other_schemes() {
+        assert!(web_url("browsella://start/").is_none());
+        assert!(web_url("chrome-extension://abc/popup.html").is_none());
+        assert_eq!(web_url("example.com").unwrap().as_str(), "https://example.com/");
+        assert_eq!(web_url("localhost:3000").unwrap().as_str(), "http://localhost:3000/");
+    }
 
     #[test]
     fn tab_menu_kind_parses_strictly() {

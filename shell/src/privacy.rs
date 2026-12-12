@@ -37,6 +37,10 @@ pub fn apply_preferences(preferences: &PreferenceManager) {
     }
     // Block third-party cookies (1 = kBlockThirdParty) like Helium's default.
     set(preferences, "profile.cookie_controls_mode", |value| value.set_int(1));
+    // Browsella restores its own tabs (browsella-session.json). Chromium's
+    // restore (1 = last session) reopened native "… - Chromium" windows with
+    // a foreign WM_CLASS after any unclean exit; 5 = no startup pages.
+    set(preferences, "session.restore_on_startup", |value| value.set_int(5));
     // WebRTC uses only the default public interface: calls work, local IPs stay hidden.
     set(preferences, "webrtc.ip_handling_policy", |value| value.set_string(Some(&"default_public_interface_only".into())));
 }

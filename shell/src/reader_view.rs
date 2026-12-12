@@ -160,11 +160,7 @@ wrap_window_delegate! {
             if let Some(p) = properties {
                 // Group with the window that opened it (an installed app's
                 // Reader belongs under that app's icon).
-                let class = crate::app_window_class();
-                p.wayland_app_id = class.as_str().into();
-                p.wm_class_class = class.as_str().into();
-                p.wm_class_name = class.as_str().into();
-                p.wm_role_name = "browsella".into();
+                crate::set_window_identity(p);
                 1
             } else { 0 }
         }
