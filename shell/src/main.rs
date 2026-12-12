@@ -8,6 +8,7 @@ mod page_traits;
 mod content_requests;
 mod extensions;
 mod session;
+mod web_app;
 use session::{Session, StartAppearance, Visit};
 use cef::{rc::*, wrapper::{byte_read_handler::{ByteReadHandler, ByteStream}, message_router::*, stream_resource_handler::StreamResourceHandler}, *};
 use serde::{Deserialize, Serialize};
@@ -245,6 +246,12 @@ enum Pending {
     /// A permission prompt decision to persist (resolve runs inside dispatch,
     /// where SHELL is already mutably borrowed — defer the mutation).
     PersistPermission { origin: String, kind: String, allow: bool },
+    /// Install worker finished (JSON payload, see finish_web_app_install).
+    WebAppInstalled(String),
+    /// A second launch of this installed app (pin, launcher, shortcut
+    /// action): focus the window, and open the shortcut URL if it differs
+    /// from the app's start URL.
+    AppRelaunch(Option<String>),
 }
 
 thread_local! {
@@ -284,6 +291,33 @@ fn open_popup_as_tab(target_url: Option<&CefString>, disposition: WindowOpenDisp
     1
 }
 
+/// This process's installed-app identity (app windows only), set once in
+/// main() from --browsella-app-id/-url/-scope.
+struct AppIdentity { slug: String, start_url: String, scope: String }
+static APP_IDENTITY: std::sync::OnceLock<AppIdentity> = std::sync::OnceLock::new();
+
+/// Should a top-level navigation from `from` to `to` leave the app window
+/// for a normal Browsella tab? Only user-initiated, non-redirect moves from
+/// inside the app's scope to another web page outside it. Redirects and
+/// script navigations stay, so sign-in flows through identity providers
+/// (and their redirects back) complete inside the app.
+fn app_leaves_scope(scope: &str, from: &str, to: &str, gesture: bool, redirect: bool) -> bool {
+    gesture && !redirect && web_url(to).is_some()
+        && (from.is_empty() || web_app::in_scope(scope, from))
+        && !web_app::in_scope(scope, to)
+}
+
+/// Open a URL in the main Browsella profile: a running instance takes it
+/// as a new tab (on_already_running_app_relaunch), otherwise it starts.
+fn open_in_browser(url: &str) -> bool {
+    let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
+        .or_else(|| std::env::current_exe().ok()) else { return false };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--ozone-platform=x11").arg(url)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    spawn_detached(&mut cmd)
+}
+
 fn defer(event: Pending) {
     PENDING.with_borrow_mut(|queue| queue.push(event));
     drain_pending();
@@ -321,6 +355,16 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                     }
                     shell.show_active();
                     shell.tabs[first].request_focus();
+                }
+            }
+            if shell.window.is_minimized() != 0 { shell.window.restore(); }
+            shell.window.activate();
+        }
+        Pending::WebAppInstalled(payload) => shell.finish_web_app_install(&payload),
+        Pending::AppRelaunch(url) => {
+            if let Some(url) = url.filter(|u| APP_IDENTITY.get().is_some_and(|app| *u != app.start_url && web_app::in_scope(&app.scope, u))) {
+                if let Some(frame) = shell.tabs.get(shell.active).and_then(|t| t.browser()).and_then(|b| b.main_frame()) {
+                    frame.load_url(Some(&url.as_str().into()));
                 }
             }
             if shell.window.is_minimized() != 0 { shell.window.restore(); }
@@ -1042,6 +1086,13 @@ wrap_task! {
 }
 
 wrap_task! {
+    struct WebAppInstalled { payload: String }
+    impl Task {
+        fn execute(&self) { defer(Pending::WebAppInstalled(self.payload.clone())); }
+    }
+}
+
+wrap_task! {
     struct NotifyInstallProgress;
     impl Task {
         fn execute(&self) {
@@ -1642,6 +1693,8 @@ struct Shell {
     /// the window title and the UI hides browser chrome), else None.
     app_name: Option<String>,
     web_apps: Vec<session::WebApp>,
+    /// Last web-app install outcome for the UI: (installing|installed|error, text).
+    web_app_status: Option<(String, String)>,
     passwords: Vec<session::StoredPassword>,
     passwords_path: Option<PathBuf>,
     zoom_by_origin: std::collections::BTreeMap<String, i32>,
@@ -2409,106 +2462,118 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         Some(())
     }
 
-    /// Install the active tab's site as a web app: desktop entry + icon in
-    /// the user data dirs, a session record, and launch its app window now
-    /// (own profile via --browsella-app-url, see main()).
+    /// Install the active tab's site as a web app. The plan comes from the
+    /// manifest Chromium itself fetched from the page's `<link rel=manifest>`
+    /// (page_traits), falling back to page metadata. Icon download, desktop
+    /// entry and icon files run on a worker thread; the record, session and
+    /// app launch happen back on the UI thread (Pending::WebAppInstalled).
     fn install_web_app(&mut self) -> Option<()> {
+        if self.web_app_status.as_ref().is_some_and(|(state, _)| state == "installing") { return Some(()); }
         let tab = self.tabs.get(self.active)?.clone();
         let browser = tab.browser()?;
         let url = CefString::from(&browser.main_frame()?.url()).to_string();
-        let parsed = web_url(&url)?;
-        let canonical = parsed.to_string();
-        let host = parsed.host_str().unwrap_or("app").to_owned();
-        let title = TITLES.with_borrow(|titles| titles.get(&browser.identifier()).cloned())
-            .map(|t| t.trim().chars().take(60).collect::<String>())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| host.clone());
-        let origin = format!("{}://{}", parsed.scheme(), parsed.authority());
-        let manifest = manifest_info(&origin);
-        let title = manifest.name.clone().unwrap_or(title);
-        let launch_url = manifest.start_url.clone().unwrap_or_else(|| canonical.clone());
-        let slug = web_app_slug(&launch_url);
-        // Desktop-entry executable: the AppImage path when running from
-        // one (current_exe would be the volatile mount copy).
-        let exe = std::env::var_os("APPIMAGE").map(PathBuf::from)
-            .filter(|p| p.is_file())
+        if web_url(&url).is_none() {
+            self.web_app_status = Some(("error".into(), "Only web pages can be installed as apps.".into()));
+            return None;
+        }
+        let (manifest_raw, mut meta) = page_traits::install_info(&browser).unwrap_or_default();
+        if meta.title.trim().is_empty() {
+            meta.title = TITLES.with_borrow(|titles| titles.get(&browser.identifier()).cloned()).unwrap_or_default();
+        }
+        let manifest = manifest_raw.as_ref().and_then(|(murl, data)| web_app::parse_manifest(murl, &url, data));
+        let Some(mut plan) = web_app::plan(&url, manifest.as_ref(), &meta) else { return None };
+        // Reinstalling an app recorded under an older slug keeps that slug
+        // (and with it the signed-in profile and pinned launcher).
+        if let Some(existing) = self.web_apps.iter().find(|a| a.url == plan.start_url || a.slug == plan.slug) {
+            plan.slug = existing.slug.clone();
+        }
+        if !self.web_apps.iter().any(|a| a.slug == plan.slug) && self.web_apps.len() >= 64 {
+            self.web_app_status = Some(("error".into(), "You have 64 apps installed. Remove one to install another.".into()));
+            return None;
+        }
+        // Desktop-entry executable: the AppImage path when running from one
+        // (current_exe would be the volatile mount copy).
+        let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
             .or_else(|| std::env::current_exe().ok())?;
-        let data_home = user_data_home()?;
-        let apps_dir = data_home.join("applications");
-        let icons_dir = data_home.join("icons/hicolor/512x512/apps");
-        std::fs::create_dir_all(&apps_dir).ok()?;
-        std::fs::create_dir_all(&icons_dir).ok()?;
-        // Icon: the site's own icon — web app manifest first, then the
-        // fetched favicon (converted to PNG when needed), else our logo.
-        // Desktop icon themes need PNG files.
-        let icon_path = icons_dir.join(format!("browsella-app-{slug}.png"));
-        let favicon = favicon_for(browser.identifier())
-            .or_else(|| HOST_FAVICONS.lock().ok().and_then(|m| m.get(&host).cloned()));
-        let favicon_png = favicon.as_deref()
-            .and_then(|d| d.strip_prefix("data:"))
-            .and_then(|rest| rest.split_once(','))
-            .and_then(|(_, b64)| extensions::base64_decode(b64))
-            .and_then(|bytes| raster_to_png(&bytes));
-        match manifest.icon_png.clone().or(favicon_png) {
-            Some(bytes) => { std::fs::write(&icon_path, bytes).ok()?; }
-            None => {
-                let logo = std::env::current_exe().ok()?.parent()?.join("ui/media/logo.png");
-                std::fs::copy(&logo, &icon_path).ok()?;
-            }
-        }
-        let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`"));
-        let exec = format!("{} --browsella-app-url={} --browsella-app-name={}", quote(&exe.to_string_lossy()), quote(&launch_url), quote(&title));
-        let actions = if manifest.shortcuts.is_empty() {
-            String::new()
-        } else {
-            format!("Actions={};\n", manifest.shortcuts.iter().enumerate().map(|(i, _)| format!("shortcut-{i}")).collect::<Vec<_>>().join(";"))
+        let favicon = favicon_for(browser.identifier());
+        let Some(data_home) = user_data_home() else {
+            self.web_app_status = Some(("error".into(), "No home directory to install apps into.".into()));
+            return None;
         };
-        let mut desktop = format!("[Desktop Entry]\nType=Application\nName={}\nExec={}\nIcon=browsella-app-{}\nCategories=Network;WebBrowser;\nStartupWMClass=browsella-app-{}\n{}", title.replace('\n', " "), exec, slug, slug, actions);
-        for (i, (shortcut_name, shortcut_url)) in manifest.shortcuts.iter().enumerate() {
-            let shortcut_exec = format!("{} --browsella-app-url={} --browsella-app-name={}", quote(&exe.to_string_lossy()), quote(shortcut_url), quote(shortcut_name));
-            desktop.push_str(&format!("\n[Desktop Action shortcut-{i}]\nName={}\nExec={}\n", shortcut_name.replace('\n', " "), shortcut_exec));
-        }
-        std::fs::write(apps_dir.join(format!("browsella-app-{slug}.desktop")), desktop).ok()?;
-        refresh_desktop_databases(&data_home);
-        let shortcuts: Vec<session::WebAppShortcut> = manifest.shortcuts.iter()
-            .map(|(name, url)| session::WebAppShortcut { name: name.clone(), url: url.clone() }).collect();
-        if let Some(existing) = self.web_apps.iter_mut().find(|a| a.slug == slug) {
-            existing.name = title.clone();
-            existing.url = launch_url.clone();
-            existing.shortcuts = shortcuts;
-        } else if self.web_apps.len() < 64 {
-            self.web_apps.push(session::WebApp { slug: slug.clone(), name: title.clone(), url: launch_url.clone(), shortcuts });
-        }
-        self.save_session(false);
-        let mut cmd = std::process::Command::new(&exe);
-        cmd.arg("--ozone-platform=x11")
-            .arg(format!("--browsella-app-url={launch_url}"))
-            .arg(format!("--browsella-app-name={title}"));
-        if self.style == RuntimeStyle::CHROME { cmd.arg("--browsella-style=chrome"); }
-        if !self.frameless { cmd.arg("--browsella-decorated"); }
-        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        if !spawn_detached(&mut cmd) { return None; }
+        self.web_app_status = Some(("installing".into(), plan.name.clone()));
+        std::thread::spawn(move || {
+            let outcome = write_web_app_files(&data_home, &exe, &plan, favicon.as_deref());
+            let payload = json!({
+                "ok": outcome.is_ok(), "error": outcome.err().unwrap_or_default(),
+                "slug": plan.slug, "name": plan.name, "url": plan.start_url, "scope": plan.scope,
+                "exe": exe.to_string_lossy(),
+                "shortcuts": plan.shortcuts.iter().map(|(n, u)| json!({"name": n, "url": u})).collect::<Vec<_>>(),
+            }).to_string();
+            post_task(ThreadId::UI, Some(&mut WebAppInstalled::new(payload)));
+        });
         Some(())
     }
 
+    /// Worker result for install_web_app (UI thread).
+    fn finish_web_app_install(&mut self, payload: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) else { return };
+        let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
+        let (slug, name, url, scope) = (text("slug"), text("name"), text("url"), text("scope"));
+        if v.get("ok").and_then(|x| x.as_bool()) != Some(true) || !web_app::valid_slug(&slug) {
+            self.web_app_status = Some(("error".into(), format!("Couldn’t install {name}: {}", text("error"))));
+            return;
+        }
+        let shortcuts: Vec<session::WebAppShortcut> = v.get("shortcuts").and_then(|s| s.as_array()).into_iter().flatten()
+            .filter_map(|s| Some(session::WebAppShortcut { name: s.get("name")?.as_str()?.to_owned(), url: s.get("url")?.as_str()?.to_owned() }))
+            .collect();
+        if let Some(existing) = self.web_apps.iter_mut().find(|a| a.slug == slug) {
+            existing.name = name.clone();
+            existing.url = url.clone();
+            existing.shortcuts = shortcuts;
+        } else {
+            self.web_apps.push(session::WebApp { slug: slug.clone(), name: name.clone(), url: url.clone(), shortcuts });
+        }
+        self.save_session(false);
+        // Launch (or, if it is already running, focus) the app window: the
+        // app's own profile turns a second launch into an activation.
+        let mut cmd = std::process::Command::new(text("exe"));
+        cmd.arg("--ozone-platform=x11")
+            .arg(format!("--browsella-app-id={slug}"))
+            .arg(format!("--browsella-app-url={url}"))
+            .arg(format!("--browsella-app-scope={scope}"))
+            .arg(format!("--browsella-app-name={name}"));
+        if self.style == RuntimeStyle::CHROME { cmd.arg("--browsella-style=chrome"); }
+        if !self.frameless { cmd.arg("--browsella-decorated"); }
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        self.web_app_status = Some(if spawn_detached(&mut cmd) {
+            ("installed".into(), name)
+        } else {
+            ("error".into(), format!("{name} was installed but its window couldn’t be opened. Open it from your app launcher."))
+        });
+    }
+
     /// Remove an installed web app: stop its running window, delete its
-    /// desktop entry, icon, and per-app profile storage, drop the record.
+    /// desktop entry, icons, and per-app profile storage, drop the record.
     fn remove_web_app(&mut self, slug: &str) -> Option<()> {
-        if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return None; }
+        if !web_app::valid_slug(slug) { return None; }
         let record = self.web_apps.iter().find(|a| a.slug == slug)?.clone();
+        let id_arg = format!("--browsella-app-id={slug}");
+        let url_arg = format!("--browsella-app-url={}", record.url);
         for entry in std::fs::read_dir("/proc").ok()? {
             let Ok(entry) = entry else { continue };
             let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else { continue };
             if pid as u32 == std::process::id() { continue; }
             let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
-            if String::from_utf8_lossy(&cmdline).contains(&format!("--browsella-app-url={}", record.url)) {
+            // Only the app's browser process (subprocesses carry --type=).
+            let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
+            let has = |needle: &str| args.iter().any(|a| *a == needle.as_bytes());
+            if !args.iter().any(|a| a.starts_with(b"--type=")) && (has(&id_arg) || has(&url_arg)) {
                 let _ = std::process::Command::new("kill").arg(pid.to_string())
                     .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
             }
         }
         if let Some(data_home) = user_data_home() {
-            let _ = std::fs::remove_file(data_home.join(format!("applications/browsella-app-{slug}.desktop")));
-            let _ = std::fs::remove_file(data_home.join(format!("icons/hicolor/512x512/apps/browsella-app-{slug}.png")));
+            remove_web_app_files(&data_home, slug);
             refresh_desktop_databases(&data_home);
         }
         let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
@@ -3578,6 +3643,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             "readerOpenTab": reader_view::open_tab(),
             "installable": traits.0, "article": traits.1,
             "appName": self.app_name, "webApps": self.web_apps,
+            "appInstall": self.web_app_status.as_ref().map(|(state, text)| json!({"state": state, "text": text})),
             "appIcon": self.app_name.as_ref().and_then(|_| favicon_for(active.identifier())
                 .or_else(|| HOST_FAVICONS.lock().ok().and_then(|m| {
                     let url = CefString::from(&active.main_frame()?.url()).to_string();
@@ -4151,7 +4217,7 @@ fn refresh_desktop_databases(data_home: &PathBuf) {
         if spawn_detached(&mut cmd) { break; }
     }
     let mut cmd = std::process::Command::new("gtk-update-icon-cache");
-    cmd.args(["-f", "-t"]).arg(data_home.join("icons"))
+    cmd.args(["-f", "-t"]).arg(data_home.join("icons/hicolor"))
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     spawn_detached(&mut cmd);
 }
@@ -4275,14 +4341,6 @@ fn user_data_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
 }
 
-fn fetch_url_bytes(url: &str) -> Option<Vec<u8>> {
-    let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "4", url])
-        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
-        .output().ok()?;
-    (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
-}
-
 /// Best-effort raster->PNG conversion via python3/PIL when present
 /// (desktop icon themes need PNG; JPEG favicons are common).
 fn raster_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -4297,65 +4355,86 @@ fn raster_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     (out.status.success() && out.stdout.starts_with(b"\x89PNG")).then_some(out.stdout)
 }
 
-struct ManifestInfo {
-    name: Option<String>,
-    start_url: Option<String>,
-    shortcuts: Vec<(String, String)>,
-    icon_png: Option<Vec<u8>>,
+/// Download a web-app icon: bounded size and time, http(s) only, redirects
+/// capped. Runs on the install worker thread, never the UI thread.
+fn fetch_icon_bytes(url: &str) -> Option<Vec<u8>> {
+    if !url.starts_with("https://") && !url.starts_with("http://") { return None; }
+    let out = std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "6", "--max-filesize", "4000000", "--max-redirs", "4", "--proto", "=http,https", "--", url])
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+        .output().ok()?;
+    (out.status.success() && !out.stdout.is_empty() && out.stdout.len() <= 4_000_000).then_some(out.stdout)
 }
 
-/// Web app manifest at the origin root: name, start_url, shortcuts and the
-/// largest raster icon (resolved relative to the manifest URL).
-fn manifest_info(origin: &str) -> ManifestInfo {
-    let mut info = ManifestInfo { name: None, start_url: None, shortcuts: Vec::new(), icon_png: None };
-    for candidate in ["manifest.webmanifest", "manifest.json"] {
-        let murl = format!("{}/{candidate}", origin.trim_end_matches('/'));
-        let Some(bytes) = fetch_url_bytes(&murl) else { continue };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
-        let Ok(base) = Url::parse(&murl) else { continue };
-        info.name = ["short_name", "name"].iter()
-            .find_map(|k| value.get(*k).and_then(|v| v.as_str()))
-            .map(|s| s.trim().chars().take(60).collect::<String>())
-            .filter(|s| !s.is_empty());
-        if let Some(start) = value.get("start_url").and_then(|v| v.as_str()) {
-            if let Ok(resolved) = base.join(start) {
-                if web_url(&resolved.to_string()).is_some() {
-                    info.start_url = Some(resolved.to_string());
-                }
-            }
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+    let head = head.trim_start_matches('\u{feff}').trim_start();
+    (head.starts_with("<svg") || head.starts_with("<?xml")) && String::from_utf8_lossy(bytes).contains("<svg")
+}
+
+/// Every hicolor location an app icon can occupy.
+fn web_app_icon_paths(data_home: &std::path::Path, class: &str) -> Vec<PathBuf> {
+    let hicolor = data_home.join("icons/hicolor");
+    let mut paths: Vec<PathBuf> = web_app::ICON_SIZES.iter()
+        .map(|s| hicolor.join(format!("{s}x{s}/apps/{class}.png"))).collect();
+    paths.push(hicolor.join(format!("scalable/apps/{class}.svg")));
+    paths
+}
+
+fn remove_web_app_files(data_home: &std::path::Path, slug: &str) {
+    let class = web_app::class_for(slug);
+    let _ = std::fs::remove_file(data_home.join(format!("applications/{class}.desktop")));
+    for path in web_app_icon_paths(data_home, &class) { let _ = std::fs::remove_file(path); }
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("bad path")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = path.with_extension("browsella-tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Icon + desktop entry for an installed app (worker thread). The icon is
+/// the best candidate that downloads and decodes: SVG goes to scalable/,
+/// a raster to the hicolor size it actually has (never a 16 px favicon
+/// filed as 512 px). The page favicon is next, a letter tile last.
+fn write_web_app_files(data_home: &std::path::Path, exe: &std::path::Path, plan: &web_app::Plan, favicon: Option<&str>) -> Result<(), String> {
+    let class = web_app::class_for(&plan.slug);
+    for path in web_app_icon_paths(data_home, &class) { let _ = std::fs::remove_file(path); }
+    let hicolor = data_home.join("icons/hicolor");
+    let mut placed = false;
+    for url in plan.icons.iter().take(6) {
+        let Some(bytes) = fetch_icon_bytes(url) else { continue };
+        if looks_like_svg(&bytes) {
+            write_atomic(&hicolor.join(format!("scalable/apps/{class}.svg")), &bytes)?;
+            placed = true;
+            break;
         }
-        if let Some(shortcuts) = value.get("shortcuts").and_then(|v| v.as_array()) {
-            for shortcut in shortcuts.iter().take(4) {
-                let Some(raw_url) = shortcut.get("url").and_then(|v| v.as_str()) else { continue };
-                let Ok(resolved) = base.join(raw_url) else { continue };
-                if web_url(&resolved.to_string()).is_none() { continue; }
-                let name = shortcut.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().chars().take(60).collect::<String>();
-                info.shortcuts.push((if name.is_empty() { resolved.to_string() } else { name }, resolved.to_string()));
-            }
-        }
-        if let Some(icons) = value.get("icons").and_then(|i| i.as_array()) {
-            let mut best: Option<(i64, String)> = None;
-            for icon in icons {
-                let Some(src) = icon.get("src").and_then(|s| s.as_str()) else { continue };
-                let typ = icon.get("type").and_then(|s| s.as_str()).unwrap_or("");
-                if !typ.is_empty() && typ != "image/png" && typ != "image/jpeg" { continue; }
-                let size = icon.get("sizes").and_then(|s| s.as_str())
-                    .and_then(|s| s.split('x').next()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-                if best.as_ref().map_or(true, |(bs, _)| size > *bs) {
-                    best = Some((size, src.to_owned()));
-                }
-            }
-            if let Some((_, src)) = best {
-                if let Ok(icon_url) = base.join(&src) {
-                    if let Some(bytes) = fetch_url_bytes(icon_url.as_str()) {
-                        info.icon_png = raster_to_png(&bytes);
-                    }
-                }
-            }
-        }
-        return info;
+        let Some(png) = raster_to_png(&bytes) else { continue };
+        let Some((w, h)) = web_app::png_size(&png) else { continue };
+        let edge = web_app::icon_dir_size(w.min(h));
+        write_atomic(&hicolor.join(format!("{edge}x{edge}/apps/{class}.png")), &png)?;
+        placed = true;
+        break;
     }
-    info
+    if !placed {
+        let favicon_png = favicon.and_then(|d| d.strip_prefix("data:"))
+            .and_then(|rest| rest.split_once(','))
+            .and_then(|(_, b64)| extensions::base64_decode(b64))
+            .and_then(|bytes| raster_to_png(&bytes));
+        if let Some((png, (w, h))) = favicon_png.and_then(|p| { let size = web_app::png_size(&p)?; Some((p, size)) }) {
+            let edge = web_app::icon_dir_size(w.min(h));
+            write_atomic(&hicolor.join(format!("{edge}x{edge}/apps/{class}.png")), &png)?;
+        } else {
+            let tile = web_app::letter_tile_svg(&plan.name, plan.theme_color.as_deref());
+            write_atomic(&hicolor.join(format!("scalable/apps/{class}.svg")), tile.as_bytes())?;
+        }
+    }
+    let entry = web_app::desktop_entry(&exe.to_string_lossy(), plan);
+    write_atomic(&data_home.join(format!("applications/{class}.desktop")), entry.as_bytes())?;
+    refresh_desktop_databases(&data_home.to_path_buf());
+    Ok(())
 }
 
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
@@ -4650,12 +4729,7 @@ wrap_window_delegate! {
                 // Web-app windows get their own WM_CLASS (matching the
                 // desktop entry's StartupWMClass) so the taskbar/app grid
                 // group and badge them with the site's icon, not ours.
-                let class = if self.app_name.is_some() {
-                    let slug = self.urls.first().map(|u| web_app_slug(u)).unwrap_or_else(|| "app".to_owned());
-                    format!("browsella-{slug}").chars().take(48).collect::<String>()
-                } else {
-                    "browsella".to_owned()
-                };
+                let class = app_window_class();
                 p.wayland_app_id = class.as_str().into();
                 p.wm_class_class = class.as_str().into();
                 p.wm_class_name = class.as_str().into();
@@ -4760,6 +4834,7 @@ wrap_window_delegate! {
                 start_shortcuts: restored.map_or_else(Vec::new, |session| session.start_shortcuts.clone()),
                 app_name: self.app_name.clone(),
                 web_apps: restored.map_or_else(Vec::new, |session| session.web_apps.clone()),
+                web_app_status: None,
                 passwords, passwords_path,
                 zoom_by_origin: restored.map_or_else(std::collections::BTreeMap::new, |session| session.zoom_by_origin.clone()),
                 site_permissions: restored.map_or_else(std::collections::BTreeMap::new, |session| session.site_permissions.clone()),
@@ -4995,6 +5070,13 @@ wrap_window_delegate! {
 
 // A desktop URL is already resolved by the launcher or search provider.
 // Never interpret a switch, a file path or a private browser scheme as a URL.
+/// WM_CLASS / Wayland app-id for this process's windows: the installed
+/// app's desktop id (browsella-app-<slug>, same as its desktop file name
+/// and StartupWMClass), else Browsella's own.
+fn app_window_class() -> String {
+    APP_IDENTITY.get().map_or_else(|| "browsella".to_owned(), |app| web_app::class_for(&app.slug))
+}
+
 fn desktop_urls(args: impl IntoIterator<Item = String>) -> Vec<String> {
     args.into_iter()
         .filter(|arg| arg.split_once("://").is_some_and(|(scheme, _)| {
@@ -5008,6 +5090,15 @@ wrap_browser_process_handler! {
     struct Startup { root: PathBuf, style: RuntimeStyle, frameless: bool, toolbar: ChromeToolbarType, urls: Vec<String>, session_path: Option<PathBuf>, private: bool, loaded_extensions: std::collections::BTreeSet<String>, app_name: Option<String>, restored_session: Option<Session> }
     impl BrowserProcessHandler {
         fn on_already_running_app_relaunch(&self, command_line: Option<&mut CommandLine>, _cwd: Option<&CefString>) -> i32 {
+            if APP_IDENTITY.get().is_some() {
+                // An app window: focus it; a shortcut action names its URL.
+                let url = command_line.and_then(|line| {
+                    let value = CefString::from(&line.switch_value(Some(&"browsella-app-url".into()))).to_string();
+                    web_url(&value).map(|u| u.to_string())
+                });
+                defer(Pending::AppRelaunch(url));
+                return 1;
+            }
             let mut args = CefStringList::new();
             if let Some(line) = command_line { line.arguments(Some(&mut args)); }
             defer(Pending::DesktopLaunch(desktop_urls(args)));
@@ -5115,6 +5206,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|s| s.trim().chars().take(80).collect::<String>())
             .filter(|s| !s.is_empty())
     };
+    // The app id names the profile, desktop entry and window class. Entries
+    // written before ids existed carry only the URL: derive it as before.
+    let app_slug = app_url.as_ref().map(|url| arguments.iter()
+        .find_map(|a| a.strip_prefix("--browsella-app-id="))
+        .filter(|s| web_app::valid_slug(s)).map(str::to_owned)
+        .unwrap_or_else(|| web_app_slug(url)));
+    if let (Some(url), Some(slug)) = (&app_url, &app_slug) {
+        let scope = arguments.iter().find_map(|a| a.strip_prefix("--browsella-app-scope="))
+            .filter(|scope| web_app::in_scope(scope, url)).map(str::to_owned)
+            .unwrap_or_else(|| Url::parse(url).map(|u| format!("{}/", u.origin().ascii_serialization())).unwrap_or_default());
+        let _ = APP_IDENTITY.set(AppIdentity { slug: slug.clone(), start_url: url.clone(), scope });
+    }
     let urls: Vec<String> = match &app_url {
         Some(url) => vec![url.clone()],
         None => arguments.iter().filter(|a| !a.starts_with('-'))
@@ -5125,8 +5228,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let config_root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
         let profile = arguments.iter().find_map(|a| a.strip_prefix("--user-data-dir=")).map(PathBuf::from)
-            .or_else(|| config_root.as_ref().map(|root| match &app_url {
-                Some(url) => root.join("browsella-apps").join(web_app_slug(url)),
+            .or_else(|| config_root.as_ref().map(|root| match &app_slug {
+                Some(slug) => root.join("browsella-apps").join(slug),
                 None => root.join("browsella"),
             }))
             .ok_or("Missing profile directory")?;
@@ -5161,6 +5264,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings {
         root_cache_path: profile.to_string_lossy().as_ref().into(),
         cache_path: if private { CefString::default() } else { profile.to_string_lossy().as_ref().into() },
+        // Keep session-only cookies across restarts (as Chrome does with
+        // session restore and for installed apps); without this, sites that
+        // keep sign-in in a session cookie log out on every close.
+        persist_session_cookies: (!private) as i32,
         no_sandbox: 0,
         // Fallback cleared colour for views that never set their own
         // (CEF's default is white): a slate close to the default theme's
@@ -5226,6 +5333,22 @@ mod import_decrypt_tests {
 #[cfg(test)]
 mod desktop_tests {
     use super::*;
+
+    #[test]
+    fn app_scope_routing_keeps_sign_in_flows_inside_the_app() {
+        let scope = "https://github.com/";
+        // A clicked link to another site leaves for the browser.
+        assert!(app_leaves_scope(scope, "https://github.com/x/y", "https://docs.github.com/en", true, false));
+        // In-scope links, redirects (OAuth/IdP hops) and script navigations stay.
+        assert!(!app_leaves_scope(scope, "https://github.com/x", "https://github.com/notifications", true, false));
+        assert!(!app_leaves_scope(scope, "https://github.com/login", "https://accounts.example/oauth", true, true));
+        assert!(!app_leaves_scope(scope, "https://github.com/login", "https://accounts.example/oauth", false, false));
+        // Once outside scope (mid sign-in), clicks there stay in the window.
+        assert!(!app_leaves_scope(scope, "https://accounts.example/consent", "https://accounts.example/next", true, false));
+        // Non-web targets are not routed to the browser.
+        assert!(!app_leaves_scope(scope, "https://github.com/", "mailto:a@b.example", true, false));
+    }
+
 
     #[test]
     fn popup_fits_both_margins_and_recovers_on_resize() {

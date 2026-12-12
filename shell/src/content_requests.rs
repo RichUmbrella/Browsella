@@ -137,9 +137,17 @@ wrap_request_handler! {
         }
 
         fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
-                            _request: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
-            if frame.is_some_and(|frame| frame.is_main() != 0) {
-                if let Some(browser) = browser { dismiss(browser.identifier()); }
+                            request: Option<&mut Request>, gesture: i32, redirect: i32) -> i32 {
+            let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
+            if let Some(browser) = browser { dismiss(browser.identifier()); }
+            // Installed app windows: a link the user follows out of the
+            // app's scope opens in a normal Browsella tab instead.
+            if let (Some(app), Some(request)) = (super::APP_IDENTITY.get(), request) {
+                let to = CefString::from(&request.url()).to_string();
+                let from = CefString::from(&frame.url()).to_string();
+                if super::app_leaves_scope(&app.scope, &from, &to, gesture != 0, redirect != 0) && super::open_in_browser(&to) {
+                    return 1;
+                }
             }
             0
         }
@@ -155,11 +163,23 @@ wrap_life_span_handler! {
         fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
                            _popup_id: i32, target_url: Option<&CefString>,
                            _target_frame_name: Option<&CefString>, target_disposition: WindowOpenDisposition,
-                           _user_gesture: i32, _popup_features: Option<&PopupFeatures>,
+                           user_gesture: i32, _popup_features: Option<&PopupFeatures>,
                            _window_info: Option<&mut WindowInfo>, _client: Option<&mut Option<Client>>,
                            _settings: Option<&mut BrowserSettings>,
                            _extra_info: Option<&mut Option<DictionaryValue>>,
                            _no_javascript_access: Option<&mut i32>) -> i32 {
+            // App windows: a link opened in a new tab/window that leads out
+            // of scope belongs in the browser. Scripted popups
+            // (NEW_POPUP, e.g. sign-in windows) stay with the app.
+            if let (Some(app), Some(url)) = (super::APP_IDENTITY.get(), target_url) {
+                let url = url.to_string();
+                let tabbed = target_disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB
+                    || target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB
+                    || target_disposition == WindowOpenDisposition::NEW_WINDOW;
+                if tabbed && super::app_leaves_scope(&app.scope, "", &url, user_gesture != 0, false) && super::open_in_browser(&url) {
+                    return 1;
+                }
+            }
             super::open_popup_as_tab(target_url, target_disposition)
         }
     }

@@ -227,8 +227,11 @@ test('Settings search draws a single focus ring around the whole field', async (
   await expect(input).toHaveCSS('outline-style', 'none');
   await expect(field).toHaveCSS('outline-style', 'solid');
   await expect(field).toHaveCSS('outline-width', '2px');
-  await input.fill('default browser');
-  await expect(page.locator('.default-browser')).toBeVisible();
+  // The Default Browser row only renders inside the CEF shell (native);
+  // the preview build filters a section that always exists.
+  await input.fill('liquid glass');
+  await expect(page.locator('.settings-content > section[aria-label="Liquid Glass"]')).toBeVisible();
+  await expect(page.locator('.settings-content > section[aria-label="Backgrounds"]')).toBeHidden();
 });
 
 test('Settings category buttons scroll within Settings on wide and narrow windows', async ({page}) => {

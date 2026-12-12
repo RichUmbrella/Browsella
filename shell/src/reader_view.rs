@@ -158,9 +158,12 @@ wrap_window_delegate! {
     impl WindowDelegate {
         fn linux_window_properties(&self, _window: Option<&mut Window>, properties: Option<&mut LinuxWindowProperties>) -> i32 {
             if let Some(p) = properties {
-                p.wayland_app_id = "browsella".into();
-                p.wm_class_class = "browsella".into();
-                p.wm_class_name = "browsella".into();
+                // Group with the window that opened it (an installed app's
+                // Reader belongs under that app's icon).
+                let class = crate::app_window_class();
+                p.wayland_app_id = class.as_str().into();
+                p.wm_class_class = class.as_str().into();
+                p.wm_class_name = class.as_str().into();
                 p.wm_role_name = "browsella".into();
                 1
             } else { 0 }

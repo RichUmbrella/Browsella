@@ -11,9 +11,13 @@ use std::{cell::RefCell, collections::BTreeMap, time::{Duration, Instant}};
 // Article test in the spirit of Readability's isProbablyReaderable: a few
 // substantial paragraphs and enough prose in the main content.
 const PROBE: &str = "(()=>{const m=!!document.querySelector('link[rel~=\"manifest\"][href]');\
+const meta=n=>{const e=document.querySelector('meta[name=\"'+n+'\"]');return e?(e.content||''):'';};\
+const icons=[...document.querySelectorAll('link[rel~=\"icon\"][href],link[rel~=\"apple-touch-icon\"][href],link[rel~=\"apple-touch-icon-precomposed\"][href]')]\
+.slice(0,32).map(l=>[l.href,l.rel||'',l.getAttribute('sizes')||'',l.type||'']);\
+const info={title:document.title||'',appName:meta('application-name')||meta('apple-mobile-web-app-title'),themeColor:meta('theme-color'),icons};\
 const root=document.querySelector('article,main,[role=main]')||document.body;\
-if(!root)return [m,false];const ps=[...root.querySelectorAll('p')].filter(p=>(p.textContent||'').trim().length>=80);\
-const words=ps.reduce((n,p)=>n+(p.textContent||'').split(/\\s+/).length,0);return [m,ps.length>=3&&words>=250];})()";
+if(!root)return [m,false,info];const ps=[...root.querySelectorAll('p')].filter(p=>(p.textContent||'').trim().length>=80);\
+const words=ps.reduce((n,p)=>n+(p.textContent||'').split(/\\s+/).length,0);return [m,ps.length>=3&&words>=250,info];})()";
 
 #[derive(Default)]
 struct State {
@@ -23,6 +27,12 @@ struct State {
     probes: BTreeMap<(i32, i32), (String, bool)>,
     /// browser id -> (url, Chromium's parsed manifest verdict) for that URL
     manifests: BTreeMap<i32, (String, bool)>,
+    /// browser id -> (page url, manifest url, raw manifest JSON) as Chromium
+    /// fetched it from the page's `<link rel=manifest>` (with the page's
+    /// cookies, redirects followed). Used by install.
+    manifest_data: BTreeMap<i32, (String, String, String)>,
+    /// browser id -> (page url, page metadata) from the probe.
+    metas: BTreeMap<i32, (String, crate::web_app::PageMeta)>,
     observers: BTreeMap<i32, Registration>,
 }
 
@@ -62,6 +72,7 @@ fn manifest_ok(result: &[u8]) -> Option<bool> {
     let value = serde_json::from_slice::<serde_json::Value>(result).ok()?;
     if value.get("url").and_then(|u| u.as_str()).unwrap_or("").is_empty() { return Some(false); }
     let data = value.get("data").and_then(|d| d.as_str()).unwrap_or("");
+    if data.trim().is_empty() { return Some(false); }
     let Ok(manifest) = serde_json::from_str::<serde_json::Value>(data) else { return Some(false) };
     let named = ["name", "short_name"].iter().any(|k| manifest.get(*k).and_then(|v| v.as_str()).is_some_and(|v| !v.trim().is_empty()));
     let icons = manifest.get("icons").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty());
@@ -90,6 +101,7 @@ pub fn get(browser: &Browser) -> (bool, bool) {
 pub fn forget(id: i32) {
     STATE.with_borrow_mut(|s| {
         s.traits.remove(&id); s.observers.remove(&id); s.manifests.remove(&id);
+        s.manifest_data.remove(&id); s.metas.remove(&id);
         s.probes.retain(|(b, _), _| *b != id);
     });
 }
@@ -98,6 +110,24 @@ fn parse(result: &[u8]) -> Option<(bool, bool)> {
     let value = serde_json::from_slice::<serde_json::Value>(result).ok()?;
     let pair = value.pointer("/result/value")?.as_array()?;
     Some((pair.first()?.as_bool()?, pair.get(1)?.as_bool()?))
+}
+
+fn parse_meta(result: &[u8]) -> Option<crate::web_app::PageMeta> {
+    let value = serde_json::from_slice::<serde_json::Value>(result).ok()?;
+    serde_json::from_value(value.pointer("/result/value/2")?.clone()).ok()
+}
+
+/// (manifest url + raw JSON if the page links one, page metadata) for the
+/// page currently shown, or None until the probe for this URL answered.
+pub fn install_info(browser: &Browser) -> Option<(Option<(String, String)>, crate::web_app::PageMeta)> {
+    let url = current_url(browser);
+    let id = browser.identifier();
+    STATE.with_borrow(|s| {
+        let meta = s.metas.get(&id).filter(|m| m.0 == url).map(|m| m.1.clone());
+        let manifest = s.manifest_data.get(&id).filter(|m| m.0 == url).map(|m| (m.1.clone(), m.2.clone()));
+        if meta.is_none() && manifest.is_none() { return None; }
+        Some((manifest, meta.unwrap_or_default()))
+    })
 }
 
 wrap_dev_tools_message_observer! {
@@ -109,7 +139,12 @@ wrap_dev_tools_message_observer! {
             let Some((url, is_manifest)) = STATE.with_borrow_mut(|s| s.probes.remove(&(id, message_id))) else { return; };
             if is_manifest {
                 let verdict = if success != 0 { result.and_then(manifest_ok) } else { None };
+                let raw = (success != 0).then(|| result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())).flatten()
+                    .and_then(|v| Some((v.get("url")?.as_str()?.to_owned(), v.get("data")?.as_str()?.to_owned())))
+                    .filter(|(murl, data)| !murl.is_empty() && !data.trim().is_empty());
                 STATE.with_borrow_mut(|s| {
+                    match raw { Some((murl, data)) => { s.manifest_data.insert(id, (url.clone(), murl, data)); }
+                                None => { s.manifest_data.remove(&id); } }
                     if let Some(ok) = verdict { s.manifests.insert(id, (url.clone(), ok)); }
                     // Refine an answer that already arrived for this URL.
                     if let (Some(ok), Some(t)) = (verdict, s.traits.get_mut(&id).filter(|t| t.0 == url)) { t.1 = ok; }
@@ -117,7 +152,9 @@ wrap_dev_tools_message_observer! {
                 return;
             }
             let traits = if success != 0 { result.and_then(parse) } else { None }.unwrap_or((false, false));
+            let meta = if success != 0 { result.and_then(parse_meta) } else { None };
             STATE.with_borrow_mut(|s| {
+                if let Some(meta) = meta { s.metas.insert(id, (url.clone(), meta)); }
                 let n = s.traits.get(&id).filter(|t| t.0 == url).map_or(0, |t| t.3);
                 // Prefer Chromium's manifest verdict; the <link> check is the fallback.
                 let installable = s.manifests.get(&id).filter(|m| m.0 == url).map_or(traits.0, |m| m.1);
@@ -137,6 +174,13 @@ mod tests {
         assert_eq!(parse(br#"{"result":{"type":"object","value":[false,true]}}"#), Some((false, true)));
         assert_eq!(parse(br#"{"exceptionDetails":{}}"#), None);
         assert_eq!(parse(b"garbage"), None);
+        // The third element carries page metadata for installs.
+        let with_meta = br##"{"result":{"type":"object","value":[true,false,{"title":"T","appName":"","themeColor":"#fff","icons":[["https://a/i.png","apple-touch-icon","180x180",""]]}]}}"##;
+        assert_eq!(parse(with_meta), Some((true, false)));
+        let meta = parse_meta(with_meta).unwrap();
+        assert_eq!(meta.title, "T");
+        assert_eq!(meta.icons[0][2], "180x180");
+        assert!(parse_meta(br#"{"result":{"type":"object","value":[true,false]}}"#).is_none());
     }
 
     #[test]
