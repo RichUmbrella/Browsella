@@ -226,7 +226,8 @@ test('Settings search draws a single focus ring around the whole field', async (
   await expect(input).toHaveCSS('box-shadow', 'none');
   await expect(input).toHaveCSS('outline-style', 'none');
   await expect(field).toHaveCSS('outline-style', 'solid');
-  await expect(field).toHaveCSS('outline-width', '2px');
+  // 2px at UI_SCALE 1.2 snaps to whole device pixels (reads 1.67px).
+  expect(parseFloat(await field.evaluate(el => getComputedStyle(el).outlineWidth))).toBeGreaterThanOrEqual(1.5);
   // The Default Browser row only renders inside the CEF shell (native);
   // the preview build filters a section that always exists.
   await input.fill('liquid glass');

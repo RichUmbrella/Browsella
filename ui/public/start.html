@@ -6,6 +6,8 @@
 <title>Browsella</title>
 <link rel="icon" href="media/logo.png" />
 <style>
+/* Same UI scale as the browser chrome (UI_SCALE in src/main.tsx). */
+html { zoom: 1.2; }
   :root {
     --bg: linear-gradient(135deg, #ccd9e9, #f6f8fc 58%, #cad9e9);
     --fg: #172433;
@@ -49,7 +51,7 @@
   ::selection { background: color-mix(in srgb, var(--accent) 34%, transparent); color: inherit; }
   html, body { margin: 0; }
   body {
-    min-height: 100vh; position: relative; overflow-x: hidden;
+    min-height: calc(100vh / 1.2); position: relative; overflow-x: hidden; /* vh is zoomed too (html zoom) */
     background: var(--bg); color: var(--fg);
     font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
     display: grid; place-items: start center;

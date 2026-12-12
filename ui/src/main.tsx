@@ -120,6 +120,8 @@ function chromeWebStoreId(input: string): string | null {
   } catch { return null; }
 }
 
+const UI_SCALE = 1.2;
+
 function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean; surface: 'chrome' | 'popover'}) {
   const isSurface = surface === 'popover';
   const browser = useSyncExternalStore(bridge.subscribe, bridge.snapshot);
@@ -433,14 +435,14 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       document.documentElement.scrollTop = 0;
       document.body.scrollTop = 0;
       const chrome = document.querySelector('.chrome');
-      const paddingBottom = chrome ? parseFloat(getComputedStyle(chrome).paddingBottom) || 0 : 0;
+      const paddingBottom = (chrome ? parseFloat(getComputedStyle(chrome).paddingBottom) || 0 : 0) * UI_SCALE;
       // Measure actual rendered content, never `.chrome`'s current (already
       // expanded) height, which would feed stale `innerHeight` back into fit.
       // The find bar sits under the toolbar and pushes the page down while open:
       // anything below the header is covered by the page view.
       const headerBottom = Math.max(rectBottom('.title-row'), rectBottom('.browser-toolbar'), rectBottom('.find-bar'));
-      const height = tallPage ? Math.round(window.outerHeight) : zen ? 38
-        : Math.ceil((headerBottom || 0) + paddingBottom + 5);
+      const height = tallPage ? Math.round(window.outerHeight) : zen ? Math.round(38 * UI_SCALE)
+        : Math.ceil((headerBottom || 0) + paddingBottom + 5 * UI_SCALE);
       if (height <= 0) return;
       let overlayHeight = height;
       const sidebarOpen = sidebarMounted || sidebar || layout === 'sidebar';
@@ -474,9 +476,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // Only write vars when they change: fit() runs on most renders, and
       // redundant style writes churn style recalc (and repaint of the
       // filtered glass-wall layers) for no visual change.
-      const headerVar = `${height}px`;
+      const headerVar = `${height / UI_SCALE}px`;
       if (headerVar !== lastHeaderVar) { root.style.setProperty('--header-h', headerVar); lastHeaderVar = headerVar; }
-      const pageXVar = `${pageX}px`;
+      const pageXVar = `${pageX / UI_SCALE}px`;
       if (pageXVar !== lastPageXVar) { root.style.setProperty('--page-x', pageXVar); lastPageXVar = pageXVar; }
       setHeaderH(prev => prev === height ? prev : height);
       // Report the TARGET width from the click on, not the animated width:
@@ -488,8 +490,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // between the sliding sidebar edge and the already-inset page;
       // during closing the expanded page covers the collapsing sidebar.
       // At 760px or below the sidebar is a 52px icon rail (spec section 5).
-      const targetVar = matchMedia('(max-width: 760px)').matches ? 52
-        : parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-w')) || sidebarWidth;
+      const targetVar = matchMedia(`(max-width: ${760 * UI_SCALE}px)`).matches ? 52 * UI_SCALE
+        : (parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-w')) * UI_SCALE) || sidebarWidth;
       const dispatchWidth = !zen && (sidebar || layout === 'sidebar') ? Math.round(targetVar) : 0;
       bridge.dispatch({type: 'resize', height, overlayHeight: tallPage ? height : overlayHeight,
         sidebarWidth: dispatchWidth});
@@ -726,7 +728,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (key === lastOmniRect.current) return; // unchanged: skip dispatch + setState churn
     lastOmniRect.current = key;
     setOmniRect(next);
-    if (native) bridge.dispatch({type: 'popoverPlace', x: Math.round(rect.left), width: Math.round(rect.width), y: Math.round(rect.bottom) + 6});
+    if (native) bridge.dispatch({type: 'popoverPlace', x: Math.round(rect.left), width: Math.round(rect.width), y: Math.round(rect.bottom + 6 * UI_SCALE)});
   }
   // Start/blank tabs leave the omnibox empty and ready for typing.
   // The popover-surface instance must never do this: its omnibox is hidden,
@@ -1007,7 +1009,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             event.preventDefault();
             if (tabMenuId === tab.id) { setTabMenuId(null); setTabMenuPos(null); return; }
             const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-            setTabMenuPos({x: inSidebar ? rect.right + 6 : Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - 206))), y: inSidebar ? rect.top : rect.bottom + 6});
+            setTabMenuPos({x: inSidebar ? rect.right + 6 : Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - 206 * UI_SCALE))), y: inSidebar ? rect.top : rect.bottom + 6 * UI_SCALE});
             setTabMenuId(tab.id);
             setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
           }}>
@@ -1128,8 +1130,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // Flip/clamp against the actually measured menu size so a tab near an
       // edge (or a sidebar tab) never opens the menu off-screen.
       const r = menu.getBoundingClientRect();
-      const nx = Math.max(8, Math.min(r.left, window.innerWidth - 8 - menu.offsetWidth));
-      const ny = r.top + menu.offsetHeight > window.innerHeight - 8 ? Math.max(8, r.top - menu.offsetHeight - 34) : r.top;
+      // r is zoomed (UI_SCALE); offset sizes are CSS px.
+      const w = menu.offsetWidth * UI_SCALE, h = menu.offsetHeight * UI_SCALE;
+      const nx = Math.max(8, Math.min(r.left, window.innerWidth - 8 - w));
+      const ny = r.top + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 34 * UI_SCALE) : r.top;
       if (nx !== r.left || ny !== r.top) setTabMenuPos({x: nx, y: ny});
     }
     const onPointer = (event: PointerEvent) => {
@@ -1621,7 +1625,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const viewport = settingsScroll.current;
     const section = viewport?.querySelector<HTMLElement>(`.settings-content > section[aria-label="${label}"]:not([hidden])`);
     if (!viewport || !section) return;
-    viewport.scrollTop += section.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 12;
+    // Rects are zoomed (UI_SCALE), scrollTop is in CSS px.
+    viewport.scrollTop += (section.getBoundingClientRect().top - viewport.getBoundingClientRect().top) / UI_SCALE - 12;
     setSettingsNav(label);
   }
 
@@ -2185,7 +2190,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                   } else if (ext.popup) {
                     setExtPopupDir(ext.dir);
                     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-                    bridge.dispatch({type: 'openExtensionPopup', dir: ext.dir, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.bottom) + 6});
+                    bridge.dispatch({type: 'openExtensionPopup', dir: ext.dir, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.bottom + 6 * UI_SCALE)});
                   } else if (ext.options && ext.loaded) {
                     bridge.dispatch({type: 'openExtensionOptions', dir: ext.dir});
                   } else {
@@ -2391,7 +2396,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       </Glass>}
       {menuTab && !zen && (isSurface ? cardShown('tabmenu', {present: true}) : !native) &&
         <Glass className={`tab-menu${isSurface ? ' chrome-popover' : ''}`} variant="regular" role="menu" aria-label="Tab actions"
-        style={isSurface ? {position: 'fixed'} : tabMenuPos ? {left: tabMenuPos.x, top: tabMenuPos.y} : undefined}
+        style={isSurface ? {position: 'fixed'} : tabMenuPos ? {left: tabMenuPos.x / UI_SCALE, top: tabMenuPos.y / UI_SCALE} : undefined}
         onKeyDown={event => {
           if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeTabMenu(true); return; }
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
@@ -2729,6 +2734,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   </div>;
 }
 
+// Browser UI size relative to the desktop scale: Chrome-like 34px tabs and
+// 32px controls instead of the 28/26px design units. CSS zoom keeps every
+// getBoundingClientRect() in device-independent px, which is what the shell
+// lays out with; only CSS-derived lengths sent to it are scaled (see fit).
+document.documentElement.style.zoom = String(UI_SCALE);
+document.documentElement.style.setProperty('--ui-scale', String(UI_SCALE));
 const surface: 'chrome' | 'popover' = document.documentElement.dataset.surface === 'popover' ? 'popover' : 'chrome';
 const native = typeof window.cefQuery === 'function'
   && (location.href === 'browsella://chrome/' || location.href.startsWith('browsella://popover/'));
