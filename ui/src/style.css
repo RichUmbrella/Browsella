@@ -1236,6 +1236,11 @@ html[data-theme] .browser.native[data-wallpaper="true"] { background: transparen
   transition: background-color var(--dur) var(--ease-emph), box-shadow var(--dur) var(--ease-emph),
     transform var(--dur) var(--ease-emph), opacity var(--dur) var(--ease-emph);
 }
+/* Tabs sit inside a scrolling strip (overflow-x: auto clips vertically
+   too), so the toolbar-button lift above (48 px blur) was cut into a hard
+   pale rectangle around the tabs. Tabs keep their rim and shade; the outer
+   lift needs room the strip cannot give. */
+.browser .tabs .tab.lg-glass:not([data-selected="true"]) { box-shadow: var(--ctl-spec), var(--ctl-shade); }
 .browser .pinned-ext-chip,
 .browser .zoom-pill {
   border: 1px solid transparent;
