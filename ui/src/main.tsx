@@ -1078,6 +1078,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     setFullPage(null);
     if (!isSurface) { setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false); }
   }, [active.id]);
+  // A full page or Settings replaces the view under the omnibox: drop open
+  // suggestions on every path that opens one (menu, shortcut, shell).
+  useEffect(() => { if (fullPage || settings) setOmniOpen(false); }, [fullPage, settings]);
   function openFullPage(page: 'history' | 'downloads' | 'bookmarks' | 'extensions') {
     // From the popover surface the page belongs to the chrome view: ask the
     // shell to close the popover and signal the chrome view instead.

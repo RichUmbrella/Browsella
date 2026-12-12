@@ -269,3 +269,14 @@ test('app windows keep Back and Reload and show tabs only when a second one open
   await expect(title.locator('.app-tab-row')).toHaveCount(1);
   expect(await page.evaluate(() => window.innerHeight)).toBe(before);
 });
+
+test('opening a full page closes omnibox suggestions', async ({page}) => {
+  await page.goto('/');
+  await page.keyboard.press('Control+t');
+  const address = page.getByRole('combobox');
+  await address.fill('tidal');
+  await expect(page.locator('.omnibox-suggestions')).toBeVisible();
+  await page.keyboard.press('Control+h');
+  await expect(page.getByRole('heading', {name: 'History'})).toBeVisible();
+  await expect(page.locator('.omnibox-suggestions')).toHaveCount(0);
+});
