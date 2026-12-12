@@ -269,6 +269,16 @@ pub fn slug(id: &str) -> String {
     format!("{}-{hash}", s[..39].trim_end_matches('-'))
 }
 
+/// Slug for an app whose plain slug is already taken by a different app
+/// (`/app/mail` and `/app-mail` both slug to `...-app-mail`): the same
+/// slug plus a hash of the start URL, so neither app overwrites the other.
+pub fn distinct_slug(base: &str, start_url: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(start_url.as_bytes());
+    let hash: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    format!("{}-{hash}", &base[..base.len().min(39)].trim_end_matches('-'))
+}
+
 pub fn valid_slug(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
@@ -468,6 +478,10 @@ mod tests {
         assert_ne!(a, b);
         assert!(a.len() <= 48 && valid_slug(&a) && valid_slug(&b));
         assert_eq!(slug("https://a.example/?app=mail"), "a-example-app-mail");
+        // Two different apps can share a plain slug; the distinct one differs and stays valid.
+        assert_eq!(slug("https://a.example/app/mail"), slug("https://a.example/app-mail"));
+        let d = distinct_slug(&slug("https://a.example/app-mail"), "https://a.example/app-mail");
+        assert!(valid_slug(&d) && d != slug("https://a.example/app-mail") && d.starts_with("a-example-app-mail-"));
         assert_eq!(slug("https://open.spotify.com/?utm_source=pwa_install"), "open-spotify-com");
         assert_eq!(slug("https://x.com/?utm_source=homescreen&utm_medium=shortcut"), "x-com");
     }

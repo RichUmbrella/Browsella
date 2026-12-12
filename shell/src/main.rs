@@ -35,6 +35,8 @@ static COOKIES_FLUSHED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 static SESSION_FINAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A private window's throwaway profile, removed on exit.
 static PRIVATE_PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// Web apps whose removal worker is still running (slugs); reinstall waits.
+static REMOVING_APPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 wrap_completion_callback! {
     struct CookiesFlushed;
@@ -2513,11 +2515,10 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             self.web_app_status = Some(("error".into(), "Only web pages can be installed as apps.".into()));
             return None;
         }
-        // "Open app window" (the UI matches installed apps by origin): open
-        // the installed app instead of installing a second one from this path.
-        let origin = web_url(&url).map(|u| u.origin().ascii_serialization());
-        if let Some(app) = self.web_apps.iter().find(|a| web_url(&a.url).map(|u| u.origin().ascii_serialization()) == origin).cloned() {
-            let scope = if app.scope.is_empty() { web_url(&app.url).map(|u| web_app::default_scope(&u).to_string()).unwrap_or_default() } else { app.scope.clone() };
+        // "Open app window" (the UI matches installed apps by scope, as here):
+        // open the installed app instead of installing a second one.
+        if let Some(app) = self.web_apps.iter().find(|a| web_app::in_scope(&app_scope(a), &url)).cloned() {
+            let scope = app_scope(&app);
             self.web_app_status = Some(if self.launch_web_app(&app.slug, &app.url, &scope, &app.name) {
                 ("installed".into(), app.name)
             } else {
@@ -2533,8 +2534,15 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let Some(mut plan) = web_app::plan(&url, manifest.as_ref(), &meta) else { return None };
         // Reinstalling an app recorded under an older slug keeps that slug
         // (and with it the signed-in profile and pinned launcher).
-        if let Some(existing) = self.web_apps.iter().find(|a| a.url == plan.start_url || a.slug == plan.slug) {
+        // A different app that happens to share the slug gets its own.
+        if let Some(existing) = self.web_apps.iter().find(|a| a.url == plan.start_url) {
             plan.slug = existing.slug.clone();
+        } else if self.web_apps.iter().any(|a| a.slug == plan.slug && app_scope(a) != plan.scope) {
+            plan.slug = web_app::distinct_slug(&plan.slug, &plan.start_url);
+        }
+        if REMOVING_APPS.lock().is_ok_and(|r| r.contains(&plan.slug)) {
+            self.web_app_status = Some(("error".into(), format!("{} is still being removed. Try again in a moment.", plan.name)));
+            return None;
         }
         if !self.web_apps.iter().any(|a| a.slug == plan.slug) && self.web_apps.len() >= 64 {
             self.web_app_status = Some(("error".into(), "You have 64 apps installed. Remove one to install another.".into()));
@@ -2551,9 +2559,13 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         };
         self.web_app_status = Some(("installing".into(), plan.name.clone()));
         std::thread::spawn(move || {
-            let outcome = write_web_app_files(&data_home, &exe, &plan, favicon.as_deref());
+            // A panic here must still report back, or "installing" never clears.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                write_web_app_files(&data_home, &exe, &plan, favicon.as_deref())
+            })).unwrap_or_else(|_| Err("the installer stopped unexpectedly".into()));
+            let (ok, note, error) = match outcome { Ok(note) => (true, note, None), Err(e) => (false, None, Some(e)) };
             let payload = json!({
-                "ok": outcome.is_ok(), "error": outcome.err().unwrap_or_default(),
+                "ok": ok, "error": error.unwrap_or_default(), "note": note.unwrap_or_default(),
                 "slug": plan.slug, "name": plan.name, "url": plan.start_url, "scope": plan.scope,
                 "exe": exe.to_string_lossy(),
                 "shortcuts": plan.shortcuts.iter().map(|(n, u)| json!({"name": n, "url": u})).collect::<Vec<_>>(),
@@ -2604,8 +2616,9 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         self.save_session(false);
         // Launch (or, if it is already running, focus) the app window: the
         // app's own profile turns a second launch into an activation.
+        let note = text("note");
         self.web_app_status = Some(if self.launch_web_app(&slug, &url, &scope, &name) {
-            ("installed".into(), name)
+            if note.is_empty() { ("installed".into(), name) } else { ("warning".into(), format!("{name} is installed. {note}")) }
         } else {
             ("error".into(), format!("{name} was installed but its window couldn’t be opened. Open it from your app launcher."))
         });
@@ -2616,30 +2629,24 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     fn remove_web_app(&mut self, slug: &str) -> Option<()> {
         if !web_app::valid_slug(slug) { return None; }
         let record = self.web_apps.iter().find(|a| a.slug == slug)?.clone();
-        let id_arg = format!("--browsella-app-id={slug}");
-        let url_arg = format!("--browsella-app-url={}", record.url);
-        for entry in std::fs::read_dir("/proc").ok()? {
-            let Ok(entry) = entry else { continue };
-            let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else { continue };
-            if pid as u32 == std::process::id() { continue; }
-            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
-            // Only the app's browser process (subprocesses carry --type=).
-            let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
-            let has = |needle: &str| args.iter().any(|a| *a == needle.as_bytes());
-            if !args.iter().any(|a| a.starts_with(b"--type=")) && (has(&id_arg) || has(&url_arg)) {
-                let _ = std::process::Command::new("kill").arg(pid.to_string())
-                    .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        let pids = web_app_pids(slug, &record.url);
+        if let Ok(mut removing) = REMOVING_APPS.lock() { removing.push(slug.to_owned()); }
+        let slug_owned = slug.to_owned();
+        // Off the UI thread: the app must have exited before its profile is
+        // deleted, or the dying process writes it back as an orphan.
+        std::thread::spawn(move || {
+            stop_processes(&pids, std::time::Duration::from_secs(5));
+            if let Some(data_home) = user_data_home() {
+                remove_web_app_files(&data_home, &slug_owned);
+                refresh_desktop_databases(&data_home);
             }
-        }
-        if let Some(data_home) = user_data_home() {
-            remove_web_app_files(&data_home, slug);
-            refresh_desktop_databases(&data_home);
-        }
-        let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        if let Some(root) = config_home {
-            let _ = std::fs::remove_dir_all(root.join("browsella-apps").join(slug));
-        }
+            let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+            if let Some(root) = config_home {
+                let _ = std::fs::remove_dir_all(root.join("browsella-apps").join(&slug_owned));
+            }
+            if let Ok(mut removing) = REMOVING_APPS.lock() { removing.retain(|s| *s != slug_owned); }
+        });
         self.web_apps.retain(|a| a.slug != slug);
         self.save_session(false);
         Some(())
@@ -2852,7 +2859,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 thread_local! { static SEEN: RefCell<Option<((String, String), std::time::Instant)>> = const { RefCell::new(None) }; }
                 let expired = SEEN.with_borrow_mut(|seen| match &self.web_app_status {
                     Some(status) if status.0 != "installing" => match seen {
-                        Some((s, at)) if s == status => at.elapsed().as_secs() >= 8,
+                        Some((s, at)) if s == status => at.elapsed().as_secs() >= if status.0 == "warning" { 60 } else { 8 },
                         _ => { *seen = Some((status.clone(), std::time::Instant::now())); false }
                     },
                     _ => { *seen = None; false }
@@ -4491,6 +4498,47 @@ fn web_app_icon_paths(data_home: &std::path::Path, class: &str) -> Vec<PathBuf> 
     paths
 }
 
+/// An installed app's scope; records from before scopes were stored use
+/// the manifest default (the start URL's folder).
+fn app_scope(app: &session::WebApp) -> String {
+    if !app.scope.is_empty() { return app.scope.clone(); }
+    Url::parse(&app.url).map(|u| web_app::default_scope(&u).to_string()).unwrap_or_default()
+}
+
+/// Browser processes of a running web app (subprocesses carry --type=
+/// and exit with it). Matches the app id, or the URL for pre-id entries.
+fn web_app_pids(slug: &str, url: &str) -> Vec<i32> {
+    let id_arg = format!("--browsella-app-id={slug}");
+    let url_arg = format!("--browsella-app-url={url}");
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    dir.flatten().filter_map(|entry| entry.file_name().to_string_lossy().parse::<i32>().ok())
+        .filter(|pid| *pid as u32 != std::process::id())
+        .filter(|pid| {
+            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+            let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
+            let has = |needle: &str| args.iter().any(|a| *a == needle.as_bytes());
+            !args.iter().any(|a| a.starts_with(b"--type=")) && (has(&id_arg) || has(&url_arg))
+        }).collect()
+}
+
+/// SIGTERM, wait up to `grace` for exit, then SIGKILL whatever is left.
+fn stop_processes(pids: &[i32], grace: std::time::Duration) {
+    let alive = |pid: &i32| std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')));
+    let signal = |sig: &str, pid: &i32| { let _ = std::process::Command::new("kill").args([sig, &pid.to_string()])
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); };
+    pids.iter().filter(|p| alive(p)).for_each(|p| signal("-TERM", p));
+    let deadline = std::time::Instant::now() + grace;
+    while pids.iter().any(alive) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    pids.iter().filter(|p| alive(p)).for_each(|p| signal("-KILL", p));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while pids.iter().any(alive) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 fn remove_web_app_files(data_home: &std::path::Path, slug: &str) {
     let class = web_app::class_for(slug);
     let _ = std::fs::remove_file(data_home.join(format!("applications/{class}.desktop")));
@@ -4509,42 +4557,56 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
 /// the best candidate that downloads and decodes: SVG goes to scalable/,
 /// a raster to the hicolor size it actually has (never a 16 px favicon
 /// filed as 512 px). The page favicon is next, a letter tile last.
-fn write_web_app_files(data_home: &std::path::Path, exe: &std::path::Path, plan: &web_app::Plan, favicon: Option<&str>) -> Result<(), String> {
+/// Ok(Some(note)) when the site's own icon could not be used, saying why.
+fn write_web_app_files(data_home: &std::path::Path, exe: &std::path::Path, plan: &web_app::Plan, favicon: Option<&str>) -> Result<Option<String>, String> {
     let class = web_app::class_for(&plan.slug);
     for path in web_app_icon_paths(data_home, &class) { let _ = std::fs::remove_file(path); }
     let hicolor = data_home.join("icons/hicolor");
     let mut placed = false;
+    let (mut not_downloaded, mut not_converted) = (0, 0);
     for url in plan.icons.iter().take(6) {
-        let Some(bytes) = fetch_icon_bytes(url) else { continue };
+        let Some(bytes) = fetch_icon_bytes(url) else { not_downloaded += 1; continue };
         if looks_like_svg(&bytes) {
             write_atomic(&hicolor.join(format!("scalable/apps/{class}.svg")), &bytes)?;
             placed = true;
             break;
         }
-        let Some(png) = raster_to_png(&bytes) else { continue };
+        let Some(png) = raster_to_png(&bytes) else { not_converted += 1; continue };
         let Some((w, h)) = web_app::png_size(&png) else { continue };
         let edge = web_app::icon_dir_size(w.min(h));
         write_atomic(&hicolor.join(format!("{edge}x{edge}/apps/{class}.png")), &png)?;
         placed = true;
         break;
     }
+    let mut note = None;
     if !placed {
         let favicon_png = favicon.and_then(|d| d.strip_prefix("data:"))
             .and_then(|rest| rest.split_once(','))
             .and_then(|(_, b64)| extensions::base64_decode(b64))
             .and_then(|bytes| raster_to_png(&bytes));
-        if let Some((png, (w, h))) = favicon_png.and_then(|p| { let size = web_app::png_size(&p)?; Some((p, size)) }) {
+        let fallback = if let Some((png, (w, h))) = favicon_png.and_then(|p| { let size = web_app::png_size(&p)?; Some((p, size)) }) {
             let edge = web_app::icon_dir_size(w.min(h));
             write_atomic(&hicolor.join(format!("{edge}x{edge}/apps/{class}.png")), &png)?;
+            "the page's small tab icon"
         } else {
             let tile = web_app::letter_tile_svg(&plan.name, plan.theme_color.as_deref());
             write_atomic(&hicolor.join(format!("scalable/apps/{class}.svg")), tile.as_bytes())?;
-        }
+            "a letter icon"
+        };
+        let why = if not_converted > 0 {
+            "its icon isn't a PNG or SVG, and converting it needs python3 with Pillow"
+        } else if not_downloaded > 0 {
+            "its icon couldn't be downloaded"
+        } else {
+            "the site doesn't list an app icon"
+        };
+        eprintln!("browsella: web app {}: using {fallback}: {why}", plan.slug);
+        note = Some(format!("It uses {fallback} because {why}."));
     }
     let entry = web_app::desktop_entry(&exe.to_string_lossy(), plan);
     write_atomic(&data_home.join(format!("applications/{class}.desktop")), entry.as_bytes())?;
     refresh_desktop_databases(&data_home.to_path_buf());
-    Ok(())
+    Ok(note)
 }
 
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
@@ -5494,6 +5556,23 @@ fn sweep_private_profiles(root: &std::path::Path, alive: impl Fn(u32) -> bool) -
 #[cfg(test)]
 mod import_decrypt_tests {
     use super::*;
+
+    #[test]
+    fn stop_processes_waits_and_escalates() {
+        use std::process::Command;
+        let polite = Command::new("sleep").arg("30").spawn().unwrap();
+        // Ignores SIGTERM: only the SIGKILL fallback stops it.
+        let stubborn = Command::new("sh").args(["-c", "trap '' TERM; while :; do sleep 0.1; done"]).spawn().unwrap();
+        let pids = [polite.id() as i32, stubborn.id() as i32];
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let start = std::time::Instant::now();
+        super::stop_processes(&pids, std::time::Duration::from_millis(500));
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        for pid in pids {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            assert!(stat.is_empty() || stat.rsplit_once(") ").unwrap().1.starts_with('Z'), "{pid} still running");
+        }
+    }
 
     #[test]
     fn web_url_rejects_other_schemes() {

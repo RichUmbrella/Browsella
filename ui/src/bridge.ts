@@ -86,9 +86,9 @@ export interface BrowserState {
   article?: boolean;
   appName?: string | null;
   appIcon?: string | null;
-  webApps?: readonly {slug: string; name: string; url: string}[];
+  webApps?: readonly {slug: string; name: string; url: string; scope?: string}[];
   /** Last web-app install outcome reported by the shell. */
-  appInstall?: {state: 'installing' | 'installed' | 'error'; text: string} | null;
+  appInstall?: {state: 'installing' | 'installed' | 'warning' | 'error'; text: string} | null;
   passwords?: readonly {origin: string; username: string; password: string}[];
   sitePermissions?: {notifications: string | null; location: string | null};
   restoreTabs?: boolean;

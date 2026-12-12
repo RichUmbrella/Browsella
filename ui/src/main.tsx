@@ -964,7 +964,15 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const appMode = !!browser.appName;
   const appTitle = browser.appName ?? undefined;
   const activeOrigin = (() => { try { return new URL(active.url).origin; } catch { return ''; } })();
-  const appInstalled = !!activeOrigin && (browser.webApps ?? []).some(a => { try { return new URL(a.url).origin === activeOrigin; } catch { return false; } });
+  // Same rule as the shell: the page is inside the app's scope (or, for
+  // records without one, the start URL's folder).
+  const appInstalled = !!activeOrigin && (browser.webApps ?? []).some(a => {
+    try {
+      const scope = new URL(a.scope || new URL('.', a.url).href);
+      const page = new URL(active.url);
+      return page.origin === scope.origin && page.pathname.startsWith(scope.pathname);
+    } catch { return false; }
+  });
 
   function tabInitial(tab: Tab) {
     if (isStartUrl(tab.url)) return <Home aria-hidden="true" />;
@@ -2333,6 +2341,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <Printer size={14} aria-hidden="true" /> Print page <span className="more-hint">{combo('print')}</span>
         </button>
         {!appMode && browser.appInstall?.state === 'error' && <p className="more-note" role="alert">{browser.appInstall.text}</p>}
+        {!appMode && browser.appInstall?.state === 'warning' && <p className="more-note" role="status">{browser.appInstall.text}</p>}
         {!appMode && !isStartUrl(active.url) && /^https?:\/\//.test(active.url) && <button type="button" role="menuitem"
           disabled={browser.appInstall?.state === 'installing'} onClick={() => { bridge.dispatch({type: 'installWebApp'}); setShowMore(false); }}>
           {/* Honest labelling: a page without a usable manifest becomes an

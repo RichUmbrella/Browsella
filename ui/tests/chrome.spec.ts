@@ -273,8 +273,11 @@ test('app windows keep Back and Reload and show tabs only when a second one open
 
 test('opening a full page closes omnibox suggestions', async ({page}) => {
   await page.goto('/');
-  await page.keyboard.press('Control+t');
   const address = page.getByRole('combobox');
+  // Shortcuts work once the app has rendered; the new tab then clears the field.
+  await expect(address).toHaveValue(/fieldnotes/);
+  await page.keyboard.press('Control+t');
+  await expect(address).toHaveValue('');
   await address.fill('tidal');
   await expect(page.locator('.omnibox-suggestions')).toBeVisible();
   await page.keyboard.press('Control+h');
