@@ -178,6 +178,10 @@ pub struct WebApp {
     pub url: String,
     #[serde(default)]
     pub shortcuts: Vec<WebAppShortcut>,
+    /// Navigation scope it was installed with (empty in older sessions:
+    /// the start URL's directory is used).
+    #[serde(default)]
+    pub scope: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone)]

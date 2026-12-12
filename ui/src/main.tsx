@@ -256,12 +256,13 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const [customBackground, setCustomBackground] = useState<string | null>(loadCustomBackground);
   // The chrome view can be just the toolbar strip, so the wallpaper inside it
   // is always sized to the whole window: track the real window size.
+  // In CSS px of this (UI_SCALE-zoomed) document: every use is a CSS length.
   const [windowSize, setWindowSize] = useState(() => ({
-    width: window.outerWidth || window.innerWidth, height: window.outerHeight || window.innerHeight,
+    width: (window.outerWidth || window.innerWidth) / UI_SCALE, height: (window.outerHeight || window.innerHeight) / UI_SCALE,
   }));
   useEffect(() => {
     const update = () => setWindowSize({
-      width: window.outerWidth || window.innerWidth, height: window.outerHeight || window.innerHeight,
+      width: (window.outerWidth || window.innerWidth) / UI_SCALE, height: (window.outerHeight || window.innerHeight) / UI_SCALE,
     });
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
@@ -454,11 +455,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         // clips it: suggestions, the tab menu, extension/bookmark popovers,
         // find and prompts.
         const extraBottoms = [
-          ['.find-bar', paddingBottom + 5],
-          ['.tab-menu', 5],
-          ['.omnibox-suggestions', 5],
-          ['.chrome-popover', 5],
-          ['.chrome-prompt', 5],
+          ['.find-bar', paddingBottom + 5 * UI_SCALE],
+          ['.tab-menu', 5 * UI_SCALE],
+          ['.omnibox-suggestions', 5 * UI_SCALE],
+          ['.chrome-popover', 5 * UI_SCALE],
+          ['.chrome-prompt', 5 * UI_SCALE],
         ] as const;
         for (const [selector, allowance] of extraBottoms) {
           const bottom = rectBottom(selector);
@@ -480,7 +481,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       if (headerVar !== lastHeaderVar) { root.style.setProperty('--header-h', headerVar); lastHeaderVar = headerVar; }
       const pageXVar = `${pageX / UI_SCALE}px`;
       if (pageXVar !== lastPageXVar) { root.style.setProperty('--page-x', pageXVar); lastPageXVar = pageXVar; }
-      setHeaderH(prev => prev === height ? prev : height);
+      setHeaderH(prev => prev === height / UI_SCALE ? prev : height / UI_SCALE); // CSS px, like windowSize
       // Report the TARGET width from the click on, not the animated width:
       // the shell jumps page bounds to their final inset immediately and
       // their repaint completes during the 240ms slide, so nothing resizes
@@ -1009,7 +1010,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             event.preventDefault();
             if (tabMenuId === tab.id) { setTabMenuId(null); setTabMenuPos(null); return; }
             const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-            setTabMenuPos({x: inSidebar ? rect.right + 6 : Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - 206 * UI_SCALE))), y: inSidebar ? rect.top : rect.bottom + 6 * UI_SCALE});
+            setTabMenuPos({x: inSidebar ? rect.right + 6 * UI_SCALE : Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - 206 * UI_SCALE))), y: inSidebar ? rect.top : rect.bottom + 6 * UI_SCALE});
             setTabMenuId(tab.id);
             setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
           }}>
@@ -2353,7 +2354,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         </>}
       </Glass>}
       {!native && suggestions.length > 0 && !zen && <Glass id="popover-suggestions" className="omnibox-suggestions" variant="regular" role="listbox" aria-label="Omnibox suggestions"
-        style={omniRect ? {left: omniRect.left, width: omniRect.width, top: omniRect.top} : undefined}>
+        style={omniRect ? {left: omniRect.left / UI_SCALE, width: omniRect.width / UI_SCALE, top: omniRect.top / UI_SCALE} : undefined}>
         {suggestions.map((item, idx) => <button key={item.key} id={`suggestion-${idx}`} type="button" role="option" aria-selected={idx === omniIndex}
           data-kind={item.kind} title={item.title}
           className={idx === omniIndex || (omniIndex < 0 && idx === 0 && item.kind === 'search') ? 'suggestion active' : 'suggestion'}
@@ -2670,7 +2671,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             </nav>
             <ScrollArea ref={settingsScroll} foot={80} className="settings-scroll" onScroll={event => {
               const el = event.currentTarget;
-              const top = el.getBoundingClientRect().top + 14;
+              const top = el.getBoundingClientRect().top + 14 * UI_SCALE;
               let current = '';
               el.querySelectorAll<HTMLElement>('.settings-section').forEach(section => {
                 if (!section.hidden && section.getBoundingClientRect().top <= top) current = section.getAttribute('aria-label') ?? current;

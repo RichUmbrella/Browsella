@@ -87,7 +87,7 @@ fn without_fragment(mut u: Url) -> Url { u.set_fragment(None); u }
 
 /// The default scope: start URL with its query and last path segment
 /// stripped (the manifest spec's "directory" of the start URL).
-fn default_scope(start: &Url) -> Url {
+pub fn default_scope(start: &Url) -> Url {
     let mut scope = start.clone();
     scope.set_query(None);
     scope.set_fragment(None);
@@ -296,7 +296,8 @@ pub fn exec_arg(arg: &str) -> String {
 pub struct Launch<'a> { pub exe: &'a str, pub slug: &'a str, pub url: &'a str, pub scope: &'a str, pub name: &'a str }
 
 pub fn exec_line(l: &Launch) -> String {
-    format!("{} --browsella-app-id={} --browsella-app-url={} --browsella-app-scope={} --browsella-app-name={}",
+    // Same platform as the install-time launch and Browsella's own entry.
+    format!("{} --ozone-platform=x11 --browsella-app-id={} --browsella-app-url={} --browsella-app-scope={} --browsella-app-name={}",
         exec_arg(l.exe), l.slug, exec_arg(l.url), exec_arg(l.scope), exec_arg(l.name))
 }
 

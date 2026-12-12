@@ -2322,14 +2322,17 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     fn corner_layers(&self, x: i32, y: i32, w: i32, h: i32) -> (String, String) {
         let handle = self.window.window_handle();
         let scale = window_shape::scale_for(handle, self.window.size().width);
-        let r = 24.min(w).min(h);
+        // Must cover the card radius in DIP: 22px More/suggestions radius ×
+        // UI_SCALE 1.2 (ui/src/main.tsx) = 26.4 DIP.
+        let r = 32.min(w).min(h);
         let size = (r as f64 * scale).round().max(1.0) as i32;
         let mut layers = Vec::new();
         for (dx, dy, pos) in [(0,0,"left top"), (w-r,0,"right top"), (0,h-r,"left bottom"), (w-r,h-r,"right bottom")] {
             let px = ((x+dx) as f64 * scale).round() as i32;
             let py = ((y+dy) as f64 * scale).round() as i32;
             if let Some(data) = window_shape::region_rgba(handle, px, py, size).and_then(|p| bitmap_png(&p, size, size)) {
-                layers.push(format!("url(data:image/png;base64,{data}) {pos} / {r}px {r}px no-repeat fixed"));
+                // The popover document is CSS-zoomed by --ui-scale: size in DIP.
+                layers.push(format!("url(data:image/png;base64,{data}) {pos} / calc({r}px / var(--ui-scale, 1)) calc({r}px / var(--ui-scale, 1)) no-repeat fixed"));
             }
         }
         (layers.join(","), format!("#{:06x}", window_bg_color() & 0xffffff))
@@ -2509,6 +2512,18 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             self.web_app_status = Some(("error".into(), "Only web pages can be installed as apps.".into()));
             return None;
         }
+        // "Open app window" (the UI matches installed apps by origin): open
+        // the installed app instead of installing a second one from this path.
+        let origin = web_url(&url).map(|u| u.origin().ascii_serialization());
+        if let Some(app) = self.web_apps.iter().find(|a| web_url(&a.url).map(|u| u.origin().ascii_serialization()) == origin).cloned() {
+            let scope = if app.scope.is_empty() { web_url(&app.url).map(|u| web_app::default_scope(&u).to_string()).unwrap_or_default() } else { app.scope.clone() };
+            self.web_app_status = Some(if self.launch_web_app(&app.slug, &app.url, &scope, &app.name) {
+                ("installed".into(), app.name)
+            } else {
+                ("error".into(), format!("Couldn’t open {}. Open it from your app launcher.", app.name))
+            });
+            return Some(());
+        }
         let (manifest_raw, mut meta) = page_traits::install_info(&browser).unwrap_or_default();
         if meta.title.trim().is_empty() {
             meta.title = TITLES.with_borrow(|titles| titles.get(&browser.identifier()).cloned()).unwrap_or_default();
@@ -2547,6 +2562,24 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         Some(())
     }
 
+    /// Launch (or, if it is already running, focus) an app window: the
+    /// app's own profile turns a second launch into an activation.
+    fn launch_web_app(&self, slug: &str, url: &str, scope: &str, name: &str) -> bool {
+        // The AppImage itself when running from one (not its mount copy).
+        let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
+            .or_else(|| std::env::current_exe().ok()) else { return false };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--ozone-platform=x11")
+            .arg(format!("--browsella-app-id={slug}"))
+            .arg(format!("--browsella-app-url={url}"))
+            .arg(format!("--browsella-app-scope={scope}"))
+            .arg(format!("--browsella-app-name={name}"));
+        if self.style == RuntimeStyle::CHROME { cmd.arg("--browsella-style=chrome"); }
+        if !self.frameless { cmd.arg("--browsella-decorated"); }
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        spawn_detached(&mut cmd)
+    }
+
     /// Worker result for install_web_app (UI thread).
     fn finish_web_app_install(&mut self, payload: &str) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) else { return };
@@ -2563,22 +2596,14 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             existing.name = name.clone();
             existing.url = url.clone();
             existing.shortcuts = shortcuts;
+            existing.scope = scope.clone();
         } else {
-            self.web_apps.push(session::WebApp { slug: slug.clone(), name: name.clone(), url: url.clone(), shortcuts });
+            self.web_apps.push(session::WebApp { slug: slug.clone(), name: name.clone(), url: url.clone(), shortcuts, scope: scope.clone() });
         }
         self.save_session(false);
         // Launch (or, if it is already running, focus) the app window: the
         // app's own profile turns a second launch into an activation.
-        let mut cmd = std::process::Command::new(text("exe"));
-        cmd.arg("--ozone-platform=x11")
-            .arg(format!("--browsella-app-id={slug}"))
-            .arg(format!("--browsella-app-url={url}"))
-            .arg(format!("--browsella-app-scope={scope}"))
-            .arg(format!("--browsella-app-name={name}"));
-        if self.style == RuntimeStyle::CHROME { cmd.arg("--browsella-style=chrome"); }
-        if !self.frameless { cmd.arg("--browsella-decorated"); }
-        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        self.web_app_status = Some(if spawn_detached(&mut cmd) {
+        self.web_app_status = Some(if self.launch_web_app(&slug, &url, &scope, &name) {
             ("installed".into(), name)
         } else {
             ("error".into(), format!("{name} was installed but its window couldn’t be opened. Open it from your app launcher."))
@@ -4670,7 +4695,8 @@ fn web_url(input: &str) -> Option<Url> {
     let url = if let Some(url) = parsed { url } else {
         // Another scheme (browsella://start/) is not a host: "https://browsella://…"
         // parses as host "browsella" with an empty port.
-        if input.contains("://") { return None; }
+        if input.split_once("://").is_some_and(|(scheme, _)| scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))) { return None; }
         // Typed without a scheme: https, except plain http for localhost and IP addresses, as Chrome does.
         let mut url = Url::parse(&format!("https://{input}")).ok()?;
         let local = match url.host() {
