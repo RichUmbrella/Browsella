@@ -758,10 +758,13 @@ wrap_load_handler! {
                 // Probe only for hosts we have never fetched (the per-tab
                 // favicon is cleared on load_start, so without this gate
                 // every navigation forked a curl process).
-                let host_known = super::web_url(&page_url)
-                    .and_then(|u| u.host_str().map(|h| super::HOST_FAVICONS.lock().ok().is_some_and(|m| m.contains_key(h))))
-                    .unwrap_or(false);
-                if !host_known && super::favicon_for(tab).is_none() {
+                let cached = super::web_url(&page_url)
+                    .and_then(|u| u.host_str().and_then(|h| super::HOST_FAVICONS.lock().ok().and_then(|m| m.get(h).cloned())));
+                // A known host still needs its icon on this tab (it was cleared at load start).
+                if let Some(data_url) = cached.as_ref().filter(|_| super::favicon_for(tab).is_none()) {
+                    post_task(ThreadId::UI, Some(&mut super::FaviconArrived::new(tab, data_url.clone())));
+                }
+                if cached.is_none() && super::favicon_for(tab).is_none() {
                     std::thread::spawn(move || {
                         let url = format!("{origin}/favicon.ico");
                         let Ok(output) = std::process::Command::new("curl")

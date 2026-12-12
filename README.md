@@ -5,6 +5,14 @@ prebuilt Chromium Embedded Framework distribution. The React toolbar uses
 Glisse. Browser tabs and desktop controls occupy separate glass groups at
 the same height.
 
+![Start page with the Midnight theme](docs/screenshots/01-start.jpg)
+
+| | |
+|---|---|
+| ![A page with the menu open](docs/screenshots/03-more.jpg) | ![Site information under the address bar](docs/screenshots/04-siteinfo.jpg) |
+| ![Address bar suggestions](docs/screenshots/05-suggestions.jpg) | ![Reader view](docs/screenshots/06-reader.jpg) |
+| ![Settings, Themes](docs/screenshots/07-settings.jpg) | ![Light theme with History](docs/screenshots/08-light-history.jpg) |
+
 ```sh
 scripts/build-cef.sh
 build/browsella/browsella --ozone-platform=x11 https://example.org

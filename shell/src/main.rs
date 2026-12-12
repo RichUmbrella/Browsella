@@ -1232,6 +1232,7 @@ wrap_task! {
                     if let Some(view) = &shell.popover { view.set_visible(1); }
                     if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(1); }
                     shell.popover_shown.set(true);
+                    shell.popover_up.set(true);
                     shell.popover_shown_at.set(Some(std::time::Instant::now()));
                     if shell.popover_kind.as_deref() == Some("suggestions") && shell.chrome_focus {
                         shell.chrome.request_focus();
@@ -1262,6 +1263,7 @@ wrap_task! {
                     if shell.popover_kind.is_none() || !shell.popover_shown.get() { return; }
                     shell.capture_popover_ghost();
                     if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(0); }
+                    shell.popover_up.set(false);
                     shell.popover_shown.set(false);
                     shell.layout_views();
                     if shell.popover_kind.is_some() && !shell.popover_sample_pending.get() {
@@ -1303,6 +1305,7 @@ wrap_task! {
                 if let Some(shell) = slot {
                     if shell.popover_kind.is_none() {
                         if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(0); }
+                        shell.popover_up.set(false);
                         shell.popover_shown.set(false);
                     }
                 }
@@ -1669,7 +1672,8 @@ struct Shell {
     /// The card as last on screen when it was hidden for a switch or
     /// reopen: (x, y, w, h in px, RGBA, when). See composite_shows_ghost.
     popover_ghost: RefCell<Option<(i32, i32, i32, i32, Vec<u8>, std::time::Instant)>>,
-    popover_closed_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// The popover overlay is on screen (shown, or fading after a close).
+    popover_up: std::cell::Cell<bool>,
     /// A PopoverSize report has arrived for the current kind (surface
     /// browser exists and has measured its card); never show before it.
     popover_ready: std::cell::Cell<bool>,
@@ -2162,6 +2166,10 @@ impl Shell {
                     if let Some(py) = self.popover_y {
                         y = py.clamp(1, win_h.saturating_sub(1).max(1));
                     }
+                } else if self.popover_kind.as_deref() == Some("siteinfo") {
+                    // Under the shield at the omnibox's left end, not the toolbar's right.
+                    if let Some(px) = self.popover_x { x = px.clamp(0, (win_w - width).max(0)); }
+                    if let Some(py) = self.popover_y { y = py.clamp(1, (win_h - height).max(1)); }
                 } else if let Some((px, py)) = self.popover_kind.as_deref().and_then(tab_menu_anchor) {
                     x = px.clamp(0, (win_w - width).max(0));
                     y = py.clamp(1, (win_h - height).max(1));
@@ -2350,10 +2358,10 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     /// Remember the card's on-screen pixels before it is hidden, if it is
     /// (or, closing, may still be) visible.
     fn capture_popover_ghost(&self) {
-        let visible = self.popover_shown.get()
-            || self.popover_closed_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
+        // Once hidden, keep the earlier capture: the screen may already show
+        // the page there, and a page "ghost" would hold every reopen back.
         let key = self.popover_rect.get();
-        if !visible || key < 0 { return; }
+        if !self.popover_up.get() || key < 0 { return; }
         let (x, y, w, h) = unpack_rect(key);
         let handle = self.window.window_handle();
         let scale = window_shape::scale_for(handle, self.window.size().width);
@@ -2381,7 +2389,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             let cy = ((y + dy) as f64 * scale).round() as i32;
             let (ix, iy) = (cx.max(*gx), cy.max(*gy));
             let (iw, ih) = ((cx + size).min(gx + gw) - ix, (cy + size).min(gy + gh) - iy);
-            if iw * ih * 4 < size * size { continue; }
+            if iw <= 0 || ih <= 0 || iw * ih * 4 < size * size { continue; }
             let Some(now) = window_shape::rect_rgba(handle, ix, iy, iw, ih) else { continue };
             let same = (0..ih).all(|row| (0..iw).all(|col| {
                 let a = ((row * iw + col) * 4) as usize;
@@ -2730,7 +2738,6 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     fn set_popover(&mut self, kind: Option<String>) -> Option<()> {
         if self.popover_kind.as_deref() != kind.as_deref() {
             self.capture_popover_ghost();
-            if kind.is_none() && self.popover_shown.get() { self.popover_closed_at.set(Some(std::time::Instant::now())); }
             self.popover_gen.set(self.popover_gen.get() + 1);
             self.popover_sample_pending.set(false);
             self.popover_shown.set(false);
@@ -2784,6 +2791,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                     // Hide until the new card's size arrives and its corners
                     // have been sampled from the page pixels beneath.
                     if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+                    self.popover_up.set(false);
                     // Activation must match the new kind (see creation): a
                     // reused activatable overlay steals omnibox host focus
                     // when switching to suggestions, so destroy+re-add the
@@ -2806,6 +2814,9 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                                 if let Some(host) = view.browser().and_then(|b| b.host()) { host.close_browser(1); }
                                 self.popover = None;
                                 self.popover_kind = None;
+                                if let Some(frame) = self.chrome.browser().and_then(|b| b.main_frame()) {
+                                    let _ = frame.execute_java_script(Some(&"dispatchEvent(new CustomEvent('browsella-popover-kind', {detail: null}));".into()), Some(&CHROME.into()), 0);
+                                }
                                 return None;
                             }
                         }
@@ -3139,6 +3150,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 // Only a closed menu can acknowledge its own unmount.
                 if self.popover_kind.is_some() { return Some("{}".into()); }
                 if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+                self.popover_up.set(false);
                 self.popover_shown.set(false);
                 self.popover_sample_pending.set(false);
                 self.popover_ready.set(false);
@@ -5145,7 +5157,7 @@ wrap_window_delegate! {
             let mut shell = Shell { window: window.clone(), chrome, chrome_overlay: None,
                 popover: None, popover_overlay: None, popover_kind: None, popover_size: (350, 320), popover_activatable: true,
                 popover_rect: std::cell::Cell::new(-1), popover_gen: std::cell::Cell::new(0),
-                popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_ghost: RefCell::new(None), popover_closed_at: std::cell::Cell::new(None), popover_ready: std::cell::Cell::new(false),
+                popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_ghost: RefCell::new(None), popover_up: std::cell::Cell::new(false), popover_ready: std::cell::Cell::new(false),
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
                 popover_x: None, popover_w: None, popover_y: None, omni_query: String::new(), omni_open: false, omni_index: -1,
                 ext_popup: None, ext_popup_overlay: None, ext_popup_dir: None, ext_popup_x: 0, ext_popup_y: None, ext_corner_rect: std::cell::Cell::new(None), ext_bounds_key: std::cell::Cell::new(-1),

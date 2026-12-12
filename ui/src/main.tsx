@@ -36,9 +36,9 @@ function autoFocus(el: HTMLElement | null | undefined) {
   if (!el) return;
   el.dataset.autofocus = '';
   el.focus();
-  addEventListener('keydown', () => document.querySelectorAll<HTMLElement>('[data-autofocus]')
-    .forEach(node => delete node.dataset.autofocus), {once: true, capture: true});
 }
+if (typeof window !== 'undefined') addEventListener('keydown', () => document.querySelectorAll<HTMLElement>('[data-autofocus]')
+  .forEach(node => delete node.dataset.autofocus), {capture: true});
 
 function DefaultBrowserSetting() {
   const [status, setStatus] = useState('checking');
@@ -731,7 +731,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // opened (Site info) or reopened (toggling it shut) and opened suggestions.
   useEffect(() => {
     if (!native || isSurface) return;
-    const release = () => { if (document.activeElement === address.current && !addressTyped.current) address.current?.blur(); };
+    // Deferred and re-checked: CEF focus moves blur and refocus in one beat.
+    const release = () => setTimeout(() => {
+      if (!document.hasFocus() && document.activeElement === address.current && !addressTyped.current) address.current?.blur();
+    }, 0);
     addEventListener('blur', release);
     return () => removeEventListener('blur', release);
   }, [native, isSurface]);
@@ -2152,12 +2155,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
               icon={isStartUrl(active.url) ? <Search aria-hidden="true" />
                 : <button type="button" className={`site-shield${active.url.startsWith('http://') ? ' http' : ''}`} aria-label="Site information"
                     aria-expanded={showSiteInfo} aria-controls="popover-siteinfo"
-                    title={`${active.url} · ${browser.blockedRequests ?? 0} requests blocked`}
+                    title={`${active.url} · ${browser.blockedRequests ?? 0} ${(browser.blockedRequests ?? 0) === 1 ? 'request' : 'requests'} blocked`}
                     // Keep focus off the address field: its focus handler
                     // closes popovers, which shut this one as it opened.
                     onPointerDown={event => event.stopPropagation()}
                     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
-                    onClick={event => { event.stopPropagation(); setShowSiteInfo(value => !value); setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); }}>
+                    onClick={event => { event.stopPropagation(); captureOmniRect(); setShowSiteInfo(value => !value); setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); }}>
                     {active.url.startsWith('http://') ? <ShieldAlert aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
                   </button>}
               trailing={<>
@@ -2428,7 +2431,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <div className="extensions-head"><strong>Site information</strong></div>
         <p className="settings-note">{active.url}</p>
         <p className="settings-note">{active.url.startsWith('https://') ? 'Secure connection (HTTPS).' : active.url.startsWith('http://') ? 'Not secure (HTTP) — this site is served over plain HTTP.' : 'Internal or non-web page.'}</p>
-        <p className="settings-note">{browser.blockedRequests ?? 0} requests blocked on this page.</p>
+        <p className="settings-note">{browser.blockedRequests ?? 0} {(browser.blockedRequests ?? 0) === 1 ? 'request' : 'requests'} blocked on this page.</p>
         {(/^https?:\/\//.test(active.url)) && <>
           {(['notifications', 'location'] as const).map(kind => {
             const current = browser.sitePermissions?.[kind] ?? null;

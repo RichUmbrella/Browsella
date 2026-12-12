@@ -1036,6 +1036,7 @@ html[data-theme] .browser.native[data-wallpaper="true"] { background: transparen
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
 .theme-card {
   appearance: none; cursor: pointer; color: inherit; font: inherit; text-align: left;
+  display: flex; flex-direction: column; justify-content: flex-start; /* buttons centre content: titles misaligned */
   padding: 9px; border-radius: var(--btn-radius);
   background: color-mix(in srgb, currentColor 5%, transparent);
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
@@ -1968,3 +1969,9 @@ html body .browser.native:not([data-wallpaper="true"]) { background: var(--surfa
 
 /* Rows the card focused on its own (main.tsx autoFocus): no ring until a key. */
 html body .chrome-popover [data-autofocus]:focus-visible { outline: none; }
+
+/* Glisse ScrollArea's inner scroller draws a classic scrollbar (arrow steppers) by default. */
+.lg-scroller::-webkit-scrollbar { width: 8px; height: 8px; }
+.lg-scroller::-webkit-scrollbar-thumb { background: color-mix(in srgb, currentColor 35%, transparent); border-radius: 999px; }
+.lg-scroller::-webkit-scrollbar-track, .lg-scroller::-webkit-scrollbar-corner { background: transparent; }
+.lg-scroller::-webkit-scrollbar-button { display: none; }
