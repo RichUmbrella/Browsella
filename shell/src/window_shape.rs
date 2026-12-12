@@ -90,19 +90,24 @@ fn display_or_none() -> Option<*mut c_void> {
 
 /// Read a small square from the composite before showing an opaque overlay.
 pub fn region_rgba(handle: c_ulong, x_px: i32, y_px: i32, size_px: i32) -> Option<Vec<u8>> {
-    if handle == 0 || size_px <= 0 {
+    rect_rgba(handle, x_px, y_px, size_px, size_px)
+}
+
+/// RGBA pixels of a window rectangle as last presented (row-major).
+pub fn rect_rgba(handle: c_ulong, x_px: i32, y_px: i32, w_px: i32, h_px: i32) -> Option<Vec<u8>> {
+    if handle == 0 || w_px <= 0 || h_px <= 0 {
         return None;
     }
     let display = display_or_none()?;
-    let image = unsafe { XGetImage(display, handle, x_px.max(0), y_px.max(0), size_px, size_px, 0xffff_ffff, Z_PIXMAP) };
+    let image = unsafe { XGetImage(display, handle, x_px.max(0), y_px.max(0), w_px, h_px, 0xffff_ffff, Z_PIXMAP) };
     if image.is_null() {
         return None;
     }
     let header = unsafe { &*image.cast::<XImageHeader>() };
     let masks = [header.red_mask, header.green_mask, header.blue_mask];
-    let mut pixels = Vec::with_capacity((size_px * size_px * 4) as usize);
-    for y in 0..size_px {
-        for x in 0..size_px {
+    let mut pixels = Vec::with_capacity((w_px * h_px * 4) as usize);
+    for y in 0..h_px {
+        for x in 0..w_px {
             let pixel = unsafe { XGetPixel(image, x, y) };
             pixels.extend(masks.map(|mask| channel(pixel, mask)));
             pixels.push(255);

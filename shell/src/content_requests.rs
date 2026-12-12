@@ -248,14 +248,7 @@ pub fn open_download(id: u32, reveal_dir: bool) -> Option<()> {
     let path = DOWNLOADS.with_borrow(|items| items.get(&id)?.saved_path.clone())?;
     if !path.exists() { return None; }
     let target = if reveal_dir { path.parent()?.to_path_buf() } else { path };
-    std::process::Command::new("xdg-open")
-        .arg(&target)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    Some(())
+    super::spawn_detached(std::process::Command::new("xdg-open").arg(&target)).then_some(())
 }
 
 pub fn clear_downloads() {
@@ -400,10 +393,10 @@ fn verify_crx3(bytes: &[u8], temp_root: &std::path::Path, tag: &str) -> Option<S
 pub fn unpack_crx(crx_path: &std::path::Path, ext_dir: &std::path::Path) -> Option<PathBuf> {
     let bytes = std::fs::read(crx_path).ok()?;
     let is_crx3 = bytes.len() >= 12 && &bytes[0..4] == b"Cr24" && bytes[4..8] == 3u32.to_le_bytes();
-    let verified_key = if is_crx3 {
-        let tag = crx_path.file_stem()?.to_string_lossy();
-        Some(verify_crx3(&bytes, ext_dir, &tag)?)
-    } else { None };
+    // Only signed CRX3 (what Chrome accepts); a zip renamed .crx is refused.
+    if !is_crx3 { return None; }
+    let tag = crx_path.file_stem()?.to_string_lossy();
+    let verified_key = Some(verify_crx3(&bytes, ext_dir, &tag)?);
     let zip_start = if bytes.len() >= 12 && &bytes[0..4] == b"Cr24" {
         let header_len = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
         let offset = 12 + header_len;
@@ -735,17 +728,17 @@ wrap_load_handler! {
                 super::apply_start_theme(frame);
                 post_task(ThreadId::UI, Some(&mut super::OpenStartupLink::new(false)));
             }
-            // Autofill imported logins for this origin: direct fill when one
-            // matches, otherwise an in-page account picker (usernames only
-            // until one is chosen).
-            if let Some(origin) = super::web_url(&page_url).map(|u| u.origin().ascii_serialization()) {
+            // Imported logins for this origin: an in-page account picker that
+            // fills only on a real click (page scripts can't click it), and
+            // only on https, where the page can't be swapped in transit.
+            if let Some(origin) = super::web_url(&page_url).filter(|u| u.scheme() == "https").map(|u| u.origin().ascii_serialization()) {
                 let fill = super::SHELL.with_borrow(|slot| {
                     let shell = slot.as_ref()?;
                     let creds: Vec<(String, String)> = shell.passwords.iter().filter(|p| p.origin == origin)
                         .take(8).map(|p| (p.username.clone(), p.password.clone())).collect();
                     if creds.is_empty() { return None; }
                     let creds_json = serde_json::to_string(&creds).ok()?;
-                    Some(format!("(()=>{{const CREDS={creds_json};const set=(el,v)=>{{if(!el||el.value)return;const d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}))}};const fill=(u,p)=>{{const pw=document.querySelector('input[type=password]');if(!pw)return false;const f=pw.form||document;set(f.querySelector('input[type=text],input[type=email],input[type=tel],input:not([type])'),u);set(pw,p);return true}};const attempt=()=>{{const pw=document.querySelector('input[type=password]');if(!pw)return false;if(CREDS.length===1)return fill(CREDS[0][0],CREDS[0][1]);const r=pw.getBoundingClientRect();if(r.width===0)return false;if(document.querySelector('[data-browsella-picker]'))return true;const box=document.createElement('div');box.dataset.browsellaPicker='1';box.style.cssText='position:fixed;z-index:2147483647;background:rgba(24,24,32,.96);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:6px;font:13px sans-serif;min-width:190px;box-shadow:0 8px 24px rgba(0,0,0,.45)';box.style.left=Math.max(0,Math.min(r.left,innerWidth-210))+'px';box.style.top=(r.bottom+6)+'px';const label=document.createElement('div');label.textContent='Choose account:';label.style.cssText='padding:4px 8px;opacity:.75';box.appendChild(label);for(const [u,p] of CREDS){{const b=document.createElement('button');b.type='button';b.textContent=u;b.style.cssText='display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:7px 8px;cursor:pointer;border-radius:6px';b.onmouseenter=()=>b.style.background='rgba(255,255,255,.12)';b.onmouseleave=()=>b.style.background='none';b.onclick=()=>{{fill(u,p);box.remove()}};box.appendChild(b)}}document.body.appendChild(box);const kill=e=>{{if(!box.contains(e.target)){{box.remove();document.removeEventListener('mousedown',kill,true)}}}};document.addEventListener('mousedown',kill,true);return true}};if(!attempt()){{let n=0;const iv=setInterval(()=>{{if(attempt()||++n>25)clearInterval(iv)}},200)}}}})()"))
+                    Some(format!("(()=>{{const CREDS={creds_json};const set=(el,v)=>{{if(!el||el.value)return;const d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}))}};const fill=(u,p)=>{{const pw=document.querySelector('input[type=password]');if(!pw)return false;const f=pw.form||document;set(f.querySelector('input[type=text],input[type=email],input[type=tel],input:not([type])'),u);set(pw,p);return true}};const attempt=()=>{{const pw=document.querySelector('input[type=password]');if(!pw)return false;const r=pw.getBoundingClientRect();if(r.width===0)return false;if(document.querySelector('[data-browsella-picker]'))return true;const box=document.createElement('div');box.dataset.browsellaPicker='1';box.style.cssText='position:fixed;z-index:2147483647;background:rgba(24,24,32,.96);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:6px;font:13px sans-serif;min-width:190px;box-shadow:0 8px 24px rgba(0,0,0,.45)';box.style.left=Math.max(0,Math.min(r.left,innerWidth-210))+'px';box.style.top=(r.bottom+6)+'px';const label=document.createElement('div');label.textContent='Choose account:';label.style.cssText='padding:4px 8px;opacity:.75';box.appendChild(label);for(const [u,p] of CREDS){{const b=document.createElement('button');b.type='button';b.textContent=u;b.style.cssText='display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:7px 8px;cursor:pointer;border-radius:6px';b.onmouseenter=()=>b.style.background='rgba(255,255,255,.12)';b.onmouseleave=()=>b.style.background='none';b.onclick=e=>{{if(!e.isTrusted)return;fill(u,p);box.remove()}};box.appendChild(b)}}document.body.appendChild(box);const kill=e=>{{if(!box.contains(e.target)){{box.remove();document.removeEventListener('mousedown',kill,true)}}}};document.addEventListener('mousedown',kill,true);return true}};if(!attempt()){{let n=0;const iv=setInterval(()=>{{if(attempt()||++n>25)clearInterval(iv)}},200)}}}})()"))
                 });
                 if let Some(script) = fill {
                     frame.execute_java_script(Some(&script.as_str().into()), None, 0);
@@ -772,7 +765,7 @@ wrap_load_handler! {
                     std::thread::spawn(move || {
                         let url = format!("{origin}/favicon.ico");
                         let Ok(output) = std::process::Command::new("curl")
-                            .args(["-fsSL", "--max-time", "5", "-A", "Mozilla/5.0 (X11; Linux x86_64) Browsella", &url])
+                            .args(["-fsSL", "--max-time", "5", "--max-filesize", "65536", "--proto", "=http,https", "--max-redirs", "3", "-A", "Mozilla/5.0 (X11; Linux x86_64) Browsella", &url])
                             .output() else { return };
                         if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > 65536 { return; }
                         let Some(mime) = super::favicon_mime(&output.stdout) else { return };

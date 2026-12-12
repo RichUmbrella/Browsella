@@ -139,12 +139,13 @@ html[data-theme=night] .omnibox input::selection{background:color-mix(in srgb, v
 .browser .workspace { flex: 1; min-height: 0; }
 .workspace[data-settings="true"] { justify-content: center; background: var(--page); }
 .settings-page { flex: 1; min-width: 0; overflow-y: auto; padding: 18px clamp(18px,calc(5 * var(--vw)),72px); max-width: 780px; margin: 0 auto; }
-.settings-page, .chrome-popover, .download-list, .settings-nav { scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent; }
-.settings-page::-webkit-scrollbar, .chrome-popover::-webkit-scrollbar, .download-list::-webkit-scrollbar { width: 8px; }
-.settings-page::-webkit-scrollbar-thumb, .chrome-popover::-webkit-scrollbar-thumb, .download-list::-webkit-scrollbar-thumb {
+/* No scrollbar-width/-color here: in Chromium they switch off the
+   ::-webkit-scrollbar rules and bring back classic arrow steppers. */
+.settings-page::-webkit-scrollbar, .chrome-popover::-webkit-scrollbar, .download-list::-webkit-scrollbar, .settings-nav::-webkit-scrollbar, :root:has(.reader-window)::-webkit-scrollbar { width: 8px; height: 8px; }
+.settings-page::-webkit-scrollbar-thumb, .chrome-popover::-webkit-scrollbar-thumb, .download-list::-webkit-scrollbar-thumb, .settings-nav::-webkit-scrollbar-thumb, :root:has(.reader-window)::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, currentColor 35%, transparent); border-radius: var(--r-pill); }
-.settings-page::-webkit-scrollbar-track, .chrome-popover::-webkit-scrollbar-track, .download-list::-webkit-scrollbar-track { background: transparent; }
+.settings-page::-webkit-scrollbar-track, .chrome-popover::-webkit-scrollbar-track, .download-list::-webkit-scrollbar-track, .settings-nav::-webkit-scrollbar-track, :root:has(.reader-window)::-webkit-scrollbar-track { background: transparent; }
+.settings-page::-webkit-scrollbar-button, .settings-nav::-webkit-scrollbar-button, :root:has(.reader-window)::-webkit-scrollbar-button { display: none; }
 .settings-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 8px; }
 .settings-back { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid var(--glass-edge); background: transparent; color: inherit; padding: 6px 12px; border-radius: var(--r-pill); cursor: pointer; font-size: 13px; line-height: 1; }
 .settings-back:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
@@ -397,7 +398,6 @@ html:has(.browser.native), body:has(.browser.native) { overflow: hidden; height:
 .history-link.rtl-link { direction: rtl; text-align: left; }
 .chrome-popover .history-link { border-radius: 10px; }
 .reader-window { min-height: calc(100 * var(--vh)); border-radius: 0; }
-:root:has(.reader-window) { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent; }
 .zoom-presets { display: flex; gap: 4px; margin-left: 8px; padding-left: 12px; border-left: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
 .zoom-row { justify-content: flex-start; }
 .zoom-stepper { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
@@ -1711,7 +1711,8 @@ html body .omnibox-suggestions .suggestion svg { width: 16px; height: 16px; flex
 html body .omnibox-suggestions .suggestion-label { font-size: 14px; line-height: 20px; }
 html body .omnibox-suggestions .suggestion-detail { font-size: 12px; line-height: 16px; color: var(--surface-text-muted); margin-left: auto; }
 html body .omnibox-suggestions .suggestion:hover { background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
-html body .omnibox-suggestions .suggestion.active { background: var(--lift); }
+/* Not --lift: in light themes that is white on a white card. */
+html body .omnibox-suggestions .suggestion.active { background: color-mix(in srgb, var(--lg-foreground) 12%, transparent); }
 html body .omnibox-suggestions .suggestion:focus-visible { outline: 2px solid var(--surface-focus); outline-offset: -2px; }
 
 /* --- 5. Tab sidebar: docked neutral face, wallpaper veil when present ---- */
@@ -1910,9 +1911,11 @@ html body .browser.native:not([data-wallpaper="true"]) { background: var(--surfa
 .settings-scroll > .lg-scroll-view {
   padding: 12px;
   overflow-anchor: none;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent;
 }
+.settings-scroll > .lg-scroll-view::-webkit-scrollbar { width: 8px; height: 8px; }
+.settings-scroll > .lg-scroll-view::-webkit-scrollbar-thumb { background: color-mix(in srgb, currentColor 35%, transparent); border-radius: var(--r-pill); }
+.settings-scroll > .lg-scroll-view::-webkit-scrollbar-track { background: transparent; }
+.settings-scroll > .lg-scroll-view::-webkit-scrollbar-button { display: none; }
 .settings-page.v2 .settings-search {
   position: absolute;
   inset-inline: 0;

@@ -425,9 +425,13 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             refresh_top_sites(&shell.history);
         }
         Pending::AddExtension(dir) => {
+            // A .crx a page downloaded: listed, but disabled and unapproved
+            // like a store install whose permission review never ran.
             if shell.extensions.len() < 64 && !shell.extensions.contains(&dir) {
-                shell.extensions.push(dir);
+                shell.extensions.push(dir.clone());
             }
+            if !shell.disabled_extensions.contains(&dir) { shell.disabled_extensions.push(dir.clone()); }
+            if !shell.unapproved_extensions.contains(&dir) { shell.unapproved_extensions.push(dir); }
         }
         Pending::CloseExtPopup(browser_id) => { shell.destroy_closed_ext_popup(browser_id); }
         Pending::ExtPopupLoaded(browser_id) => {
@@ -1200,7 +1204,7 @@ wrap_task! {
 // has repainted away, then re-show (and re-assert omnibox host focus for
 // suggestions, whose showing otherwise steals it).
 wrap_task! {
-    struct SamplePopoverCorners { generation: u64 }
+    struct SamplePopoverCorners { generation: u64, attempt: u32 }
     impl Task {
         fn execute(&self) {
             SHELL.with_borrow(|slot| {
@@ -1211,10 +1215,21 @@ wrap_task! {
                     // Already shown: never sample our own surface (self-
                     // sampling locks in dark corner colours).
                     if shell.popover_kind.is_none() || shell.popover_shown.get() { return; }
+                    // The previous card can stay in the composite well past
+                    // the hide (seen >80 ms on a GPU desktop); its pixels
+                    // sampled as corners were the squares around fast-
+                    // reopened popovers. Wait until it is really gone.
+                    if self.attempt < 12 && shell.composite_shows_ghost() {
+                        shell.popover_sample_pending.set(true);
+                        post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.generation, self.attempt + 1)), 25);
+                        return;
+                    }
+                    shell.popover_ghost.replace(None);
                     shell.sample_corners();
                     if let Some(view) = &shell.popover { view.set_visible(1); }
                     if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(1); }
                     shell.popover_shown.set(true);
+                    shell.popover_shown_at.set(Some(std::time::Instant::now()));
                     if shell.popover_kind.as_deref() == Some("suggestions") && shell.chrome_focus {
                         shell.chrome.request_focus();
                         if let Some(host) = shell.chrome.browser().and_then(|b| b.host()) { host.set_focus(1); }
@@ -1242,12 +1257,13 @@ wrap_task! {
                 if let Some(shell) = slot {
                     if self.generation != shell.popover_gen.get() { return; }
                     if shell.popover_kind.is_none() || !shell.popover_shown.get() { return; }
+                    shell.capture_popover_ghost();
                     if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(0); }
                     shell.popover_shown.set(false);
                     shell.layout_views();
                     if shell.popover_kind.is_some() && !shell.popover_sample_pending.get() {
                         shell.popover_sample_pending.set(true);
-                        post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.generation)), 30);
+                        post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.generation, 0)), 30);
                     }
                 }
             });
@@ -1647,6 +1663,10 @@ struct Shell {
     popover_gen: std::cell::Cell<u64>,
     popover_sample_pending: std::cell::Cell<bool>,
     popover_shown: std::cell::Cell<bool>,
+    /// The card as last on screen when it was hidden for a switch or
+    /// reopen: (x, y, w, h in px, RGBA, when). See composite_shows_ghost.
+    popover_ghost: RefCell<Option<(i32, i32, i32, i32, Vec<u8>, std::time::Instant)>>,
+    popover_closed_at: std::cell::Cell<Option<std::time::Instant>>,
     /// A PopoverSize report has arrived for the current kind (surface
     /// browser exists and has measured its card); never show before it.
     popover_ready: std::cell::Cell<bool>,
@@ -1674,6 +1694,9 @@ struct Shell {
     ext_bounds_key: std::cell::Cell<i64>,
     ext_anchor_right: std::cell::Cell<Option<i32>>,
     ext_opened_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// When the popover was last shown: the page-focus close waits until
+    /// the popover's own focus request has landed (as ext_opened_at).
+    popover_shown_at: std::cell::Cell<Option<std::time::Instant>>,
     /// A ResizeExtPopup content report has arrived for the current popup
     /// (its page exists and has measured itself); never show before it.
     ext_ready: std::cell::Cell<bool>,
@@ -1958,7 +1981,7 @@ impl Shell {
         // the corner-rect mismatch in this layout pass).
         if self.popover_kind.is_some() && !self.popover_shown.get() && !self.popover_sample_pending.get() {
             self.popover_sample_pending.set(true);
-            post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get())), 30);
+            post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
         }
     }
 
@@ -2321,6 +2344,52 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
     }
 
+    /// Remember the card's on-screen pixels before it is hidden, if it is
+    /// (or, closing, may still be) visible.
+    fn capture_popover_ghost(&self) {
+        let visible = self.popover_shown.get()
+            || self.popover_closed_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
+        let key = self.popover_rect.get();
+        if !visible || key < 0 { return; }
+        let (x, y, w, h) = unpack_rect(key);
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, self.window.size().width);
+        let px = |v: i32| (v as f64 * scale).round() as i32;
+        let (gx, gy, gw, gh) = (px(x), px(y), px(w), px(h));
+        if let Some(pixels) = window_shape::rect_rgba(handle, gx, gy, gw, gh) {
+            self.popover_ghost.replace(Some((gx, gy, gw, gh, pixels, std::time::Instant::now())));
+        }
+    }
+
+    /// True while a corner square of the new card still reads exactly the
+    /// old card's pixels: the composite has not presented the hide yet.
+    fn composite_shows_ghost(&self) -> bool {
+        let ghost = self.popover_ghost.borrow();
+        let Some((gx, gy, gw, gh, pixels, at)) = ghost.as_ref() else { return false };
+        let key = self.popover_rect.get();
+        if at.elapsed() > std::time::Duration::from_secs(1) || key < 0 { return false; }
+        let (x, y, w, h) = unpack_rect(key);
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, self.window.size().width);
+        let r = 32.min(w).min(h);
+        let size = (r as f64 * scale).round().max(1.0) as i32;
+        for (dx, dy) in [(0, 0), (w - r, 0), (0, h - r), (w - r, h - r)] {
+            let cx = ((x + dx) as f64 * scale).round() as i32;
+            let cy = ((y + dy) as f64 * scale).round() as i32;
+            let (ix, iy) = (cx.max(*gx), cy.max(*gy));
+            let (iw, ih) = ((cx + size).min(gx + gw) - ix, (cy + size).min(gy + gh) - iy);
+            if iw * ih * 4 < size * size { continue; }
+            let Some(now) = window_shape::rect_rgba(handle, ix, iy, iw, ih) else { continue };
+            let same = (0..ih).all(|row| (0..iw).all(|col| {
+                let a = ((row * iw + col) * 4) as usize;
+                let b = (((iy - gy + row) * gw + (ix - gx + col)) * 4) as usize;
+                (0..3).all(|c| now[a + c].abs_diff(pixels[b + c]) <= 2)
+            }));
+            if same { return true; }
+        }
+        false
+    }
+
     /// (corner crop layers, flat fallback colour) for an overlay rect.
     fn corner_layers(&self, x: i32, y: i32, w: i32, h: i32) -> (String, String) {
         let handle = self.window.window_handle();
@@ -2657,6 +2726,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     /// the kind and mirrors the pressed state we echo back.
     fn set_popover(&mut self, kind: Option<String>) -> Option<()> {
         if self.popover_kind.as_deref() != kind.as_deref() {
+            self.capture_popover_ghost();
+            if kind.is_none() && self.popover_shown.get() { self.popover_closed_at.set(Some(std::time::Instant::now())); }
             self.popover_gen.set(self.popover_gen.get() + 1);
             self.popover_sample_pending.set(false);
             self.popover_shown.set(false);
@@ -2729,8 +2800,15 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                         }
                     }
                     if let Some(frame) = self.popover_frame() {
-                        let script = format!("location.hash = {};", serde_json::to_string(&format!("#{name}")).ok()?);
-                        let _ = frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+                        // A hash set while the surface's first load is still
+                        // running is lost (it kept showing the old kind):
+                        // load the new kind's URL instead.
+                        if self.popover.as_ref().and_then(|v| v.browser()).is_some_and(|b| b.is_loading() != 0) {
+                            frame.load_url(Some(&format!("{POPOVER}#{name}").as_str().into()));
+                        } else {
+                            let script = format!("location.hash = {};", serde_json::to_string(&format!("#{name}")).ok()?);
+                            let _ = frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+                        }
                     }
                 }
                 if let Some(view) = &self.popover {
@@ -2756,7 +2834,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             // is set, or the card would stay hidden at initial bounds.
             if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
             self.popover_sample_pending.set(true);
-            post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get())), 30);
+            post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
         }
         // Suggestions: the popover view is non-focusable (see set_focusable
         // above), but showing its activatable overlay still steals host
@@ -2839,7 +2917,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         // Ordinary popovers/tab menu: a page click moves focus to a tab
         // view (detected here on the next poll, like the ext popup).
         if !matches!(command, Command::Popover { .. }) && self.popover_shown.get()
-            && self.popover_kind.is_some() && self.tab_focused() {
+            && self.popover_kind.is_some() && self.tab_focused()
+            && !self.popover_shown_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) {
             let _ = self.set_popover(None);
         }
         if self.tab_menu_open.get() && self.tab_focused() {
@@ -3041,7 +3120,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 if self.popover_kind.is_some() && !self.popover_sample_pending.get() && !self.popover_shown.get() {
                     if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
                     self.popover_sample_pending.set(true);
-                    post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get())), 30);
+                    post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
                 }
             }
             Command::PopoverGone => {
@@ -3426,12 +3505,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             Command::OpenExtensionsDir => {
                 let dir = self.extensions_dir.as_ref()?;
                 let _ = std::fs::create_dir_all(dir);
-                std::process::Command::new("xdg-open")
-                    .arg(dir)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn().ok()?;
+                if !spawn_detached(std::process::Command::new("xdg-open").arg(dir)) { return None; }
             }
             Command::PinExtension { dir, pinned } => {
                 let target = dir.trim().to_owned();
@@ -3529,10 +3603,12 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                     "sepia" => 1,
                     "gray" => 2,
                     "night" => 3,
-                    "midnight" => 4,
+                    // Aurora is a dark glass theme: the start page and
+                    // reader use the midnight palette; popovers get "aurora".
+                    "midnight" | "aurora" => 4,
                     _ => return None,
                 };
-                reader_view::set_theme(&theme);
+                reader_view::set_theme(if theme == "aurora" { "midnight" } else { &theme });
                 // Seed the cleared surface even if the saved palette already matches.
                 let changed = START_THEME.swap(code, Ordering::Relaxed) != code;
                 let bg = self.start_appearance.as_ref().map(appearance_bg_color).unwrap_or_else(window_bg_color);
@@ -3945,8 +4021,7 @@ sys.stdout.write(json.dumps(out))
         }
         if src.history || (src.firefox && src.bookmarks) {
             let db_name = if src.firefox { "places.sqlite" } else { "History" };
-            let tmpdir = std::env::temp_dir().join(format!("browsella-import-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&tmpdir);
+            let Some(tmpdir) = private_temp_dir("browsella-import") else { return None; };
             let copy = |from: &std::path::Path, to: &str| {
                 let _ = std::fs::copy(from, tmpdir.join(to));
             };
@@ -4009,8 +4084,7 @@ sys.stdout.write(json.dumps(out))
             let _ = std::fs::remove_dir_all(&tmpdir);
         }
         {
-            let tmpdir = std::env::temp_dir().join(format!("browsella-import-secrets-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&tmpdir);
+            let Some(tmpdir) = private_temp_dir("browsella-import-secrets") else { return None; };
             if src.firefox {
                 added_cookies += self.import_firefox_cookies(&src.dir, &tmpdir);
                 added_passwords += self.import_firefox_passwords(&src.dir, &tmpdir);
@@ -4231,6 +4305,17 @@ fn extension_manifest_ok(path: &std::path::Path) -> bool {
         && manifest.get("manifest_version").and_then(serde_json::Value::as_u64).is_some()
 }
 
+/// Extension folders on disk that the session never recorded (dropped in
+/// by a download or another program): they load only after approval.
+fn unknown_extensions(ext_root: &std::path::Path, known: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    discover_extensions(ext_root, &mut found);
+    let canon = |d: &String| std::fs::canonicalize(d).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| d.clone());
+    let known: Vec<String> = known.iter().map(canon).collect();
+    found.retain(|d| !known.contains(d));
+    found
+}
+
 fn discover_extensions(ext_root: &std::path::Path, list: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(ext_root) else { return };
     for entry in entries.flatten() {
@@ -4274,7 +4359,20 @@ fn web_app_slug(url: &str) -> String {
 /// Spawn detached and reap on exit: a dropped Child handle would leave a
 /// zombie under this long-lived process, and a zombie pid makes Chromium's
 /// profile singleton lock look alive to the next launch.
-fn spawn_detached(cmd: &mut std::process::Command) -> bool {
+/// A new 0700 directory under the temp dir that did not exist before: the
+/// browser import copies cookies and logins into it, so another local user
+/// must not be able to pre-create it or plant symlinks in it.
+fn private_temp_dir(tag: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    for attempt in 0..8u32 {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.subsec_nanos();
+        let dir = std::env::temp_dir().join(format!("{tag}-{}-{nanos:x}{attempt}", std::process::id()));
+        if std::fs::DirBuilder::new().mode(0o700).create(&dir).is_ok() { return Some(dir); }
+    }
+    None
+}
+
+pub(crate) fn spawn_detached(cmd: &mut std::process::Command) -> bool {
     match cmd.spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || { let _ = child.wait(); });
@@ -5036,11 +5134,11 @@ wrap_window_delegate! {
             let mut shell = Shell { window: window.clone(), chrome, chrome_overlay: None,
                 popover: None, popover_overlay: None, popover_kind: None, popover_size: (350, 320), popover_activatable: true,
                 popover_rect: std::cell::Cell::new(-1), popover_gen: std::cell::Cell::new(0),
-                popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_ready: std::cell::Cell::new(false),
+                popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_ghost: RefCell::new(None), popover_closed_at: std::cell::Cell::new(None), popover_ready: std::cell::Cell::new(false),
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
                 popover_x: None, popover_w: None, popover_y: None, omni_query: String::new(), omni_open: false, omni_index: -1,
                 ext_popup: None, ext_popup_overlay: None, ext_popup_dir: None, ext_popup_x: 0, ext_popup_y: None, ext_corner_rect: std::cell::Cell::new(None), ext_bounds_key: std::cell::Cell::new(-1),
-                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), ext_ready: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
+                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), ext_ready: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
                 retired_ext_popups: Vec::new(),
                 content_panel, content_layout,
                 tabs: Vec::new(), tab_overlays: Vec::new(), active, split_id: None, split_left: None, private: self.private, style: self.style,
@@ -5071,7 +5169,14 @@ wrap_window_delegate! {
                 },
                 pinned_extensions: restored.map_or_else(Vec::new, |session| session.pinned_extensions.clone()),
                 disabled_extensions: restored.map_or_else(Vec::new, |session| session.disabled_extensions.clone()),
-                unapproved_extensions: restored.map_or_else(Vec::new, |session| session.unapproved_extensions.clone()),
+                unapproved_extensions: {
+                    let mut list = restored.map_or_else(Vec::new, |session| session.unapproved_extensions.clone());
+                    if let Some(ext_dir) = self.session_path.as_ref().and_then(|p| p.parent()).map(|p| p.join("extensions")) {
+                        let known = restored.map_or_else(Vec::new, |session| session.extensions.clone());
+                        list.extend(unknown_extensions(&ext_dir, &known).into_iter().filter(|d| !list.contains(d)).collect::<Vec<_>>());
+                    }
+                    list
+                },
                 import_result: None,
                 loaded_extensions: self.loaded_extensions.clone(),
                 ext_meta_cache: Vec::new(),
@@ -5492,12 +5597,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let disabled_extensions = loaded_session.as_ref().map_or_else(Vec::new, |s| s.disabled_extensions.clone());
     let mut extensions = loaded_session.as_ref().map_or_else(Vec::new, |session| session.extensions.clone());
+    let mut unknown = Vec::new();
     if let Some(ext_dir) = profile.as_ref().filter(|_| !private).map(|p| p.join("extensions")) {
         let _ = std::fs::create_dir_all(&ext_dir);
+        unknown = unknown_extensions(&ext_dir, &extensions);
         discover_extensions(&ext_dir, &mut extensions);
     }
     let active_extensions: Vec<String> = extensions.into_iter()
-        .filter(|dir| !disabled_extensions.contains(dir)
+        .filter(|dir| !disabled_extensions.contains(dir) && !unknown.contains(dir)
             && !loaded_session.as_ref().is_some_and(|s| s.unapproved_extensions.contains(dir))
             && extension_manifest_ok(std::path::Path::new(dir)))
         .take(64)
@@ -5556,6 +5663,21 @@ fn sweep_private_profiles(root: &std::path::Path, alive: impl Fn(u32) -> bool) -
 #[cfg(test)]
 mod import_decrypt_tests {
     use super::*;
+
+    #[test]
+    fn unrecorded_extension_folders_are_unknown() {
+        let root = std::env::temp_dir().join(format!("browsella-ext-test-{}", std::process::id()));
+        for name in ["known", "dropped"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("manifest.json"), r#"{"name":"x","version":"1","manifest_version":3}"#).unwrap();
+        }
+        // The session may store a non-canonical path for a known folder.
+        let known = vec![format!("{}/./known", root.display())];
+        let unknown = super::unknown_extensions(&root, &known);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(unknown.len(), 1);
+        assert!(unknown[0].ends_with("dropped"));
+    }
 
     #[test]
     fn stop_processes_waits_and_escalates() {

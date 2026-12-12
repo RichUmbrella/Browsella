@@ -217,12 +217,15 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // after mount (skipping the initial null, which would clear a header-set
   // kind in a mount race) so shell overlay + header pressed states follow.
   const prevSurfaceKind = useRef<string | null | undefined>(undefined);
+  // The kind the shell last set through location.hash: echoing it back is
+  // redundant and, arriving late, reopened a menu the header just closed.
+  const shellKind = useRef<string | null>(null);
   useEffect(() => {
     if (!isSurface || !native) return;
     if (prevSurfaceKind.current === undefined) { prevSurfaceKind.current = popoverKind; return; }
     if (prevSurfaceKind.current !== popoverKind) {
       prevSurfaceKind.current = popoverKind;
-      bridge.dispatch({type: 'popover', kind: popoverKind});
+      if (popoverKind !== shellKind.current) bridge.dispatch({type: 'popover', kind: popoverKind});
     }
   }, [isSurface, native, bridge, popoverKind]);
   // Retract the overlay the moment the card unmounts (event, not timer):
@@ -551,6 +554,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (!isSurface) return;
     const apply = () => {
       const kind = location.hash.replace(/^#/, '');
+      shellKind.current = kind || null;
       setShowMore(kind === 'more');
       setShowExtensions(kind === 'extensions');
       setShowBookmarks(kind === 'bookmarks');
@@ -707,6 +711,16 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     else if (restoreFocus) address.current?.focus();
   }
   const address = useRef<HTMLInputElement>(null);
+  // When the chrome view loses focus (page or popover clicked), let go of an
+  // untouched address field: Chromium otherwise refocuses it the moment the
+  // view is clicked again, and its focus handler closed the popover being
+  // opened (Site info) or reopened (toggling it shut) and opened suggestions.
+  useEffect(() => {
+    if (!native || isSurface) return;
+    const release = () => { if (document.activeElement === address.current && !addressTyped.current) address.current?.blur(); };
+    addEventListener('blur', release);
+    return () => removeEventListener('blur', release);
+  }, [native, isSurface]);
   const shownUrl = isStartUrl(active.url) ? '' : active.failedUrl ?? active.url;
   const shownUrlRef = useRef(shownUrl);
   shownUrlRef.current = shownUrl;
@@ -2121,7 +2135,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                 : <button type="button" className={`site-shield${active.url.startsWith('http://') ? ' http' : ''}`} aria-label="Site information"
                     aria-expanded={showSiteInfo} aria-controls="popover-siteinfo"
                     title={`${active.url} · ${browser.blockedRequests ?? 0} requests blocked`}
-                    onClick={() => { setShowSiteInfo(value => !value); setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); }}>
+                    // Keep focus off the address field: its focus handler
+                    // closes popovers, which shut this one as it opened.
+                    onPointerDown={event => event.stopPropagation()}
+                    onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
+                    onClick={event => { event.stopPropagation(); setShowSiteInfo(value => !value); setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); }}>
                     {active.url.startsWith('http://') ? <ShieldAlert aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
                   </button>}
               trailing={<>
