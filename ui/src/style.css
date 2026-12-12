@@ -1,0 +1,1929 @@
+:root { --lg-ring: var(--accent); font: 15px system-ui, sans-serif; color: #172433; background: #e3ebf6;
+  --accent: #1b61b7; --page: #ffffff; --surface: #f1f6fc; --glass-edge: rgba(23,36,51,.18); --field: #e9f1f9;
+  --lg-foreground: #172433; --lg-muted: rgba(23,36,51,.8); --lg-glass: rgba(241,246,252,.78);
+  --lg-glass-active: rgba(233,241,249,.92); --lg-edge: rgba(23,36,51,.14); --lg-drop: rgba(23,36,51,.08);
+  --lg-within: rgba(23,36,51,.07); --lg-within-active: rgba(23,36,51,.13);
+  --lg-dialog-action: rgba(23,36,51,.10); --lg-dialog-action-active: rgba(23,36,51,.18);
+  --lg-track: rgba(23,36,51,.28); --lg-rail: rgba(23,36,51,.12); --lg-placeholder: rgba(23,36,51,.55);
+  --lg-hover: rgba(23,36,51,.07); --lg-separator: rgba(23,36,51,.16); --lg-rim-shine: .3;
+  --lg-field-glass: rgba(255,255,255,.6); --lg-field-glass-active: rgba(255,255,255,.85);
+  --lg-on: var(--accent); --lg-selection: rgba(27,97,183,.22); --lg-surface: rgba(255,255,255,.9);
+  --lg-shadow: rgba(23,36,51,.22); --lg-destructive: #d70015; --focus-edge: #1b61b7; --caret: #1b61b7; }
+html[data-theme="light"] { color-scheme: light; color: #172433; background: #e3ebf6;
+  --accent: #1b61b7; --page: #ffffff; --surface: #f1f6fc; --glass-edge: rgba(23,36,51,.18); --field: #e9f1f9; --focus-edge: #1b61b7; --caret: #1b61b7; }
+html[data-theme="sepia"] { color-scheme: light; color: #3a3027; background: #eee6d6;
+  --accent: #a5502b; --page: #fbf6ea; --surface: #f1e4c9; --glass-edge: rgba(58,48,39,.20); --field: #f0e5cc;
+  --shadow-popover: 0 12px 32px rgba(58,48,39,.22); --lg-destructive: #b3402a; --focus-edge: #a5502b; --caret: #a5502b;
+  --lg-foreground: #3a3027; --lg-muted: rgba(58,48,39,.72); --lg-glass: rgba(251,246,234,.78);
+  --lg-glass-active: rgba(242,233,214,.92); --lg-edge: rgba(58,48,39,.14); --lg-drop: rgba(58,48,39,.08);
+  --lg-within: rgba(58,48,39,.07); --lg-within-active: rgba(58,48,39,.13);
+  --lg-dialog-action: rgba(58,48,39,.10); --lg-dialog-action-active: rgba(58,48,39,.18);
+  --lg-track: rgba(58,48,39,.28); --lg-rail: rgba(58,48,39,.12); --lg-placeholder: rgba(58,48,39,.55);
+  --lg-hover: rgba(58,48,39,.07); --lg-separator: rgba(58,48,39,.16); --lg-rim-shine: .3;
+  --lg-field-glass: rgba(251,246,234,.6); --lg-field-glass-active: rgba(242,233,214,.85);
+  --lg-on: var(--accent); --lg-selection: rgba(165,80,43,.22); --lg-surface: rgba(251,246,234,.9);
+  --lg-shadow: rgba(58,48,39,.22); }
+html[data-theme="gray"] { color-scheme: light; color: #1d2329; background: #d7dde2;
+  --accent: #24414f; --page: #eef1f4; --surface: #e6eaee; --glass-edge: rgba(29,35,41,.18); --field: #d9e1e7;
+  --shadow-popover: 0 12px 32px rgba(29,35,41,.22); --lg-destructive: #b42318; --focus-edge: #24414f; --caret: #24414f;
+  --lg-foreground: #1d2329; --lg-muted: rgba(29,35,41,.8); --lg-glass: rgba(244,247,249,.78);
+  --lg-glass-active: rgba(230,234,238,.92); --lg-edge: rgba(29,35,41,.13); --lg-drop: rgba(29,35,41,.08);
+  --lg-within: rgba(29,35,41,.07); --lg-within-active: rgba(29,35,41,.13);
+  --lg-dialog-action: rgba(29,35,41,.10); --lg-dialog-action-active: rgba(29,35,41,.18);
+  --lg-track: rgba(29,35,41,.28); --lg-rail: rgba(29,35,41,.12); --lg-placeholder: rgba(29,35,41,.55);
+  --lg-hover: rgba(29,35,41,.07); --lg-separator: rgba(29,35,41,.16); --lg-rim-shine: .3;
+  --lg-field-glass: rgba(244,247,249,.6); --lg-field-glass-active: rgba(230,234,238,.85);
+  --lg-on: var(--accent); --lg-selection: rgba(36,65,79,.22); --lg-surface: rgba(244,247,249,.9);
+  --lg-shadow: rgba(29,35,41,.22); }
+html[data-theme=night]{--lightningcss-light: ;--lightningcss-dark:initial;color-scheme:dark;color:#d8d8da;--accent:#a9a3f5;--page:#1c1c22;--surface:#34343f;--glass-edge:#d8d8da66;--field:#454554;--shadow-popover:0 18px 44px #000000a6, 0 0 0 1px #d8d8da4d;--lg-destructive:#ff7070;--focus-edge:#7dd3fc;--caret:#fff;--lg-foreground:#d8d8da;--lg-muted:#d8d8dab8;--lg-glass:#363640eb;--lg-glass-active:#363640eb;--lg-edge:#d8d8da3d;--lg-drop:#00000059;--lg-within:#d8d8da14;--lg-within-active:#d8d8da29;--lg-dialog-action:#d8d8da1f;--lg-dialog-action-active:#d8d8da33;--lg-track:#d8d8da4d;--lg-rail:#d8d8da1f;--lg-placeholder:#d8d8dab8;--lg-hover:#d8d8da14;--lg-separator:#d8d8da42;--lg-rim-shine:.18;--lg-field-glass:#4646528c;--lg-field-glass-active:#5c5c6c99;--lg-on:var(--accent);--lg-selection:#a9a3f547;--lg-surface:#353543f7;--lg-shadow:#00000073;background:#1a1a1f}
+:root { --r-card: 14px; --r-control: 8px; --r-pill: 999px; --r-icon: 4px; --shadow-popover: 0 12px 32px rgba(0,0,0,.22); --dur: 150ms; --ease-decel: cubic-bezier(.05,.7,.1,1); --ease-emph: cubic-bezier(.2,0,0,1); }
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input, select { font: inherit; }
+::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); color: inherit; }
+input::placeholder { color: var(--lg-placeholder); opacity: 1; }
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+:is(input,select):focus-visible{box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 75%, transparent);outline:none}
+.omnibox input:focus-visible { outline: none; box-shadow: none; }
+.browser { display: flex; height: 100vh; min-height: 100vh; background: linear-gradient(120deg,#d9e5f2,#f6f8fc 60%,#d9e5f2); }
+.main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+html[data-theme="sepia"] .browser { background: linear-gradient(120deg,#e6dcc4,#f4eedd 62%,#e6dcc4); }
+html[data-theme="gray"] .browser { background: linear-gradient(120deg,#d7dde2,#eef1f4 62%,#d7dde2); }
+html[data-theme="night"] .browser { background: linear-gradient(120deg,#1f1f25,#26262d 62%,#1f1f25); }
+.browser.native, html[data-theme] .browser.native { background: transparent; }
+/* Native surfaces composite over the page: keep the root transparent so
+   rounded corners (chrome strip bottom, popover card) show the page. */
+html:not([data-surface="popover"]) { background: transparent; }
+.browser.native .chrome { background: linear-gradient(180deg, #ffffff14, transparent 55%),
+    radial-gradient(340px 150px at 10% -60px, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
+    radial-gradient(420px 180px at 96% -70px, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 88%, #fff), var(--surface) 62%);
+  box-shadow: inset 0 -1px 0 #ffffff1f;
+  border-top-left-radius: var(--r-card); border-top-right-radius: var(--r-card);
+  border-bottom-left-radius: var(--r-card); border-bottom-right-radius: var(--r-card);
+  border-bottom: 1px solid var(--glass-edge); }
+.browser.native[data-zen="true"] .chrome { background: var(--surface); border-bottom: 0; box-shadow: none; }
+.chrome{z-index:1;padding:8px 12px 10px;position:relative}
+.tab-row, .toolbar, .actions, .omnibox, .omnibox form, .tabs, .tab { display: flex; align-items: center; gap: 6px; }
+/* Vertical centering of the tab row between window top and address bar:
+   4px padding-top (below) + 4px margin-bottom here, header height unchanged. */
+.title-row{align-items:center;gap:8px;min-width:0;margin-bottom:4px;display:flex}
+/* Zero block padding: the title row must stay the same height with tabs
+   (32px) and without (sidebar mode), or the header height changes on every
+   sidebar toggle and the resulting second page resize flashes. */
+.tab-row{border-radius:var(--r-pill);flex:0 auto;align-self:center;gap:4px;min-width:0;padding:0 4px}
+/* One glass layer only: the containers carry no fill of their own; the
+   selected tab and the focused field are the elevated capsules. */
+.browser .tab-row, .browser .toolbar, .browser .window-controls { background: transparent; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.window-drag{app-region:drag;-webkit-app-region:drag;flex:48px;min-width:24px;height:32px}
+.window-controls{border-radius:var(--r-card);flex:none;align-items:center;gap:4px;padding:0;display:flex}
+.window-controls button{width:28px;height:28px;color:inherit;cursor:pointer;background:0 0;border:0;border-radius:50%;place-items:center;padding:0;display:grid}
+.window-controls button svg{stroke-width:1.65px;width:14px;height:14px}
+.window-controls button:hover{background:color-mix(in srgb, currentColor 12%, transparent)}
+.window-controls button:active { transform: scale(.97); transition-duration: 110ms; }
+.window-controls .window-close { margin-left: 8px; }
+.window-controls .window-close:hover{background:var(--lg-destructive,#d70015);color:#fff}
+.tab-close{width:28px;height:28px;color:inherit;cursor:pointer;background:0 0;border:0;flex:none;place-items:center;padding:0;display:grid}
+.tab-close{opacity:0;border-radius:var(--r-pill);transition:opacity var(--dur) ease, background var(--dur) ease}
+.tab-close:hover{background:color-mix(in srgb, var(--lg-destructive,#d70015) 22%, transparent)}
+.tab-close svg{stroke-width:1.7px;width:14px;height:14px}
+.toolbar{border-radius:var(--r-card);gap:8px;min-width:0;padding:4px 2px}
+[data-layout="separate"] .title-row { margin-bottom: 4px; }
+/* Web-app mode: slim title bar (nav + app name) replaces tab strip/toolbar. */
+.app-title{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;padding:0 8px;height:40px}
+.app-icon{width:16px;height:16px;border-radius:4px;flex:none}
+.app-name{flex:1 1 auto;min-width:0;text-align:left;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-layout=separate] .tab-row{padding-block:0}
+[data-layout="sidebar"] .toolbar .actions:last-child { margin-left: auto; }
+.actions { flex: none; }
+.toolbar .actions{gap:4px}
+.actions svg, .omnibox button svg, .tab svg { width: 16px; height: 16px; }
+.omnibox form > svg, .site-shield svg { width: 16px; height: 16px; }
+.toolbar .ext-icon { width: 16px; height: 16px; }
+.tabs{scrollbar-width:thin;scrollbar-color:color-mix(in srgb, currentColor 35%, transparent) transparent;flex:1 1 0;min-width:0;overflow:auto hidden}
+.tabs::-webkit-scrollbar{height:6px}
+.tabs::-webkit-scrollbar-thumb{background:color-mix(in srgb, currentColor 35%, transparent);border-radius:var(--r-pill)}
+.tabs::-webkit-scrollbar-track { background: transparent; }
+.tab-row .tabs{gap:4px}
+.tab-row .tab{flex:112px;gap:4px;min-width:112px;max-width:220px}
+.tab-row .tab > button:first-child { flex: 1; min-width: 0; }
+.tab-row .tab > button:last-child { flex: none; margin-right: 3px; }
+.tab{border-radius:var(--r-pill);height:32px;transition:background .25s var(--ease-emph), box-shadow .25s var(--ease-emph);background:0 0;overflow:hidden}
+.tab:has(> button:first-child:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+.tab>button:focus-visible{outline:none}
+.tab .tab-pin:focus-visible,.tab .tab-close:focus-visible{opacity:1;outline:2px solid var(--accent);outline-offset:-2px}
+.tab>button:first-child{text-align:left;height:100%;color:inherit;white-space:nowrap;cursor:pointer;background:0 0;border:0;align-items:center;padding:5px 4px 5px 11px;font-size:13px;display:flex;overflow:hidden}
+.tab-label{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}
+.tab[data-selected=true]{border:1px solid transparent;background:linear-gradient(180deg,#ffffff2b,transparent 52%) padding-box, linear-gradient(180deg,#ffffff66,#ffffff1a 48%,#ffffff33) border-box, linear-gradient(180deg,color-mix(in srgb,var(--surface) 58%,transparent),color-mix(in srgb,var(--page) 72%,var(--accent) 18%)) padding-box;box-shadow:inset 0 1px 0 #ffffff59, inset 0 -1px 0 #00000030, 0 2px 6px #00000033, 0 8px 20px #00000038, 0 4px 18px color-mix(in srgb,var(--accent) 22%,transparent)}
+.tab[data-selected=true]>button:first-child{font-weight:600}
+.tab:not([data-selected=true]):hover{background:color-mix(in srgb, currentColor 8%, transparent)}
+.tab:not([data-selected=true])>button:first-child{color:var(--lg-muted)}
+.tab:hover .tab-pin, .tab-pin.pinned { opacity: 1; }
+.tab:hover .tab-close, .tab[data-selected="true"] .tab-close, .tab:focus-within .tab-close { opacity: 1; }
+@media (hover: none) { .tab-close { opacity: .75; } .tab:hover .tab-close, .tab:focus-within .tab-close { opacity: 1; } }
+.tab-favicon{vertical-align:-2px;border-radius:var(--r-icon);object-fit:contain;flex:none;width:16px;height:16px;margin-right:6px}
+.tab-slot{vertical-align:-2px;flex:none;width:16px;height:16px;margin-right:6px;display:inline-block}
+.tab-failed{vertical-align:-2px;width:14px;height:14px;color:var(--lg-destructive,#d70015);flex:none;place-items:center;margin-right:6px;font-size:11px;font-weight:800;line-height:1;display:inline-grid}
+.tab-spinner{vertical-align:-2px;border:2px solid color-mix(in srgb, currentColor 25%, transparent);border-top-color:var(--accent);border-radius:50%;flex:none;width:14px;height:14px;margin:0 6px 0 0;animation:.7s linear infinite tab-spin;display:inline-block}
+@keyframes tab-spin { to { transform: rotate(360deg); } }
+.omnibox{border-radius:var(--r-pill);min-width:105px;height:36px;caret-color:var(--caret);background:linear-gradient(color-mix(in srgb, var(--field) 72%, var(--surface)), color-mix(in srgb, var(--field) 72%, var(--surface))) padding-box, linear-gradient(180deg, color-mix(in srgb, currentColor 38%, transparent), color-mix(in srgb, currentColor 12%, transparent) 45%, color-mix(in srgb, currentColor 6%, transparent) 60%, color-mix(in srgb, currentColor 24%, transparent)) border-box;transition:box-shadow .22s var(--ease-decel);border:1px solid #0000;flex:1;padding:3px 14px 3px 12px;box-shadow:inset 0 2px 5px #00000047,inset 0 -1px #ffffff12,inset 0 0 0 1px #0000,inset 0 1px #0000,0 8px 24px #0000}
+.omnibox form{flex:1;min-width:0}
+.omnibox input{color:inherit;border-radius:var(--r-pill);width:100%;caret-color:var(--caret);background:0 0;border:0;padding:4px 4px 4px 0}
+html[data-theme=night] .omnibox input::selection{background:color-mix(in srgb, var(--accent) 34%, transparent)}
+.workspace { display: flex; min-height: calc(100vh - 75px); }
+.browser .workspace { flex: 1; min-height: 0; }
+.workspace[data-settings="true"] { justify-content: center; background: var(--page); }
+.settings-page { flex: 1; min-width: 0; overflow-y: auto; padding: 18px clamp(18px,5vw,72px); max-width: 780px; margin: 0 auto; }
+.settings-page, .chrome-popover, .download-list, .settings-nav { scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent; }
+.settings-page::-webkit-scrollbar, .chrome-popover::-webkit-scrollbar, .download-list::-webkit-scrollbar { width: 8px; }
+.settings-page::-webkit-scrollbar-thumb, .chrome-popover::-webkit-scrollbar-thumb, .download-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, currentColor 35%, transparent); border-radius: var(--r-pill); }
+.settings-page::-webkit-scrollbar-track, .chrome-popover::-webkit-scrollbar-track, .download-list::-webkit-scrollbar-track { background: transparent; }
+.settings-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 8px; }
+.settings-back { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid var(--glass-edge); background: transparent; color: inherit; padding: 6px 12px; border-radius: var(--r-pill); cursor: pointer; font-size: 13px; line-height: 1; }
+.settings-back:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.settings-section { padding: 16px 0 18px; border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+.settings-section h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .14em; opacity: .75; margin: 0 0 10px; font-weight: 650; }
+.settings-page .settings-section:first-of-type { border-top: 0; padding-top: 16px; }
+.settings-section label, .setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; font-size: .95rem; line-height: 1.35; }
+.settings-section select, .setting select { flex: 0 1 210px; min-width: min(170px, 100%); max-width: 210px; min-height: 32px; padding: 6px 28px 6px 10px; font-size: 14px; border-radius: var(--r-control); border: 1px solid var(--glass-edge); background: var(--field); color: inherit; }
+.settings-note { font-size: 12.5px; opacity: .72; margin: 8px 0 0; line-height: 1.45; overflow-wrap: anywhere; max-width: 68ch; }
+.settings-note code { background: color-mix(in srgb, currentColor 14%, transparent); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
+.settings-section .setting-form { display: flex; gap: 6px; flex: 1; min-width: 0; align-items: center; }
+.settings-section input.dir-input { flex: 1; min-width: 0; min-height: 32px; padding: 6px 10px; font-size: 14px; border-radius: var(--r-control); border: 1px solid var(--glass-edge); background: var(--field); color: inherit; }
+@media (max-width: 640px) {
+  .settings-section .setting-form { flex-direction: column; align-items: stretch; }
+  .settings-section .setting-form .dir-input { width: 100%; }
+  .custom-engine-form { flex-direction: column; align-items: stretch; }
+  .custom-engine-form .dir-input { width: 100%; }
+  .setting { flex-wrap: wrap; row-gap: 8px; }
+  .setting > span:first-child { flex: 1 1 100%; }
+  .setting select { flex: 1 1 100%; max-width: none; }
+  .setting.downloads-dir { flex-direction: column; align-items: stretch; }
+  .setting.downloads-dir .setting-form { flex-direction: row; }
+  .custom-engines li, .zoom-presets, .extensions-head { flex-wrap: wrap; }
+  .toolbar { flex-wrap: wrap; }
+  .omnibox { order: 3; flex: 1 1 100%; min-width: 0; }
+  .tab-row .tab { flex-basis: 88px; min-width: 88px; }
+  .full-page .page-toolbar { flex-wrap: wrap; }
+}
+.settings-section .shortcuts-help { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+/* Full pages (History/Downloads/Bookmarks) inside the chrome view. */
+.page-toolbar { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+.page-toolbar-note { flex: 1; font-size: 12.5px; opacity: .72; }
+.page-search{border-radius:var(--r-pill);border:1px solid var(--glass-edge);background:var(--field);min-width:0;height:28px;color:inherit;flex:1;padding:6px 12px;font-size:13.5px;box-shadow:inset 0 1px #d8d8da14,0 1px 2px #0000004d}
+.page-search:hover { border-color: color-mix(in srgb, currentColor 35%, transparent); }
+.page-group-title { font-size: .8rem; text-transform: uppercase; letter-spacing: .14em; opacity: .75; margin: 20px 0 6px; font-weight: 650; }
+.page-toolbar + div .page-group-title { margin-top: 16px; }
+.page-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 0; border-top: 1px solid var(--lg-separator); line-height: 1.3; }
+.page-row:hover, .page-row:focus-within { border-radius: var(--r-control); }
+.page-row:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+.page-row[data-selected="true"] { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.page-row-main { flex: 1; min-width: 0; text-align: left; background: none; border: 0; color: inherit; cursor: pointer; padding: 0; font: inherit; }
+.page-row span.page-row-main { cursor: default; }
+.page-row-title { display: block; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-row-url { display: block; font-size: 12.5px; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-row-url.rtl { direction: rtl; text-align: left; }
+.page-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
+.page-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: none; min-width: 132px; }
+.page-row-actions:not(:has(*)) { min-width: 0; }
+.page-row-actions > .lg-button { min-width: 64px; }
+.bookmark-actions { min-width: 0; }
+.bookmark-actions .dl-copy { opacity: .85; background: color-mix(in srgb, currentColor 8%, transparent); }
+.dl-progress { display: block; height: 6px; border-radius: var(--r-pill); background: color-mix(in srgb, currentColor 24%, transparent); overflow: hidden; margin: 3px 0 1px; }
+.dl-progress.hidden-slot { visibility: hidden; }
+.dl-progress-fill { display: block; height: 100%; background: var(--accent); border-radius: var(--r-pill); }
+.dl-progress-fill.indeterminate { width: 40% !important; animation: ext-indeterminate 1.1s linear infinite; }
+.dl-state { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dl-state-failed { color: var(--lg-destructive, #d70015); font-weight: 600; }
+.dl-state-cancelled { color: color-mix(in srgb, currentColor 85%, transparent); font-weight: 600; }
+.dl-url-line { opacity: 1; }
+.dl-url-suffix { opacity: .75; }
+.page-count { flex: none; min-width: 34px; text-align: center; font-size: 11px; color: color-mix(in srgb, currentColor 72%, transparent); border: 1px solid var(--glass-edge); border-radius: var(--r-pill); padding: 1px 7px; }
+.page-count:empty { border-color: transparent; }
+.page-empty { opacity: .72; font-size: 13.5px; line-height: 1.5; max-width: 480px; margin: 0; text-align: left; padding: 20px 12px; }
+.downloads-empty { margin: 0 auto; text-align: center; padding: 40px 16px 28px; }
+.page-empty-icon { display: block; margin: 0 auto 10px; opacity: .6; }
+.chrome-popover .page-empty { margin: 0 auto; text-align: center; padding: 18px 8px; }
+.page-footer-bar { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 10px 12px; border-radius: var(--r-card);
+  position: sticky; bottom: 12px; z-index: 5;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); }
+.bookmark-edit-main { flex: 1; min-width: 0; }
+.bookmark-edit-main .bookmark-edit-input { width: 100%; }
+.bookmark-edit-input { flex: 1; min-width: 0; height: 28px; padding: 6px 12px; font-size: 13.5px; line-height: 1; border-radius: var(--r-pill); border: 1px solid var(--glass-edge);
+  background: var(--field); color: inherit; }
+.bookmark-edit-actions { align-self: flex-start; }
+.full-page .settings-section:first-of-type { border-top: 0; padding-top: 16px; }
+.zoom-presets button.zoom-preset { background: transparent; color: inherit; }
+.page, .settings-page { background: radial-gradient(900px 420px at 50% -120px, color-mix(in srgb, var(--accent) 11%, transparent), transparent 65%), var(--page); }
+.landing svg { color: var(--accent); }
+.landing-logo { width: 64px; height: 64px; display: block; margin: 0 auto 14px; }
+.landing h1 { font-size: 42px; letter-spacing: -.04em; margin: 0 0 10px; }
+.sample .source { color: var(--accent); }
+html[data-theme] .browser.native[data-sidebar="true"] { background: var(--surface); }
+.sidebar { flex: none; width: var(--sidebar-w); display: flex; flex-direction: column; gap: 8px; padding: 14px 10px 12px;
+  /* Rounded on the outer (window) corners only: the right corners are
+     square so the sidebar merges into the top bar as one continuous
+     panel. Overflow clips the glass fill + wallpaper copy to the radius. */
+  border-radius: var(--r-card) 0 0 var(--r-card); overflow: hidden; border: 0;
+  background: linear-gradient(180deg, #ffffff24, transparent 30%),
+    radial-gradient(260px 180px at 18% -50px, color-mix(in srgb, var(--accent) 20%, transparent), transparent 70%),
+    radial-gradient(300px 220px at 110% 108%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 88%, #fff), var(--surface) 62%);
+  box-shadow: inset 0 1px 0 #ffffff26;
+  transition: none; }
+/* Width slide: the panel widens/collapses and the page inset follows
+   gradually (fit() reports the measured width each frame). The shell no
+   longer replaces its box layout for sidebar-only changes (see
+   layout_views), so this does not flash the chrome strips per frame. */
+@keyframes sidebar-open {
+  from { width: 0; min-width: 0; max-width: 0; padding-left: 0; padding-right: 0; }
+}
+@keyframes sidebar-close {
+  to { width: 0; min-width: 0; max-width: 0; padding-left: 0; padding-right: 0; }
+}
+.sidebar.opening { animation: sidebar-open calc(var(--dur) * 1.6) var(--ease-emph); }
+/* While opening, the page is already inset to its final position, so the
+   strip between the sliding sidebar edge and the page edge would show the
+   flat window background. Let the sidebar's photo layers overflow the
+   animated box there: they carry page geometry, so the wallpaper itself
+   shows behind the slide and continues seamlessly into the page photo
+   (the page overlay above chrome still covers everything right of the
+   final inset, and the header above the sidebar subtree). */
+.sidebar.opening { overflow: visible; }
+.sidebar.closing { animation: sidebar-close calc(var(--dur) * 1.6) var(--ease-emph) forwards; }
+.sidebar-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 2px 2px 6px; }
+.sidebar-label { font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--lg-muted); }
+.sidebar-count { font-size: 11px; font-weight: 650; line-height: 1.5; color: var(--lg-muted);
+  background: color-mix(in srgb, currentColor 10%, transparent); border-radius: 999px; padding: 1px 7px; }
+.sidebar-add { margin-left: auto; width: 28px; height: 28px; border-radius: var(--btn-radius); border: 0; flex: none;
+  background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center;
+  transition: background .2s var(--ease-emph), transform .15s var(--ease-emph); }
+.sidebar-add:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.sidebar-add:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sidebar-add:active { transform: scale(.92); }
+.sidebar-add svg { width: 15px; height: 15px; }
+.sidebar .tabs { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 2px 2px 2px 0;
+  scrollbar-width: thin; scrollbar-color: color-mix(in srgb, currentColor 30%, transparent) transparent; scrollbar-gutter: stable; }
+.sidebar .tabs::-webkit-scrollbar { width: 5px; }
+.sidebar .tabs::-webkit-scrollbar-thumb { background: color-mix(in srgb, currentColor 25%, transparent); border-radius: 999px; }
+.sidebar .tabs::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, currentColor 45%, transparent); }
+.sidebar .tabs::-webkit-scrollbar-track { background: transparent; }
+.sidebar .tab { position: relative; flex: none; width: 100%; max-width: none; height: 38px; border-radius: var(--tab-radius); }
+.sidebar .tab[data-selected="true"]::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px;
+  border-radius: 0 3px 3px 0; background: var(--accent); }
+.sidebar .tab > button:first-child { padding: 5px 4px 5px 12px; font-size: 13.5px; }
+.sidebar .tab-favicon { width: 18px; height: 18px; margin-right: 9px; padding: 2px; border-radius: 6px;
+  background: color-mix(in srgb, currentColor 8%, transparent); }
+.sidebar .tab-slot { width: 18px; height: 18px; margin-right: 9px; border-radius: 6px;
+  background: color-mix(in srgb, currentColor 8%, transparent); }
+.sidebar .tab-close { width: 26px; height: 26px; margin-right: 2px; }
+.sidebar .tab[data-selected="true"] .tab-favicon, .sidebar .tab[data-selected="true"] .tab-slot { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.sidebar .tab-pin.pinned { color: var(--accent); }
+.vertical { flex-direction: column; align-items: stretch; }
+.vertical.tabs { overflow: visible; }
+.vertical .tab { justify-content: space-between; max-width: none; }
+.vertical .tab > button:first-child { flex: 1; min-width: 0; }
+.page { flex: 1; min-width: 0; border-radius: var(--r-card) var(--r-card) 0 0; padding: 40px clamp(18px,7vw,85px); }
+.landing { text-align: center; overflow-wrap: anywhere; min-height: 60vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: radial-gradient(520px 320px at 50% 42%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%); }
+.sample, .reader > article { max-width: 670px; margin: 28px auto 48px; line-height: 1.65; }
+.reader > article { margin: 12px auto 48px; }
+.sample h1, .reader h1 { font-family: Georgia, serif; font-size: clamp(2.6rem,7vw,5rem); line-height: 1; margin: .2em 0; letter-spacing: -.04em; }
+.sample p { font-size: 19px; }
+.sample .source { color: var(--accent); font-size: 14px; font-weight: 650; letter-spacing: .12em; text-transform: uppercase; }
+.sample .byline { font-size: 15px; margin-bottom: 40px; }
+.reader-tools { position: relative; text-align: right; max-width: var(--reader-w, 68ch); margin: 0 auto; }
+/* Appearance panel: floating popover anchored under the Aa button, same
+   radius/shadow language as the chrome popovers; opening it must not
+   reflow the article. */
+.reader-settings { position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; width: 344px;
+  max-width: calc(100vw - 36px); padding: 8px 16px 12px; border-radius: var(--r-card); text-align: left;
+  box-shadow: var(--shadow-popover), inset 0 0 0 1px var(--glass-edge); }
+.reader-setting-row { display: grid; grid-template-columns: 88px 1fr 46px; align-items: center; gap: 12px; padding: 7px 0; font-size: 13px; }
+.reader-setting-row label, .reader-setting-row > span:first-child { flex: none; }
+.reader-setting-row input[type="range"] { width: 100%; min-width: 0; height: 28px; margin: 0; accent-color: var(--accent); }
+.reader-setting-value { flex: none; min-width: 44px; text-align: right; font-size: 12px; opacity: .75; font-variant-numeric: tabular-nums; }
+.reader-settings select { width: 100%; min-width: 0; height: 28px; line-height: 1.2; padding: 4px 24px 4px 8px; border-radius: var(--r-control); border: 1px solid var(--glass-edge); background: var(--field); color: inherit; }
+.reader-settings select:hover { border-color: color-mix(in srgb, currentColor 35%, transparent); }
+.reader-settings-footer { display: flex; align-items: center; justify-content: flex-end; margin-top: 6px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+.reader-theme-swatches { display: inline-flex; gap: 4px; }
+.reader-theme-swatch { width: 24px; height: 24px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, currentColor 30%, transparent); background: var(--swatch); cursor: pointer; padding: 0; }
+.reader-theme-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--page, transparent), 0 0 0 4px var(--accent); }
+.reader-theme-swatch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.reader-exit { margin-left: 6px; }
+.reader-settings-hint { margin-right: auto; font-size: 11px; opacity: .8; }
+.reader.sepia { background: #f5ead4; color: #392a1b; }
+.reader.gray { background: #e2e4e8; color: #282d35; }
+.reader.night { background: #1c1c22; color: #d8d8da; }
+.reader.midnight { background: #0b0f1a; color: #e4e9f4; }
+.reader.night .reader-settings{background:#2c2c36e0;box-shadow:0 16px 40px #000000a6,0 2px 8px #00000080,inset 0 0 0 1px #d8d8da4d}
+.reader.midnight .reader-settings{background:#151b2be8;box-shadow:0 16px 40px #000000b3,0 2px 8px #00000080,inset 0 0 0 1px #bed2ff3d}
+.reader.night .reader-settings select { background: #26262f; border-color: color-mix(in srgb, currentColor 30%, transparent); }
+.reader.midnight .reader-settings select { background: #1c2438; border-color: color-mix(in srgb, currentColor 30%, transparent); }
+.reader.night input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 2px solid #1c1c22; box-shadow: 0 1px 4px rgba(0,0,0,.55); }
+.reader.night input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 2px solid #1c1c22; box-shadow: 0 1px 4px rgba(0,0,0,.55); }
+.reader.midnight input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 2px solid #0b0f1a; box-shadow: 0 1px 4px rgba(0,0,0,.55); }
+.reader.midnight input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 2px solid #0b0f1a; box-shadow: 0 1px 4px rgba(0,0,0,.55); }
+.reader.night .reader-settings-footer > :last-child { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: var(--lg-edge); font-weight: 600; }
+.reader.midnight .reader-settings-footer > :last-child { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: var(--lg-edge); font-weight: 600; }
+.reader > article > h1, .reader > article h1:first-child { font-family: Georgia, 'Times New Roman', serif; font-size: clamp(28px, 2.1em, 44px); line-height: 1.18; letter-spacing: -.015em; margin: .1em 0 .35em; text-wrap: balance; }
+.reader-byline { color: color-mix(in srgb, currentColor 82%, transparent); opacity: 1; font-size: .85em; font-weight: 600; letter-spacing: .02em; margin: 0 0 1.4em; }
+.reader article div p { margin: 0 0 1.15em; }
+.reader article div p:first-of-type { margin-top: 0; }
+.reader article img { max-width: 100%; height: auto; }
+.reader article a { color: var(--accent); }
+.reader-status { max-width: 560px; margin: 12vh auto; text-align: center; opacity: .85; }
+.reader-status p { margin: 0 0 12px; }
+[data-reduced="true"] :is(.tab-row,.tab-row > button,.window-controls,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); }
+[data-reduced="true"] *, [data-reduced="true"] *::before, [data-reduced="true"] *::after { backdrop-filter: none !important; transition: none !important; animation: none !important; }
+@media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce), (forced-colors: active) {
+  :is(.tab-row,.tab-row > button,.window-controls,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); }
+  *, *::before, *::after { backdrop-filter: none !important; transition: none !important; animation: none !important; }
+}
+@supports not (backdrop-filter: blur(2px)) {
+  :is(.tab-row,.tab-row > button,.window-controls,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); color: inherit; }
+}
+@media print {
+  .chrome, .sidebar, .reader-tools { display: none; }
+  .workspace, .page, .reader:is(.sepia,.gray,.night,.midnight) { display: block; color: #000; background: #fff; padding: 0; }
+  .reader.midnight article, .reader.midnight a { color: #000; }
+  .reader > article { max-width: none !important; margin: 0; }
+}
+.native .workspace { min-height: 0; }
+.browser.native { display: flex; flex-direction: row; height: 100vh; min-height: 0; }
+.browser.native .workspace { flex: 1; min-height: 0; overflow: hidden; }
+.browser.native .settings-page { min-height: 0; overflow-y: auto; max-width: 920px; margin: 0 auto; width: 100%; }
+/* Tall pages (Settings/History/Downloads/Bookmarks/Extensions) take the
+   entire page: the sidebar column hides (fit() then reports width 0) and
+   the settings surface fills the full content width below the header. */
+.browser.native:has(.workspace[data-settings="true"]) .sidebar { display: none; }
+/* Tall pages keep the single wallpaper-mode rim (no extra black line). */
+.browser.native:has(.workspace[data-settings="true"]) .chrome { box-shadow: inset 0 -1px 0 #ffffff1f; }
+/* Tall pages are translucent sheets over the workspace wallpaper. */
+.browser.native .workspace[data-settings="true"] .settings-page { background: color-mix(in srgb, var(--page) 84%, transparent); }
+.browser.native .workspace[data-settings="true"] .settings-page { max-width: none; }
+/* Native sidebar uses the same full-height column as preview. */
+html:has(.browser.native), body:has(.browser.native) { overflow: hidden; height: 100%; background: transparent; }
+.find-bar { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; margin-top: 5px; padding: 5px 8px; border-radius: var(--r-card); }
+.find-bar form { flex: 0 1 340px; min-width: 0; }
+.find-bar input { width: 100%; height: 28px; padding: 4px 10px; font-size: 13px; color: inherit; background: color-mix(in srgb, var(--field) 55%, transparent);
+  border: 1px solid var(--glass-edge); border-radius: var(--r-control); }
+.find-bar input:hover { border-color: color-mix(in srgb, currentColor 35%, transparent); }
+.find-bar input:focus-visible{box-shadow:inset 0 0 0 2px color-mix(in srgb, var(--accent) 75%, transparent)}
+.find-bar .lg-button > svg { width: 15px; height: 15px; }
+.find-bar .lg-button:last-child { margin-left: 6px; }
+.find-bar span { white-space: nowrap; min-width: 56px; text-align: left; font-size: 12px; opacity: .75; font-variant-numeric: tabular-nums; }
+.find-bar span:empty { display: none; }
+.chrome-prompt, .download-list { margin-top: 5px; border-radius: var(--r-card); }
+.chrome-prompt { display: flex; align-items: center; gap: 6px; padding: 5px 8px; }
+.chrome-prompt > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.download-list { overflow-y: auto; }
+.download-list ul { margin: 0; padding: 0; list-style: none; }
+.download-list li { display: flex; align-items: center; padding: 3px 8px; gap: 8px; flex-wrap: wrap; }
+.download-list li > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chrome-popover .download-list li:hover .dl-copy, .chrome-popover .download-list li:focus-within .dl-copy { opacity: 1; }
+.chrome-popover .download-list li:last-child { padding-bottom: 0; }
+.history-link { width: 100%; padding: 6px 0; font-size: 13.5px; text-align: left; background: transparent; color: inherit;
+  border: 0; border-radius: var(--r-control); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-link:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.history-link.rtl-link { direction: rtl; text-align: left; }
+.chrome-popover .history-link { border-radius: 10px; }
+.reader-window { min-height: 100vh; border-radius: 0; }
+:root:has(.reader-window) { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent; }
+.zoom-presets { display: flex; gap: 4px; margin-left: 8px; padding-left: 12px; border-left: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+.zoom-row { justify-content: flex-start; }
+.zoom-stepper { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.zoom-stepper .lg-button { font-variant-numeric: tabular-nums; }
+.zoom-stepper .zoom-value { min-width: 64px; text-align: center; }
+.setting-switch { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
+.setting-state { min-width: 30px; text-align: right; font-size: 12px; opacity: .88; line-height: 1; transform: translateY(1px); font-variant-numeric: tabular-nums; }
+.import-result { margin-top: 12px; opacity: 1; font-weight: 600; }
+.zoom-preset { font-size: 12px; min-height: 28px; padding: 5px 10px; border-radius: var(--r-pill); border: 1px solid var(--glass-edge); background: color-mix(in srgb, currentColor 8%, transparent); cursor: pointer; color: inherit; }
+.zoom-preset:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.zoom-preset[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 25%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.dl-copy { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; border: none; background: transparent; color: inherit; cursor: pointer; opacity: .85; padding: 0; border-radius: var(--r-control); }
+.dl-copy svg { width: 15px; height: 15px; }
+.dl-copy:hover { opacity: 1; }
+.dl-copy:focus-visible { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
+.page-row:hover .dl-copy, .page-row:focus-within .dl-copy { opacity: 1; }
+.dl-copy.armed { opacity: 1; color: var(--lg-destructive, #d70015); background: color-mix(in srgb, var(--lg-destructive, #d70015) 8%, transparent); }
+.dl-copy[aria-label^="Delete"]:hover, .dl-copy[aria-label^="Remove"]:hover { color: var(--lg-destructive, #d70015); background: color-mix(in srgb, var(--lg-destructive, #d70015) 8%, transparent); }
+.browser[data-zen="true"] header.chrome { display: none; }
+.zen-exit{z-index:10;border-radius:var(--r-pill);border:1px solid color-mix(in srgb, currentColor 35%, transparent);background:color-mix(in srgb, currentColor 14%, transparent);color:inherit;cursor:pointer;padding:6px 14px;font-size:13px;position:fixed;top:10px;right:10px;box-shadow:0 4px 16px #0000002e}
+.zen-exit:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
+.settings-title { display: flex; align-items: center; gap: 16px; }
+.settings-title h1 { font-size: 1.35rem; letter-spacing: -.03em; margin: 0; }
+.tab-pin{border-radius:var(--r-pill);width:28px;height:28px;color:inherit;opacity:.5;cursor:pointer;background:0 0;border:0;flex:none;place-items:center;padding:0;display:grid}
+.tab-pin:hover{opacity:1;background:color-mix(in srgb, var(--accent) 18%, transparent)}
+.tab-pin.pinned{opacity:1;color:var(--accent)}
+.tab-pin svg{stroke-width:1.7px;width:14px;height:14px}
+.tab-pin:not(.pinned):not(.muted){opacity:0}
+.tab:hover .tab-pin:not(.pinned):not(.muted),.tab:focus-within .tab-pin:not(.pinned):not(.muted){opacity:1}
+.tab[data-pinned=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent)}
+/* Pinned tabs in the strip are icon-only; unpin and close live in the tab menu. */
+.tab-row .tab[data-pinned=true]{flex:none;min-width:0;width:auto;max-width:none}
+.tab-row .tab[data-pinned=true] .tab-label,.tab-row .tab[data-pinned=true] .tab-pin.pinned,.tab-row .tab[data-pinned=true] .tab-close{display:none}
+.tab-row .tab[data-pinned=true]>button:first-child{padding:5px 12px;justify-content:center}
+.tab-row .tab[data-pinned=true] :is(.tab-favicon,.tab-slot,.tab-spinner,.tab-failed){margin-right:0}
+.tab-letter{display:inline-grid;place-items:center;border-radius:var(--r-icon);font-size:10px;font-weight:700;line-height:1;background:color-mix(in srgb, currentColor 14%, transparent)}
+.tab-letter svg{width:12px;height:12px}
+.shortcuts { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.shortcuts li { display: flex; align-items: center; gap: 10px; font-size: .9rem; flex-wrap: wrap; }
+.shortcut-change-spacer { flex: none; width: 100px; min-height: 30px; }
+.shortcuts .lg-button { flex: none; width: 100px; justify-content: center; text-align: center; }
+html[data-theme="night"] .shortcuts kbd { background: color-mix(in srgb, currentColor 22%, transparent); border-color: color-mix(in srgb, currentColor 40%, transparent); }
+.shortcut-label { flex: 1; min-width: 0; }
+.shortcut-keys { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.shortcuts-actions { margin-top: 8px; }
+.shortcuts kbd { background: color-mix(in srgb, currentColor 16%, transparent); border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: 4px; padding: 1px 5px; font-size: 12px; font-family: inherit; font-weight: 600; }
+.settings-section .settings-back { display: flex; align-items: center; gap: 6px; }
+.bookmarked-star{fill:currentColor;color:var(--accent)}
+.omnibox-suggestions { position: fixed; top: 96px; left: 10px; right: 10px; z-index: 40; display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: var(--r-card); box-shadow: var(--shadow-popover), inset 0 0 0 1px var(--glass-edge), inset 0 1px 0 #ffffff29; background: radial-gradient(300px 140px at 12% -30px, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%), linear-gradient(180deg, color-mix(in srgb, var(--surface) 90%, #fff), var(--surface) 58%); }
+.omnibox-suggestions > *, .tab-menu > * { animation: popover-content-in var(--dur) ease-out .02s both; }
+.suggestion { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 36px; border: 0;
+  border-radius: var(--r-control); padding: 8px 12px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.suggestion:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
+.suggestion.active { background: color-mix(in srgb, var(--accent) 20%, transparent); box-shadow: inset 0 0 0 1px var(--lg-edge); }
+.suggestion svg { flex: none; }
+.suggestion[data-kind="search"] .suggestion-label { font-weight: 600; }
+.suggestion-label { flex: 1 1 auto; min-width: 0; font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestion-detail{text-align:right;opacity:.68;text-overflow:ellipsis;white-space:nowrap;flex:0 42%;min-width:0;font-size:12px;overflow:hidden}
+.custom-engine-form { margin-top: 6px; flex-wrap: wrap; }
+.custom-engine-form input[name="engineUrl"] { flex: 2; }
+.custom-engines { list-style: none; padding: 0; margin: 8px 0 4px; display: flex; flex-direction: column; gap: 6px; }
+.custom-engines li { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; flex-wrap: wrap; padding: 8px 10px; margin-inline: -10px; border-radius: var(--r-control); }
+.custom-engines li:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+.tab-menu { position: fixed; z-index: 40; display: flex; flex-direction: column; width: max-content; max-width: min(220px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; gap: 2px; padding: 6px; border-radius: var(--r-card); box-shadow: var(--shadow-popover), inset 0 0 0 1px var(--glass-edge); }
+html[data-theme="night"] .tab-menu { box-shadow: var(--shadow-popover), inset 0 0 0 1px rgba(216,216,218,.32); }
+.tab-menu button { border: 0; border-radius: var(--r-control); padding: 7px 10px; background: transparent; color: inherit; font-size: 13px; cursor: pointer; text-align: left; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tab-menu button:hover, .tab-menu button:focus-visible, .tab-menu button:focus { background: color-mix(in srgb, currentColor 11%, transparent); }
+.tab-menu button, .chrome-popover.more-popover button { outline-offset: -2px; }
+.tab-menu-group { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+.tab-pin.muted{opacity:1;color:var(--lg-muted,currentColor)}
+.zoom-pill{border:1px solid var(--glass-edge);border-radius:var(--r-pill);background:color-mix(in srgb, currentColor 8%, transparent);height:28px;color:inherit;cursor:pointer;flex:none;align-items:center;padding:0 10px;font-size:12px;display:inline-flex}
+.zoom-pill:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+.extensions-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.extensions-head h2 { margin-bottom: 0; }
+.extensions-head .actions { margin-left: auto; flex-wrap: nowrap; justify-content: flex-end; gap: 6px; }
+.chrome-popover[aria-label="Extensions"] .extensions-head { flex-wrap: wrap; }
+.chrome-popover[aria-label="Extensions"] .extensions-head .actions { flex: 1 1 100%; justify-content: flex-start; }
+.extensions-head .actions .lg-button { white-space: nowrap; }
+.ext-icon { width: 16px; height: 16px; object-fit: contain; border-radius: var(--r-icon); flex-shrink: 0; }
+.ext-label, .ext-item-btn { display: inline-flex; align-items: center; gap: 8px; min-width: 0; background: none; border: 0; color: inherit; font: inherit; padding: 0; text-align: left; cursor: pointer; }
+.ext-label > span, .ext-item-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-label { flex: 1 1 0; }
+.ext-label > svg { flex: none; }
+.custom-engines .ext-label { cursor: default; }
+.ext-item-btn, .download-list li > .ext-item-btn { flex: 1 1 100%; }
+.ext-item-btn > svg { flex: none; }
+.ext-item-btn.ext-row-inert { cursor: default; opacity: .8; }
+.ext-disabled .ext-label, .ext-disabled .ext-item-btn { opacity: .68; }
+.ext-disabled .ext-unapproved { opacity: .62; }
+.ext-disabled .lg-button[aria-pressed="true"] { opacity: .75; }
+.ext-unapproved { font-size: 11px; opacity: .75; flex: none; }
+.custom-engines li .actions .lg-button { width: 80px; }
+.download-list li > .lg-button { min-width: 66px; }
+.ext-form-label { font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; opacity: .75; margin: 8px 0 6px; }
+.ext-storage-note { margin-top: 16px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+.ext-restart-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; margin: 6px 0 8px; border-radius: var(--r-control); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); font-size: 12px; }
+.ext-install-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; margin: 6px 0 8px; border-radius: var(--r-control); background: color-mix(in srgb, currentColor 5%, transparent); border: 1px solid var(--glass-edge); font-size: 12px; }
+.ext-install-box .actions { justify-content: flex-end; flex-wrap: wrap; }
+.ext-install-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ext-install-head .ext-stage { flex: none; white-space: nowrap; }
+.ext-install-head .ext-label { min-width: 0; }
+.ext-install-head .ext-label strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-stage { opacity: 0.78; font-size: 11px; }
+.ext-stage--error { color: var(--lg-destructive, #d70015); font-size: 12px; font-weight: 600; opacity: 1; overflow-wrap: anywhere; margin: 0; line-height: 1.35; }
+.ext-progress-track { height: 7px; border-radius: var(--r-pill); background: color-mix(in srgb, currentColor 12%, transparent); overflow: hidden; }
+.ext-progress-fill { height: 100%; border-radius: var(--r-pill); background: var(--accent); transition: width var(--dur) ease; }
+.ext-progress-fill.failed { background: var(--lg-destructive, #d70015); }
+.ext-progress-fill.cancelled { background: color-mix(in srgb, currentColor 45%, transparent); }
+.ext-progress-fill.indeterminate { width: 40% !important; animation: ext-indeterminate 1.1s linear infinite; }
+@keyframes ext-indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+.ext-perms { margin-top: 2px; }
+.ext-perm-list { margin: 4px 0 0; padding-left: 16px; font-size: 12px; opacity: 0.92; line-height: 1.55; overflow-wrap: anywhere; }
+.ext-perm-list li + li { margin-top: 2px; }
+.chrome-popover .ext-perm-list { max-height: 124px; overflow-y: auto; }
+.ext-restart-banner > span { flex: 1; min-width: 0; }
+.ext-restart-banner .lg-button { min-width: 104px; flex: none; }
+/* Pressed states: Glisse Tools key on pointer pressed; aria-pressed toggles need a persistent visual, and raw chrome buttons need a transient one. */
+.lg-button[aria-pressed="true"], .lg-button[aria-expanded="true"], .toolbar .lg-button[aria-pressed="true"], .toolbar .lg-button[aria-expanded="true"] { background: color-mix(in srgb, var(--accent) 30%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); }
+html[data-theme="night"] .lg-button[aria-pressed="true"], html[data-theme="night"] .lg-button[aria-expanded="true"] {
+  background: color-mix(in srgb, currentColor 12%, transparent); color: #c0bbfa; }
+html[data-theme="night"] .toolbar .lg-button:disabled { background: transparent; opacity: .55; }
+html[data-theme="night"] :is(.chrome-popover, .full-page) .lg-button:disabled { opacity: .7; }
+html[data-theme="night"] :is(.settings-section select, .settings-section input.dir-input, .page-search, .reader-settings select) { border-color: color-mix(in srgb, currentColor 40%, transparent); }
+.chrome button:active:not(.lg-button), .zen-exit:active { background: color-mix(in srgb, currentColor 18%, transparent); }
+.settings-section select:hover, .setting select:hover, .settings-section input.dir-input:hover { border-color: color-mix(in srgb, currentColor 35%, transparent); }
+.tab[data-split=true]{box-shadow:inset 0 -2px 0 var(--accent)}
+.tab[data-frozen=true]:not([data-selected=true]) .tab-favicon,.tab[data-frozen=true]:not([data-selected=true]) .tab-label{opacity:.55}
+.tab[data-selected=true][data-pinned=true]{box-shadow:inset 0 1px 0 #ffffff47, inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), 0 1px 3px #00000038, 0 6px 16px #00000024}
+.tab[data-selected=true][data-split=true]{box-shadow:inset 0 1px 0 #ffffff47, inset 0 0 0 1px var(--lg-edge), inset 0 -2px 0 var(--accent), 0 1px 3px #00000038, 0 6px 16px #00000024}
+.tab[data-pinned=true][data-split=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), inset 0 -2px 0 var(--accent)}
+.tab[data-selected=true][data-pinned=true][data-split=true]{box-shadow:inset 0 1px 0 #ffffff47, inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), inset 0 -2px 0 var(--accent), 0 1px 3px #00000038, 0 6px 16px #00000024}
+.site-shield{opacity:.8;color:var(--accent);flex:none;place-items:center;display:grid;background:none;border:0;padding:0;cursor:pointer}
+.site-shield.http{color:var(--lg-destructive,#d70015)}
+.private-pill { font-size: 11.5px; font-weight: 600; padding: 2px 7px; border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); flex: none; }
+html[data-theme="sepia"] .private-pill { color: #96481f; }
+html[data-theme="night"] .private-pill { color: #c0bbfa; }
+.pinned-ext-chip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px;
+  border: 1px solid var(--glass-edge); border-radius: var(--r-pill); background: color-mix(in srgb, currentColor 7%, transparent);
+  color: inherit; font-size: 12px; font-weight: 500; cursor: pointer; max-width: 120px; }
+.pinned-ext-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pinned-ext-chip:hover { background: color-mix(in srgb, currentColor 13%, transparent); }
+.more-menu { justify-content: flex-end; }
+.more-menu button { display: inline-flex; align-items: center; gap: 5px; }
+@keyframes popover-content-in { from { opacity: 0; transform: translateY(-4px); } }
+.chrome-popover { position: fixed; top: 96px; right: 10px; z-index: 40; width: min(350px, calc(100vw - 20px));
+  max-height: min(360px, calc(100vh - 110px)); overflow-y: auto; scrollbar-gutter: auto; overscroll-behavior: contain; padding: 10px 12px; border-radius: var(--r-card);
+  background: radial-gradient(300px 150px at 12% -40px, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 90%, #fff), var(--surface) 58%);
+  backdrop-filter: blur(16px) saturate(1.5); -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  box-shadow: var(--shadow-popover), inset 0 0 0 1px var(--glass-edge); }
+.chrome-popover > .settings-note { margin: 10px 8px 6px; text-wrap: balance; }
+.chrome-popover > * { animation: popover-content-in var(--dur) ease-out .02s both; }
+.browser.native .chrome-popover { max-height: 360px; }
+/* Native popovers live in their own window view (browsella://popover/) that is
+   exactly the size of the card. Everything else is hidden so the page shows
+   through around the card instead of the chrome page's opaque base. Windowed
+   CEF cannot paint per-pixel transparency, so the card owns every pixel of the
+   view: flush edges, no outer gutter, no drop shadow that would be clipped. */
+html[data-surface="popover"] { overflow: hidden; background: transparent; }
+html[data-surface="popover"] .chrome { padding: 0; background: transparent; border: 0; box-shadow: none; }
+html[data-surface="popover"] .chrome > :not(.chrome-popover) { display: none; }
+html[data-surface="popover"] .workspace { display: none; }
+html[data-surface="popover"] .chrome-popover.tab-menu { width: 220px; max-width: none; max-height: none; overflow: visible; }
+/* Widths are fixed design widths, never viewport-relative: in the surface
+   view the viewport IS the reported bounds, so a vw-relative width shrinks
+   the card on every report->bounds cycle down to the shell's 160px clamp. */
+html[data-surface="popover"] .chrome-popover {
+  top: 0; left: 0; right: auto; width: 350px; max-height: 360px; margin: 0;
+  /* Rounded outer corners (14px) over a transparent popover view
+     background, so the notch composites over the page beneath. */
+  border-radius: var(--r-card);
+  background: radial-gradient(300px 150px at 12% -40px, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 90%, #fff), var(--surface) 58%);
+  background-color: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--glass-edge), inset 0 1px 0 #ffffff29;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+html[data-surface="popover"] .chrome-popover.more-popover { width: 260px; max-height: 620px; }
+html[data-surface="popover"] .chrome-popover.omnibox-suggestions-card { width: 100%; right: auto; max-height: none; }
+.chrome-popover.closing { pointer-events: none; }
+.chrome-popover.closing > * { animation: none; opacity: 0; transition: opacity var(--dur) ease-out; }
+.chrome-popover.more-popover { width: 260px; max-height: min(520px, calc(100vh - 110px)); display: flex; flex-direction: column; gap: 2px; padding: 6px; }
+.chrome-popover.more-popover button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; white-space: nowrap; overflow: hidden;
+  border-radius: var(--r-control); padding: 7px 10px; background: transparent; color: inherit; font-size: 13px; line-height: 1.3; text-align: left; cursor: pointer; transition: background var(--dur) ease; }
+.chrome-popover.more-popover button svg { flex: none; display: block; stroke-width: 1.75; }
+.chrome-popover.more-popover button:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
+.chrome-popover.more-popover button:focus-visible { background: color-mix(in srgb, currentColor 16%, transparent); }
+.chrome-popover.more-popover button:active { background: color-mix(in srgb, currentColor 20%, transparent); }
+.more-sep { height: 1px; margin: 5px 10px; background: color-mix(in srgb, currentColor 16%, transparent); flex: none; }
+.more-hint { margin-left: auto; font-size: 11.5px; color: var(--lg-muted); flex: none; }
+.ext-inline-form { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.ext-inline-form .lg-button { border-radius: var(--r-control); box-shadow: inset 0 0 0 1px var(--glass-edge); }
+.ext-inline-form input { flex: 1; min-width: 0; height: 28px; padding: 4px 8px; border-radius: var(--r-control); border: 1px solid var(--glass-edge);
+  background: var(--field); color: inherit; font-size: 13px; }
+.settings-page:not(.full-page) .settings-section .setting-form { max-width: 520px; }
+.downloads-dir-form .lg-button { border-radius: var(--r-control); }
+.settings-section[aria-label="About"] .settings-note { text-wrap: pretty; }
+.settings-back svg { width: 15px; height: 15px; }
+.tab-row .tab[data-pinned=true]:has(.tab-pin.muted){min-width:150px}
+.tab-row .tab[data-pinned=true]{min-width:132px}
+.omnibox:focus-within{background:linear-gradient(color-mix(in srgb, var(--page) 62%, var(--surface)), color-mix(in srgb, var(--page) 62%, var(--surface))) padding-box, linear-gradient(180deg, color-mix(in srgb, var(--focus-edge) 90%, transparent), color-mix(in srgb, var(--focus-edge) 45%, transparent) 45%, color-mix(in srgb, var(--focus-edge) 30%, transparent) 60%, color-mix(in srgb, var(--focus-edge) 70%, transparent)) border-box;box-shadow:inset 0 2px 5px #00000047, inset 0 -1px 0 #ffffff12, inset 0 0 0 1px color-mix(in srgb, var(--focus-edge) 55%, transparent), inset 0 1px 0 #ffffff38, 0 8px 24px #00000038}
+html[data-theme=night] .window-controls .window-close:hover{color:#141114}
+
+/* ==========================================================================
+   Design system v2: Liquid Glass tokens, themes and surfaces
+   --------------------------------------------------------------------------
+   Every knob below is written by ui/src/appearance.ts (applyAppearance).
+   The fallbacks match DEFAULT_APPEARANCE so the UI renders before settings
+   are applied. Radii, spacing, motion and depth all derive from these.
+   ========================================================================== */
+:root {
+  --k-alpha: .69; --k-blur: 16px; --k-bright: 1.06; --k-tint: 35%;
+  --k-reflection: .28; --k-specular: .23; --k-border-light: .69;
+  --k-border-alpha: .36; --k-shadow: .45; --k-glow: .25; --k-depth: .45;
+  --radius-scale: 1.4; --tab-radius: 10px; --btn-radius: 8px;
+  --space-scale: 1; --omnibox-h: 36px; --anim-scale: 1; --sidebar-w: 244px; --density-scale: 1;
+  --glass-fill: color-mix(in srgb, var(--surface) calc(100% - var(--k-tint)), var(--accent));
+  --glass-fill-a: color-mix(in srgb, var(--glass-fill) calc(var(--k-alpha) * 100%), transparent);
+  --glass-fill-deep: color-mix(in srgb, var(--glass-fill) calc(var(--k-alpha) * 86%), transparent);
+  --glass-reflection-top: rgba(255,255,255, calc(var(--k-reflection) * .62));
+  --glass-specular: rgba(255,255,255, var(--k-specular));
+  --glass-border-top: rgba(255,255,255, calc(var(--k-border-light) * var(--k-border-alpha) * 2));
+  --glass-border-bottom: rgba(255,255,255, calc(var(--k-border-light) * var(--k-border-alpha)));
+  --glass-shadow-1: 0 calc(2px * var(--k-depth)) calc(7px * var(--k-depth)) rgba(0,0,0, calc(var(--k-shadow) * .55));
+  --glass-shadow-2: 0 calc(10px * var(--k-depth)) calc(28px * var(--k-depth)) rgba(0,0,0, calc(var(--k-shadow) * .7));
+  --glass-glow: 0 calc(4px * var(--k-depth)) calc(22px * var(--k-depth)) color-mix(in srgb, var(--accent) calc(var(--k-glow) * 70%), transparent);
+  --r-card: calc(14px * var(--radius-scale));
+  --r-control: calc(8px * var(--radius-scale));
+  --sp-1: calc(4px * var(--space-scale) * var(--density-scale));
+  --sp-2: calc(8px * var(--space-scale) * var(--density-scale));
+  --sp-3: calc(12px * var(--space-scale) * var(--density-scale));
+  --sp-4: calc(16px * var(--space-scale) * var(--density-scale));
+  --sp-5: calc(24px * var(--space-scale) * var(--density-scale));
+  --dur: calc(150ms * var(--anim-scale));
+  --dur-slow: calc(280ms * var(--anim-scale));
+  --shadow-popover: var(--glass-shadow-1), var(--glass-shadow-2);
+  /* Photo glass: real backdrop blur over the start wallpaper. Defaults land on
+     40px/180% bars, 24px/160% search, 20px tiles and 32px popovers. */
+  --lg2-blur-bar: calc(var(--k-blur) * 2.4); --lg2-blur-search: calc(var(--k-blur) * 1.45);
+  --lg2-blur-tile: calc(var(--k-blur) * 1.2); --lg2-blur-pop: calc(var(--k-blur) * 1.95);
+  --lg2-fill-bar: rgba(18, 22, 34, calc(var(--k-alpha) * .65));
+  --lg2-fill-search: rgba(255, 255, 255, calc(var(--k-alpha) * .145));
+  --lg2-fill-tile: rgba(255, 255, 255, calc(var(--k-alpha) * .174));
+  --lg2-fill-pop: rgba(20, 24, 36, calc(var(--k-alpha) * .945));
+  --lg2-edge: rgba(255, 255, 255, calc(var(--k-border-alpha) * .39));
+  --lg2-highlight: rgba(255, 255, 255, calc(var(--k-specular) * 1.2));
+  --lg2-shadow: 0 calc(8px * var(--k-depth)) calc(28px * var(--k-depth)) rgba(0, 0, 0, calc(var(--k-shadow) * .5));
+}
+/* Light themes keep dark ink, so floating surfaces need a light fill. */
+html[data-theme="light"], html[data-theme="sepia"], html[data-theme="gray"] {
+  --lg2-fill-pop: color-mix(in srgb, var(--surface) calc(var(--k-alpha) * 94.5%), transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --anim-scale: .001; }
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+
+/* --- Midnight: the signature theme ------------------------------------- */
+html[data-theme="midnight"] {
+  color-scheme: dark; color: #e4e9f4; background: #090d16;
+  --accent: #8fb8ff; --accent-soft: #b8cfff;
+  --page: #0b0f1a; --surface: #151b2b; --glass-edge: #c8d7ff38; --field: #1c2438;
+  --shadow-popover: 0 18px 44px #000000b8, 0 0 0 1px #c8d7ff33;
+  --lg-destructive: #ff7a85; --focus-edge: #7dd3fc; --caret: #fff;
+  --lg-foreground: #e4e9f4; --lg-muted: #e4e9f4a8; --lg-glass: #141b2bc7;
+  --lg-glass-active: #1e273cc4; --lg-edge: #bed2ff2e; --lg-drop: #00000073;
+  --lg-within: #dce6ff14; --lg-within-active: #dce6ff29;
+  --lg-dialog-action: #dce6ff1f; --lg-dialog-action-active: #dce6ff33;
+  --lg-track: #dce6ff4d; --lg-rail: #dce6ff24; --lg-placeholder: #e4e9f48c;
+  --lg-hover: #dce6ff14; --lg-separator: #bed2ff29; --lg-rim-shine: .22;
+  --lg-field-glass: #1c24388c; --lg-field-glass-active: #242f4ab3;
+  --lg-on: var(--accent); --lg-selection: #8fb8ff47; --lg-surface: #151b2bf7;
+  --lg-shadow: #00000080;
+}
+
+/* --- Aurora: polar-night glass, mint light ---------------------------- */
+html[data-theme="aurora"] {
+  color-scheme: dark; color: #e2f2ef; background: #060c11;
+  --accent: #6ee7c8; --accent-soft: #a8f2df;
+  --page: #08121a; --surface: #12232b; --glass-edge: #a0f0dc33; --field: #182d36;
+  --shadow-popover: 0 18px 44px #000000b8, 0 0 0 1px #a0f0dc2e;
+  --lg-destructive: #ff7f8f; --focus-edge: #b69cff; --caret: #fff;
+  --lg-foreground: #e2f2ef; --lg-muted: #e2f2efa8; --lg-glass: #11222ac7;
+  --lg-glass-active: #1a313bc4; --lg-edge: #a8f2df2b; --lg-drop: #00000073;
+  --lg-within: #d6fff414; --lg-within-active: #d6fff429;
+  --lg-dialog-action: #d6fff41f; --lg-dialog-action-active: #d6fff433;
+  --lg-track: #d6fff44d; --lg-rail: #d6fff424; --lg-placeholder: #e2f2ef8c;
+  --lg-hover: #d6fff414; --lg-separator: #a8f2df26; --lg-rim-shine: .22;
+  --lg-field-glass: #182d368c; --lg-field-glass-active: #213c47b3;
+  --lg-on: var(--accent); --lg-selection: #6ee7c847; --lg-surface: #12232bf7;
+  --lg-shadow: #00000080;
+}
+
+/* --- Chrome ------------------------------------------------------------ */
+.browser.native .chrome {
+  background:
+    linear-gradient(180deg, var(--glass-reflection-top), transparent 58%),
+    radial-gradient(360px 160px at 8% -70px, color-mix(in srgb, var(--accent) calc(var(--k-glow) * 90%), transparent), transparent 72%),
+    radial-gradient(460px 190px at 96% -80px, color-mix(in srgb, var(--accent) calc(var(--k-glow) * 48%), transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) calc(100% - var(--k-tint) * .5), #fff), var(--surface) 62%);
+  box-shadow: inset 0 -1px 0 #ffffff1f, 0 1px 0 #00000040;
+  border-bottom: 1px solid var(--glass-edge);
+  /* No top padding: the bars sit flush with the window top (no gap strip). */
+  /* 4px top padding + 4px title-row bottom margin: the 32px tab row sits
+     vertically centered between the window top and the address bar, with
+     the total header height unchanged (sidebar-toggle invariant). */
+  padding: 4px calc(12px * var(--space-scale)) calc(7px * var(--density-scale));
+}
+.browser.native .chrome { border-radius: 0; }
+.chrome { transition: padding var(--dur) var(--ease-emph); }
+
+/* Sidebar: a real column whose width comes from the setting. The shell insets
+   page content by the same measured width (fit() reports it). */
+.sidebar {
+  width: var(--sidebar-w); min-width: var(--sidebar-w); max-width: var(--sidebar-w);
+  /* Same background stack as .browser.native .chrome (non-wallpaper mode)
+     so sidebar and top bar match exactly and read as one panel. */
+  background:
+    linear-gradient(180deg, var(--glass-reflection-top), transparent 58%),
+    radial-gradient(360px 160px at 8% -70px, color-mix(in srgb, var(--accent) calc(var(--k-glow) * 90%), transparent), transparent 72%),
+    radial-gradient(460px 190px at 96% -80px, color-mix(in srgb, var(--accent) calc(var(--k-glow) * 48%), transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) calc(100% - var(--k-tint) * .5), #fff), var(--surface) 62%);
+  /* No right border: merged with the top bar as one panel (see base rule). */
+  border-right: 0;
+  box-shadow: inset -1px 0 0 #ffffff0f, var(--glass-shadow-1);
+  transition: none;
+}
+.sidebar .tab-row .tab, .vertical .tab { border-radius: var(--tab-radius); }
+
+/* --- Photo glass ---------------------------------------------------------
+   The chrome view draws the same wallpaper as the start page, clipped to the
+   toolbar and sidebar strips, so backdrop-filter has real pixels to blur.
+   The page is the reference: its viewport starts at (--page-x, --header-h),
+   so each strip places a page-sized copy of the photo at that origin. The
+   offsets are published by fit(), so resizes and sidebar toggles stay lined
+   up without reloading the page. */
+.glass-wall {
+  position: absolute; overflow: hidden; pointer-events: none; z-index: 0;
+  left: 0; top: 0;
+  /* Full-window box for both strips: sidebar (at window x=0) and header
+     (offset by -page-x below) then share one identical photo mapping, so
+     the two bars are continuous copies of the same image at the seam —
+     previously each used a page-sized box offset by the sidebar width,
+     showing different photo regions on either side of the seam. */
+  width: var(--win-w, 100vw);
+  height: calc(var(--win-h, 100vh));
+}
+/* The header copy is a full-window box, but .chrome has overflow visible:
+   without clipping it paints its photo over the whole window area below
+   the header AND over the sidebar (later/higher stacking), covering the
+   sidebar tabs/head/tint. A plain overflow-scissor wrapper clips it to
+   exactly the chrome rect (clip-path left a 1px bright fringe at the join
+   in this CEF compositor); pixels inside the rect are unchanged, so the
+   top bar renders as before. */
+.chrome > .wall-clip { position: absolute; left: 0; right: 0; top: 0; height: var(--header-h, 93px); overflow: hidden; pointer-events: none; }
+/* Transform (not left): per-frame --page-x updates during the sidebar
+   animation then shift the already-rasterized layer instead of
+   paint-invalidating the full-window filtered layer every frame. */
+.chrome .glass-wall { left: 0; transform: translateX(calc(-1 * var(--page-x, 0px))); }
+.sidebar > .glass-wall { left: 0; top: 0; }
+/* Sidebar top strip: a second copy with the top bar's full-window geometry,
+   sized to the header band only (its img carries the full-window displayed
+   size/position explicitly, see main.tsx). Above the page image's top edge
+   the page-geometry copy has no pixels to show; this copy fills the strip
+   exactly as the top bar does, so the L-shaped panel is seamless at the
+   join. Below the header band the page-geometry copy continues the page. */
+.sidebar > .glass-wall.sidebar-topwall {
+  height: calc(var(--header-h, 93px) + 48px);
+  /* Crossfade to the page-geometry copy below the header band instead of a
+     hard switch line across the sidebar at header height. */
+  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 var(--header-h, 93px), transparent calc(var(--header-h, 93px) + 48px));
+  mask-image: linear-gradient(180deg, #000 0, #000 var(--header-h, 93px), transparent calc(var(--header-h, 93px) + 48px));
+}
+/* Same -32px bleed as the start page's own layer: identical boxes, identical
+   cover scaling, identical pixels. */
+.glass-wall > .app-background-image { inset: -32px; filter: var(--bg-filter) blur(calc(var(--k-blur) * .35)) saturate(1.35); }
+.glass-wall > .app-background-dim { inset: 0; }
+.browser.native[data-wallpaper="true"] .chrome,
+.browser.native[data-wallpaper="true"] .sidebar {
+  background: none; border: 0; box-shadow: none;
+}
+html[data-theme] .browser.native[data-wallpaper="true"] { background: transparent; }
+.browser.native[data-wallpaper="true"] .chrome::after,
+.browser.native[data-wallpaper="true"] .sidebar::after {
+  content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  border-radius: inherit;
+  /* One shared fill for both bars so sidebar + top bar read as a single
+     continuous panel. Alpha tracks the glass transparency slider
+     (--k-alpha) so Settings actually changes it; the blur is applied to
+     the photo copy itself below (backdrop-filter on these pseudo-elements
+     computes to none in this CEF compositor, so it never rendered). */
+  background: color-mix(in srgb, var(--surface) calc(var(--k-alpha) * 70%), transparent);
+  /* No outer drop shadow in wallpaper mode: it spilled across the
+     sidebar/top-bar join (a visible seam/step) and fell on the page top as
+     an ugly black band. The inset top highlight stays; fill, blur, tint,
+     border and height are unchanged. */
+  box-shadow: inset 0 1px 0 var(--lg2-highlight);
+}
+.browser.native[data-wallpaper="true"] .chrome::after { border-bottom: 1px solid var(--lg2-edge); }
+/* The shell insets the page by --header-h, a few px below the chrome box
+   bottom (fit adds padding+5). The photo copy paints that gap band; extend
+   the tint over it too, or it shows as an untinted transparent-looking
+   strip under the top bar. The bottom rim moves to the page inset line. */
+.browser.native[data-wallpaper="true"] .chrome::after { height: var(--header-h, 93px); bottom: auto; }
+.browser.native[data-wallpaper="true"] .sidebar::after {
+  /* Match the top bar exactly: same shared fill/blur/shadow, no extra rim
+     (the top bar ::after carries only its bottom rim). */
+  border: 0;
+}
+.browser.native[data-wallpaper="true"] .sidebar { position: relative; }
+.browser.native[data-wallpaper="true"] .chrome > :not(.glass-wall):not(.wall-clip),
+.browser.native[data-wallpaper="true"] .sidebar > :not(.glass-wall) { position: relative; z-index: 1; }
+
+/* Tabs: the same liquid glass as the bars - a blurred pane, a 1px rim, a
+   top-lit highlight and one soft shadow (no accent glow). */
+.tab-row .tab { border-radius: var(--tab-radius); }
+.tab {
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background var(--dur) var(--ease-emph), border-color var(--dur) var(--ease-emph),
+    box-shadow var(--dur) var(--ease-emph);
+}
+.tab:hover {
+  background: rgba(255, 255, 255, calc(var(--k-alpha) * .07));
+  border-color: rgba(255, 255, 255, calc(var(--k-border-alpha) * .2));
+}
+/* A liquid pane: an off-centre sheen, a rim that is bright at the top and
+   catches light again at the bottom, a top specular line, a shaded inner
+   bottom edge and one soft drop shadow. */
+.tab[data-selected=true] {
+  border: 1px solid transparent;
+  background:
+    radial-gradient(130% 90% at 22% -10%, rgba(255, 255, 255, calc(var(--k-alpha) * .24)), transparent 62%) padding-box,
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-alpha) * .12)), rgba(255, 255, 255, calc(var(--k-alpha) * .04))) padding-box,
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-border-light) * .58)), rgba(255, 255, 255, calc(var(--k-border-light) * .08)) 55%, rgba(255, 255, 255, calc(var(--k-border-light) * .24))) border-box;
+  box-shadow:
+    inset 0 1px 0 var(--lg2-highlight),
+    inset 0 -1px 0 rgba(0, 0, 0, calc(var(--k-shadow) * .3)),
+    var(--lg2-shadow);
+  backdrop-filter: blur(var(--lg2-blur-tile)) saturate(180%) brightness(var(--k-bright));
+  -webkit-backdrop-filter: blur(var(--lg2-blur-tile)) saturate(180%) brightness(var(--k-bright));
+}
+.tab[data-selected=true] > button:first-child { font-weight: 600; }
+/* Liquid fill for the `+` button – same geometry as tabs (var(--tab-radius), 32px high) */
+.tab-row > button {
+  border-radius: var(--btn-radius);
+  background:
+    radial-gradient(130% 90% at 22% -10%, rgba(255, 255, 255, calc(var(--k-alpha) * .24)), transparent 62%) padding-box,
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-alpha) * .12)), rgba(255, 255, 255, calc(var(--k-alpha) * .04))) padding-box,
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-border-light) * .58)), rgba(255, 255, 255, calc(var(--k-border-light) * .08)) 55%, rgba(255, 255, 255, calc(var(--k-border-light) * .24))) border-box;
+  box-shadow:
+    inset 0 1px 0 var(--lg2-highlight),
+    inset 0 -1px 0 rgba(0, 0, 0, calc(var(--k-shadow) * .3)),
+    var(--lg2-shadow);
+  backdrop-filter: blur(var(--lg2-blur-tile)) saturate(180%) brightness(var(--k-bright));
+  -webkit-backdrop-filter: blur(var(--lg2-blur-tile)) saturate(180%) brightness(var(--k-bright));
+  transition: background var(--dur) var(--ease-emph), transform var(--dur) var(--ease-emph);
+}
+.tab-row > button:hover, .tab[data-selected=true]:hover {
+  background:
+    radial-gradient(130% 90% at 22% -10%, rgba(255, 255, 255, calc(var(--k-alpha) * .3)), transparent 62%) padding-box,
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-alpha) * .18)), rgba(255, 255, 255, calc(var(--k-alpha) * .07))) padding-box,
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-border-light) * .7)), rgba(255, 255, 255, calc(var(--k-border-light) * .14)) 55%, rgba(255, 255, 255, calc(var(--k-border-light) * .3))) border-box;
+}
+
+/* Omnibox */
+.omnibox {
+  height: var(--omnibox-h); border-radius: var(--r-pill);
+  background:
+    linear-gradient(180deg, rgba(255,255,255, calc(var(--k-reflection) * .2)), transparent 60%),
+    var(--lg-field-glass);
+  border: 1px solid transparent;
+  box-shadow:
+    inset 0 2px 5px rgba(0,0,0, calc(var(--k-shadow) * .55)),
+    inset 0 -1px 0 rgba(255,255,255, calc(var(--k-specular) * .25)),
+    inset 0 1px 0 var(--glass-specular);
+  transition: box-shadow var(--dur) var(--ease-decel), background var(--dur) var(--ease-decel);
+}
+.omnibox:has(input:focus) {
+  background:
+    linear-gradient(180deg, rgba(255,255,255, calc(var(--k-reflection) * .26)), transparent 60%),
+    var(--lg-field-glass-active);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    inset 0 0 0 1px color-mix(in srgb, var(--focus-edge) 55%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--focus-edge) 70%, transparent),
+    0 4px 18px color-mix(in srgb, var(--focus-edge) calc(var(--k-glow) * 60%), transparent);
+}
+.omnibox input { font-size: 14px; }
+
+/* Toolbar buttons keep a 32px target but round with the setting. */
+.toolbar .lg-button, .toolbar button { border-radius: var(--btn-radius); }
+
+/* Glass surfaces: popovers, cards, dialogs, menus, panels. One soft shadow,
+   a 1px rim and a top highlight; no accent glow. */
+.chrome-popover, .omnibox-suggestions, .tab-menu, .find-bar, .chrome-prompt {
+  border-radius: calc(var(--r-card) * .9);
+  background: var(--lg2-fill-pop);
+  border: 1px solid var(--lg2-edge);
+  box-shadow: inset 0 1px 0 var(--lg2-highlight), var(--lg2-shadow);
+  backdrop-filter: blur(var(--lg2-blur-pop)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--lg2-blur-pop)) saturate(160%);
+}
+
+/* Settings and full pages: a glass sheet on the background. */
+.settings-page { padding: var(--sp-4) clamp(16px, 4vw, 48px) calc(64px * var(--density-scale)); }
+.settings-page .settings-section {
+  border-top: 0; border-radius: var(--r-card); padding: var(--sp-4) var(--sp-5);
+  background:
+    linear-gradient(180deg, var(--glass-reflection-top), transparent 38%),
+    var(--glass-fill-a);
+  border: 1px solid color-mix(in srgb, #fff calc(var(--k-border-light) * var(--k-border-alpha) * 85%), transparent);
+  box-shadow: inset 0 1px 0 var(--glass-specular), var(--glass-shadow-1);
+  backdrop-filter: blur(var(--k-blur)) saturate(130%);
+  -webkit-backdrop-filter: blur(var(--k-blur)) saturate(130%);
+}
+.settings-page .settings-section h2 { letter-spacing: .12em; opacity: .8; }
+.setting select, .settings-section select, .page-search, .dir-input {
+  border-radius: var(--btn-radius) !important;
+  border-color: color-mix(in srgb, currentColor calc(var(--k-border-alpha) * 40%), transparent) !important;
+  background: var(--lg-field-glass) !important;
+}
+
+/* --- Background layer -------------------------------------------------- */
+.app-background { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; border-radius: inherit; }
+.app-background-image {
+  position: absolute; inset: -28px;
+  background-color: var(--bg-solid, transparent);
+  background-image: var(--bg-image, none);
+  background-size: var(--bg-size, cover);
+  background-position: var(--bg-position, center);
+  background-repeat: no-repeat;
+  filter: var(--bg-filter, none);
+  transform: translateZ(0);
+}
+.app-background-dim { position: absolute; inset: 0; background: color-mix(in srgb, #05070d calc(var(--bg-dim) * 1%), transparent); }
+/* Keep the background inside the content column: `isolation` stops its
+   stacking context from painting over the chrome (and its popovers). */
+.workspace { position: relative; z-index: 0; isolation: isolate; }
+.workspace > *:not(.app-background) { position: relative; z-index: 1; }
+.workspace[data-settings="true"] { background: transparent; }
+
+/* --- Landing / start preview hero ------------------------------------- */
+.landing.hero {
+  position: relative; min-height: calc(100vh - 140px); display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: var(--sp-3); text-align: center;
+  padding: var(--sp-5); border-radius: var(--r-card); overflow: hidden;
+}
+.landing.hero > * { position: relative; z-index: 1; }
+.landing-logo { width: 76px; height: 76px; object-fit: contain; filter: drop-shadow(0 6px 22px rgba(0,0,0,.35)); }
+.landing-wordmark { font-size: clamp(34px, 5vw, 52px); font-weight: 700; letter-spacing: -.035em; margin: 0; line-height: 1.05; }
+.landing-tagline { margin: 0; font-size: 15px; opacity: .78; }
+.landing-search-hint {
+  display: flex; align-items: center; gap: 10px; width: min(560px, 100%); margin-top: var(--sp-2);
+  padding: 12px 16px; border-radius: var(--r-pill); color: inherit; font-size: 14px;
+  background: var(--glass-fill-a); border: 1px solid color-mix(in srgb, #fff calc(var(--k-border-light) * var(--k-border-alpha) * 100%), transparent);
+  box-shadow: inset 0 1px 0 var(--glass-specular), var(--glass-shadow-1);
+  backdrop-filter: blur(var(--k-blur)) saturate(140%);
+}
+.landing-search-hint kbd, .quick-hint kbd {
+  font: 11px var(--font-ui, system-ui); padding: 2px 6px; border-radius: 5px;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.quick-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: var(--sp-2); width: min(560px, 100%); margin-top: var(--sp-3); }
+.quick-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 8px;
+  border-radius: calc(var(--r-card) * .8); color: inherit; text-decoration: none; font-size: 12px;
+  background: var(--glass-fill-a); border: 1px solid color-mix(in srgb, #fff calc(var(--k-border-light) * var(--k-border-alpha) * 80%), transparent);
+  box-shadow: inset 0 1px 0 var(--glass-specular);
+  transition: transform var(--dur) var(--ease-emph), background var(--dur) var(--ease-emph);
+}
+.quick-tile:hover { transform: translateY(-2px); background: color-mix(in srgb, var(--accent) 18%, var(--glass-fill-a)); }
+.quick-tile .quick-letter { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-weight: 700; font-size: 14px; background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.quick-tile img { width: 26px; height: 26px; border-radius: 7px; object-fit: contain; }
+.quick-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-hint { font-size: 12.5px; opacity: .7; margin: var(--sp-3) 0 0; }
+.hero-clock { position: absolute; top: var(--sp-4); right: var(--sp-4); text-align: right; z-index: 2; }
+.hero-clock .clock-time { font-size: 26px; font-weight: 300; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.hero-clock .clock-date { font-size: 12px; opacity: .7; text-transform: uppercase; letter-spacing: .1em; }
+
+/* --- Settings v2 ------------------------------------------------------- */
+.settings-page.v2 { max-width: 1120px; }
+.settings-layout { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: var(--sp-5); align-items: start; }
+.settings-nav {
+  position: sticky; top: 4px; display: flex; flex-direction: column; gap: 2px; padding: var(--sp-2);
+  border-radius: var(--r-card);
+  background: var(--glass-fill-a);
+  border: 1px solid color-mix(in srgb, #fff calc(var(--k-border-light) * var(--k-border-alpha) * 80%), transparent);
+  box-shadow: inset 0 1px 0 var(--glass-specular), var(--glass-shadow-1);
+  backdrop-filter: blur(var(--k-blur)) saturate(130%);
+}
+.settings-nav button {
+  appearance: none; border: 0; background: transparent; color: inherit; text-align: left;
+  padding: 7px 10px; border-radius: var(--btn-radius); font: inherit; font-size: 13px;
+  cursor: pointer; opacity: .78; transition: background var(--dur) var(--ease-emph), opacity var(--dur) var(--ease-emph);
+}
+.settings-nav button:hover { background: color-mix(in srgb, currentColor 9%, transparent); opacity: 1; }
+.settings-nav button[aria-current="true"] { background: color-mix(in srgb, var(--accent) 24%, transparent); opacity: 1; font-weight: 600; }
+.settings-content { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.settings-content .settings-section { scroll-margin-top: 8px; }
+.settings-header { margin-bottom: var(--sp-4); }
+.settings-header h1 { font-size: 24px; letter-spacing: -.02em; margin: 0 0 2px 10px; }
+
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)); gap: 8px; }
+.preset-chip {
+  appearance: none; text-align: left; color: inherit; cursor: pointer; font: inherit;
+  padding: 10px 12px; border-radius: var(--btn-radius); font-size: 13px; font-weight: 600;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  transition: background var(--dur) var(--ease-emph), border-color var(--dur) var(--ease-emph), transform var(--dur) var(--ease-emph);
+}
+.preset-chip small { display: block; font-weight: 400; font-size: 11.5px; opacity: .66; margin-top: 2px; line-height: 1.3; }
+.preset-chip:hover { background: color-mix(in srgb, currentColor 11%, transparent); transform: translateY(-1px); }
+.preset-chip[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.control-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 2px 12px; padding: 9px 0; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+.control-row:first-of-type { border-top: 0; }
+.control-label { font-size: 13.5px; font-weight: 550; }
+.control-value { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .78; display: flex; align-items: center; gap: 8px; }
+.control-slider { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding-top: 3px; }
+.control-slider .lg-slider, .control-slider input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+.control-reset {
+  appearance: none; border: 1px solid transparent; background: transparent; color: inherit;
+  width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
+  border-radius: 50%; cursor: pointer; opacity: .5; transition: opacity var(--dur), background var(--dur);
+}
+.control-reset:hover { opacity: 1; background: color-mix(in srgb, currentColor 10%, transparent); }
+.control-reset:disabled { opacity: .18; cursor: default; }
+.control-hint { grid-column: 1 / -1; margin: 0; font-size: 11.5px; opacity: .62; line-height: 1.4; }
+
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
+.theme-card {
+  appearance: none; cursor: pointer; color: inherit; font: inherit; text-align: left;
+  padding: 9px; border-radius: var(--btn-radius);
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  transition: border-color var(--dur), background var(--dur), transform var(--dur);
+}
+.theme-card:hover { transform: translateY(-1px); background: color-mix(in srgb, currentColor 9%, transparent); }
+.theme-card[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 70%, transparent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.theme-card .theme-preview { height: 54px; border-radius: 10px; margin-bottom: 7px; overflow: hidden; display: flex; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.theme-card .theme-preview span { flex: 1; }
+.theme-card strong { display: block; font-size: 12.5px; }
+.theme-card small { display: block; font-size: 11px; opacity: .65; margin-top: 1px; line-height: 1.3; }
+.accent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.accent-dot {
+  width: 26px; height: 26px; padding: 0; border-radius: 50%; cursor: pointer;
+  border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(255,255,255,.25);
+  transition: transform var(--dur) var(--ease-emph), border-color var(--dur);
+}
+.accent-dot:hover { transform: scale(1.1); }
+.accent-dot[aria-pressed="true"] { border-color: var(--lg-foreground, #fff); }
+.accent-input { width: 30px; height: 28px; border: 0; padding: 0; background: none; cursor: pointer; }
+.accent-input::-webkit-color-swatch-wrapper { padding: 0; }
+.accent-input::-webkit-color-swatch { border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 8px; }
+
+.bg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
+.bg-tile { appearance: none; padding: 0; border: 0; background: none; cursor: pointer; color: inherit; font: inherit; text-align: left; border-radius: 10px; }
+.bg-tile .bg-thumb {
+  aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; display: block; position: relative;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  transition: transform var(--dur) var(--ease-emph), box-shadow var(--dur) var(--ease-emph);
+}
+.bg-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bg-tile .bg-name { display: block; font-size: 11.5px; margin-top: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .82; }
+.bg-tile:hover .bg-thumb { transform: translateY(-2px); }
+.bg-tile[aria-pressed="true"] .bg-thumb { box-shadow: 0 0 0 2px var(--accent), 0 6px 18px rgba(0,0,0,.3); }
+.bg-tile[aria-pressed="true"] .bg-name { opacity: 1; font-weight: 600; }
+.bg-tile.empty .bg-thumb { display: grid; place-items: center; background: color-mix(in srgb, currentColor 7%, transparent); font-size: 11px; opacity: .8; }
+.bg-tile.solid .bg-thumb { background: var(--solid, #0b1020); }
+.bg-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.bg-upload { position: relative; overflow: hidden; display: inline-flex; }
+.bg-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+@media (max-width: 720px) {
+  .settings-layout { grid-template-columns: 1fr; gap: var(--sp-3); }
+  .settings-nav { top: 0; z-index: 2; flex-direction: row; overflow-x: auto; background: var(--page); }
+  .settings-nav button { white-space: nowrap; }
+  .settings-page { padding-inline: 14px; }
+}
+
+/* Slider finish in Settings: a deeper rail and an accent-lit fill so the
+   controls read at a glance without changing Glisse's shape. */
+.settings-content .lg-slider { height: 34px; }
+.settings-content .lg-slider-track {
+  background: color-mix(in srgb, currentColor 20%, transparent);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.35), inset 0 -1px 0 rgba(255,255,255,.08);
+}
+.settings-content .lg-slider-fill {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 82%, #fff), var(--accent));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* ==========================================================================
+   Second pass: gallery, favicon tiles and elevation-aware glass
+   ========================================================================== */
+.bg-section-label {
+  margin: 14px 0 8px; font-size: 11px; font-weight: 650; letter-spacing: .14em;
+  text-transform: uppercase; opacity: .6;
+}
+.bg-gallery-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 18px; }
+.bg-gallery-head .bg-section-label { margin: 0; }
+.bg-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.bg-filter {
+  appearance: none; cursor: pointer; color: inherit; font: inherit; font-size: 12px;
+  padding: 4px 11px; border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  background: transparent;
+  transition: background var(--dur), border-color var(--dur), color var(--dur);
+}
+.bg-filter:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.bg-filter[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  font-weight: 600;
+}
+.bg-grid { grid-template-columns: repeat(auto-fill, minmax(184px, 1fr)); gap: 12px; }
+.bg-grid-small { grid-template-columns: repeat(auto-fill, minmax(142px, 1fr)); gap: 10px; }
+.bg-tile .bg-thumb {
+  position: relative; border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.1), 0 1px 2px rgba(0,0,0,.2);
+  transition: transform var(--dur) var(--ease-emph), box-shadow var(--dur) var(--ease-emph);
+}
+.bg-tile .bg-thumb img {
+  transition: transform .55s var(--ease-decel), filter var(--dur);
+}
+.bg-tile:hover .bg-thumb img { transform: scale(1.035); }
+.bg-tile[aria-pressed="true"] .bg-thumb {
+  box-shadow: 0 0 0 2px var(--accent), 0 8px 24px rgba(0,0,0,.34);
+}
+.bg-tile .bg-name { display: flex; flex-direction: column; font-size: 12px; margin-top: 6px; }
+.bg-tile .bg-name small { font-size: 10.5px; opacity: .55; font-weight: 400; }
+.bg-thumb-label {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 10px 8px;
+  border-radius: 0 0 12px 12px; color: #fff; font-size: 11.5px; font-weight: 600;
+  background: linear-gradient(transparent, rgba(4, 6, 12, .74));
+  opacity: 0; transform: translateY(4px);
+  transition: opacity var(--dur) var(--ease-emph), transform var(--dur) var(--ease-emph);
+  pointer-events: none;
+}
+.bg-tile:hover .bg-thumb-label, .bg-tile[aria-pressed="true"] .bg-thumb-label,
+.bg-tile:focus-visible .bg-thumb-label { opacity: 1; transform: none; }
+.bg-check {
+  position: absolute; top: 8px; right: 8px; width: 22px; height: 22px;
+  display: grid; place-items: center; border-radius: 50%;
+  color: #0a0d16; background: color-mix(in srgb, var(--accent) 82%, #fff);
+  box-shadow: 0 2px 8px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.5);
+}
+.bg-placeholder { font-size: 12px; font-weight: 600; }
+
+/* Elevation: toolbar controls stay thin, popovers gain a deeper top rim, and
+   full-page cards sit heaviest. Only shadow/border weight changes here, so the
+   layered glass recipes above stay intact. */
+.toolbar .actions .lg-button {
+  box-shadow: inset 0 1px 0 var(--glass-specular), 0 1px 2px rgba(0,0,0, calc(var(--k-shadow) * .35));
+}
+.chrome-popover, .omnibox-suggestions, .tab-menu, .find-bar, .chrome-prompt {
+  box-shadow: inset 0 1px 0 var(--glass-specular), inset 0 -1px 0 rgba(0,0,0, calc(var(--k-shadow) * .35)),
+    var(--glass-shadow-1), var(--glass-shadow-2), var(--glass-glow);
+}
+.settings-page .settings-section {
+  box-shadow: inset 0 1px 0 var(--glass-specular), inset 0 -1px 0 rgba(0,0,0, calc(var(--k-shadow) * .25)),
+    var(--glass-shadow-1);
+}
+.start-shortcut-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.start-shortcut-list li {
+  display: flex; align-items: center; gap: 12px; padding: 8px 10px;
+  border-radius: var(--r-control);
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+.start-shortcut-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.start-shortcut-main .page-row-title, .start-shortcut-main .page-row-url { max-width: 100%; }
+.ext-toggle-slot { display: contents; }
+
+/* ==========================================================================
+   Top-bar control glass (2026-12-10): one shared material for every control
+   that sits on the bar — tabs (top + sidebar), new-tab, toolbar buttons,
+   omnibox, zoom pill, window-control hovers. The recipe is the start-page
+   search box over artwork (ui/public/start.html .search): a translucent
+   LIGHT fill the wallpaper shows through, a bright rim that is strongest
+   along the top edge, an inner top glow, a soft drop shadow that lifts the
+   control, fully rounded ends, and real backdrop blur on the element.
+   The bar/sidebar panel itself (fill, blur, seam, slide) is locked and is
+   not styled here — only the controls on it. Values derive from the --k-*
+   appearance knobs so presets/sliders keep driving the material.
+   ========================================================================== */
+:root {
+  --ctl-fill: rgba(255, 255, 255, calc(var(--k-alpha) * .145));
+  --ctl-fill-hover: rgba(255, 255, 255, calc(var(--k-alpha) * .22));
+  --ctl-fill-strong: rgba(255, 255, 255, calc(var(--k-alpha) * .30));
+  --ctl-fill-dim: rgba(255, 255, 255, calc(var(--k-alpha) * .05));
+  --ctl-rim: linear-gradient(180deg,
+    rgba(255, 255, 255, calc(var(--k-border-light) * .62)),
+    rgba(255, 255, 255, calc(var(--k-border-light) * .16)) 48%,
+    rgba(255, 255, 255, calc(var(--k-border-light) * .30)));
+  --ctl-rim-strong: linear-gradient(180deg,
+    rgba(255, 255, 255, calc(var(--k-border-light) * .85)),
+    rgba(255, 255, 255, calc(var(--k-border-light) * .22)) 48%,
+    rgba(255, 255, 255, calc(var(--k-border-light) * .42)));
+  --ctl-rim-dim: linear-gradient(180deg,
+    rgba(255, 255, 255, calc(var(--k-border-light) * .30)),
+    rgba(255, 255, 255, calc(var(--k-border-light) * .08)) 48%,
+    rgba(255, 255, 255, calc(var(--k-border-light) * .14)));
+  --ctl-spec: inset 0 1px 0 rgba(255, 255, 255, calc(var(--k-specular) * 1.2));
+  --ctl-shade: inset 0 -1px 0 rgba(0, 0, 0, calc(var(--k-shadow) * .38));
+  --ctl-shadow: 0 calc(16px * var(--k-depth)) calc(48px * var(--k-depth)) rgba(0, 0, 0, calc(var(--k-shadow) * .55));
+  --ctl-shadow-lg: 0 calc(26px * var(--k-depth)) calc(75px * var(--k-depth)) rgba(0, 0, 0, calc(var(--k-shadow) * .7));
+}
+/* Resting glass. The Glisse controls (tabs, toolbar Buttons, omnibox) keep
+   Glisse's own liquid glass: it paints the fill from --lg-glass, draws the
+   lit rim into --lg-rim and bends the backdrop through --lg-filter. We only
+   set those variables (light translucent fill, search-box blur, stronger
+   rim shine) plus the lift shadows; overriding `background` would paint
+   over Glisse's drawn rim. Raw buttons (zoom pill, pinned chips) are not
+   Glisse components and keep the gradient recipe. */
+.browser .toolbar .lg-button,
+.browser .tab.lg-glass:not([data-selected="true"]) {
+  --lg-glass: var(--ctl-fill);
+  --lg-glass-active: var(--ctl-fill-hover);
+  --lg-blur: calc(var(--k-blur) * .35);
+  --lg-saturate: 1.6;
+  --lg-gain: var(--k-bright);
+  --lg-rim-shine: calc(var(--k-specular) * 1.6);
+  /* Glisse marks controls inside a Glass container data-within (glass on
+     glass: faint fill, no backdrop). Our bar containers are transparent,
+     so these controls ARE the glass layer: restore Glisse's drawn rim and
+     a plain-function backdrop blur (CEF computes Glisse's SVG url()
+     backdrop-filter to none; plain blur() on a real element works). */
+  background-color: var(--lg-glass);
+  background-image: var(--lg-rim, none);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(160%) brightness(var(--k-bright));
+  backdrop-filter: blur(var(--lg-blur)) saturate(160%) brightness(var(--k-bright));
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow);
+  transition: background-color var(--dur) var(--ease-emph), box-shadow var(--dur) var(--ease-emph),
+    transform var(--dur) var(--ease-emph), opacity var(--dur) var(--ease-emph);
+}
+.browser .pinned-ext-chip,
+.browser .zoom-pill {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-alpha) * .10)), transparent 55%) padding-box,
+    linear-gradient(var(--ctl-fill), var(--ctl-fill)) padding-box,
+    var(--ctl-rim) border-box;
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow);
+  backdrop-filter: blur(calc(var(--k-blur) * .35)) saturate(160%) brightness(var(--k-bright));
+  -webkit-backdrop-filter: blur(calc(var(--k-blur) * .35)) saturate(160%) brightness(var(--k-bright));
+  border-radius: var(--r-pill);
+  transition: background var(--dur) var(--ease-emph), box-shadow var(--dur) var(--ease-emph),
+    transform var(--dur) var(--ease-emph), opacity var(--dur) var(--ease-emph);
+}
+/* Hover: a little brighter fill and rim. Glisse Buttons already switch to
+   --lg-glass-active on hover; tabs follow by variable. */
+.browser .toolbar .lg-button:hover:not(:disabled),
+.browser .tab.lg-glass:not([data-selected="true"]):hover {
+  --lg-glass: var(--ctl-fill-hover);
+  --lg-glass-active: var(--ctl-fill-hover);
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow-lg);
+}
+.browser .pinned-ext-chip:hover,
+.browser .zoom-pill:hover {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-alpha) * .16)), transparent 55%) padding-box,
+    linear-gradient(var(--ctl-fill-hover), var(--ctl-fill-hover)) padding-box,
+    var(--ctl-rim-strong) border-box;
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow-lg);
+}
+/* Pressed (pointer down): a little darker. Buttons also dip; tabs do not
+   scale (their label would swim), they only darken. */
+.browser .toolbar .lg-button:active:not(:disabled) {
+  --lg-glass: color-mix(in srgb, #000 14%, var(--ctl-fill-hover));
+  --lg-glass-active: color-mix(in srgb, #000 14%, var(--ctl-fill-hover));
+  transform: scale(.97);
+  transition-duration: 110ms;
+}
+.browser .pinned-ext-chip:active,
+.browser .zoom-pill:active {
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, .12), rgba(0, 0, 0, .06)) padding-box,
+    linear-gradient(var(--ctl-fill-hover), var(--ctl-fill-hover)) padding-box,
+    var(--ctl-rim) border-box;
+  transform: scale(.97);
+  transition-duration: 110ms;
+}
+.browser .tab.lg-glass:not([data-selected="true"]):active,
+.browser .tab.lg-glass[data-selected="true"]:active {
+  --lg-glass: color-mix(in srgb, #000 12%, var(--ctl-fill-strong));
+}
+/* Selected tab + new-tab button: the strong form of the same glass. */
+.browser .tab.lg-glass[data-selected="true"],
+.browser .tab-row > .lg-button {
+  --lg-glass: var(--ctl-fill-strong);
+  --lg-glass-active: rgba(255, 255, 255, calc(var(--k-alpha) * .36));
+  --lg-blur: calc(var(--k-blur) * .35);
+  --lg-saturate: 1.6;
+  --lg-gain: var(--k-bright);
+  --lg-rim-shine: calc(var(--k-specular) * 2);
+  background-color: var(--lg-glass);
+  background-image: var(--lg-rim, none);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(160%) brightness(var(--k-bright));
+  backdrop-filter: blur(var(--lg-blur)) saturate(160%) brightness(var(--k-bright));
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow-lg),
+    0 4px 18px color-mix(in srgb, var(--accent) calc(var(--k-glow) * 50%), transparent);
+}
+.browser .tab.lg-glass[data-selected="true"]:hover,
+.browser .tab-row > .lg-button:hover {
+  --lg-glass: rgba(255, 255, 255, calc(var(--k-alpha) * .36));
+}
+.browser .tab-row > .lg-button:active {
+  --lg-glass: color-mix(in srgb, #000 14%, var(--ctl-fill-strong));
+  --lg-glass-active: color-mix(in srgb, #000 14%, var(--ctl-fill-strong));
+  transform: scale(.97);
+  transition-duration: 110ms;
+}
+/* Pinned/split tab cues must survive the glass shadow stack (the glass
+   box-shadow lists above replace earlier ring rules wholesale). */
+.browser .tab.lg-glass[data-pinned="true"]:not([data-selected="true"]) {
+  box-shadow: var(--ctl-spec), var(--ctl-shade),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), var(--ctl-shadow);
+}
+.browser .tab.lg-glass[data-selected="true"][data-pinned="true"] {
+  box-shadow: var(--ctl-spec), var(--ctl-shade),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), var(--ctl-shadow-lg),
+    0 4px 18px color-mix(in srgb, var(--accent) calc(var(--k-glow) * 50%), transparent);
+}
+.browser .tab.lg-glass[data-split="true"]:not([data-selected="true"]) {
+  box-shadow: var(--ctl-spec), var(--ctl-shade),
+    inset 0 -2px 0 var(--accent), var(--ctl-shadow);
+}
+.browser .tab.lg-glass[data-selected="true"][data-split="true"] {
+  box-shadow: var(--ctl-spec), var(--ctl-shade), inset 0 -2px 0 var(--accent), var(--ctl-shadow-lg),
+    0 4px 18px color-mix(in srgb, var(--accent) calc(var(--k-glow) * 50%), transparent);
+}
+.browser .tab.lg-glass[data-selected="true"][data-pinned="true"][data-split="true"] {
+  box-shadow: var(--ctl-spec), var(--ctl-shade),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent),
+    inset 0 -2px 0 var(--accent), var(--ctl-shadow-lg),
+    0 4px 18px color-mix(in srgb, var(--accent) calc(var(--k-glow) * 50%), transparent);
+}
+/* Sidebar selected tab already carries the accent ::before bar: drop the
+   accent glow there so the two cues don't double up. */
+.sidebar .tab.lg-glass[data-selected="true"] {
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow-lg);
+}
+.sidebar .tab.lg-glass[data-selected="true"][data-pinned="true"] {
+  box-shadow: var(--ctl-spec), var(--ctl-shade),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), var(--ctl-shadow-lg);
+}
+.sidebar .tab.lg-glass[data-selected="true"][data-split="true"] {
+  box-shadow: var(--ctl-spec), var(--ctl-shade), inset 0 -2px 0 var(--accent), var(--ctl-shadow-lg);
+}
+/* Tools inside the omnibox pill: tint only, no lifted drop shadow (glass
+   inside glass reads as muddy squares otherwise). */
+.browser .omnibox .lg-button {
+  box-shadow: var(--ctl-spec), var(--ctl-shade);
+}
+.browser .omnibox .lg-button:hover:not(:disabled) {
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow);
+}
+/* Bookmarked star: foreground glyph on the tinted pressed glass instead
+   of accent-on-accent. */
+.browser .omnibox .lg-button[aria-pressed="true"] .bookmarked-star {
+  color: var(--lg-foreground);
+}
+/* Sidebar new-tab button: tinted glass disc instead of a flat solid fill,
+   matching the top-bar material (accent-forward, still a primary action). */
+.browser .sidebar-add {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-alpha) * .16)), transparent 55%) padding-box,
+    linear-gradient(color-mix(in srgb, var(--accent) 34%, transparent), color-mix(in srgb, var(--accent) 34%, transparent)) padding-box,
+    linear-gradient(var(--ctl-fill), var(--ctl-fill)) padding-box,
+    var(--ctl-rim-strong) border-box;
+  border: 1px solid transparent;
+  color: var(--accent);
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow);
+  backdrop-filter: blur(calc(var(--k-blur) * .35)) saturate(160%) brightness(var(--k-bright));
+  -webkit-backdrop-filter: blur(calc(var(--k-blur) * .35)) saturate(160%) brightness(var(--k-bright));
+}
+.browser .sidebar-add:hover { filter: brightness(1.15); }
+.browser .sidebar-add:active {
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, .12), rgba(0, 0, 0, .06)) padding-box,
+    linear-gradient(color-mix(in srgb, var(--accent) 34%, transparent), color-mix(in srgb, var(--accent) 34%, transparent)) padding-box,
+    var(--ctl-rim) border-box;
+}
+/* Wallpaper-mode readability halo, extended to placeholder, tab chrome
+   icons and the zoom pill (bright wallpapers wash white rims out). */
+.browser[data-wallpaper="true"] .omnibox input::placeholder {
+  text-shadow: 0 1px 3px color-mix(in srgb, var(--page) 60%, transparent);
+}
+.browser[data-wallpaper="true"] .tab .tab-close,
+.browser[data-wallpaper="true"] .tab .tab-pin,
+.browser[data-wallpaper="true"] .zoom-pill {
+  filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--page) 55%, transparent));
+}
+/* Toggled on (sidebar, Settings, bookmark, pinned-extension popup open):
+   tinted glass instead of a flat fill. */
+.browser .toolbar .lg-button[aria-pressed="true"],
+.browser .toolbar .lg-button[aria-expanded="true"],
+.browser .tab-row > .lg-button[aria-pressed="true"] {
+  --lg-glass: color-mix(in srgb, var(--accent) 36%, rgba(255, 255, 255, calc(var(--k-alpha) * .145)));
+  --lg-glass-active: color-mix(in srgb, var(--accent) 48%, rgba(255, 255, 255, calc(var(--k-alpha) * .22)));
+  --lg-rim-shine: calc(var(--k-specular) * 2);
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow-lg);
+  color: var(--accent);
+}
+html[data-theme="night"] .browser .toolbar .lg-button[aria-pressed="true"],
+html[data-theme="night"] .browser .toolbar .lg-button[aria-expanded="true"] {
+  background-image: var(--lg-rim, none);
+  color: #c0bbfa;
+}
+/* Disabled (e.g. Forward with no history): dimmer, but still glass. */
+.browser .toolbar .lg-button:disabled,
+.browser .tab-row > .lg-button:disabled {
+  --lg-glass: var(--ctl-fill-dim);
+  --lg-glass-active: var(--ctl-fill-dim);
+  --lg-rim-shine: calc(var(--k-specular) * .8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, calc(var(--k-specular) * .6)), 0 1px 3px rgba(0, 0, 0, calc(var(--k-shadow) * .4));
+  opacity: .5;
+  cursor: default;
+}
+html[data-theme="night"] .browser .toolbar .lg-button:disabled {
+  background-color: var(--lg-glass);
+  background-image: var(--lg-rim, none);
+  opacity: .55;
+}
+/* Keyboard focus on toolbar buttons keeps the global ring; inside tabs the
+   container ring (.tab:focus-within) shows instead of clipping. */
+
+/* Omnibox: a Glisse Glass field, as Glisse's own search field is done
+   (.lg-input: field-glass fill, rim lit along the edge, hairline). The
+   fill/blur/shine variables carry the start-page search recipe; Glisse
+   draws the rim and bends the backdrop. */
+.browser .omnibox.lg-glass {
+  --lg-glass: var(--ctl-fill);
+  --lg-glass-active: rgba(255, 255, 255, calc(var(--k-alpha) * .16));
+  --lg-blur: calc(var(--k-blur) * .5);
+  --lg-saturate: 1.6;
+  --lg-gain: var(--k-bright);
+  --lg-rim-shine: calc(var(--k-specular) * 1.6);
+  --lg-rim-lit: along;
+  background-color: var(--lg-glass);
+  background-image: var(--lg-rim, none);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(160%) brightness(var(--k-bright));
+  backdrop-filter: blur(var(--lg-blur)) saturate(160%) brightness(var(--k-bright));
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow-lg);
+  transition: background-color var(--dur) var(--ease-emph), box-shadow var(--dur) var(--ease-emph);
+}
+.browser .omnibox.lg-glass:hover {
+  --lg-glass: var(--ctl-fill-hover);
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow-lg);
+}
+.browser .omnibox.lg-glass:has(input:focus) {
+  --lg-glass: rgba(255, 255, 255, calc(var(--k-alpha) * .22));
+  --lg-rim-shine: calc(var(--k-specular) * 2.2);
+  box-shadow: var(--ctl-spec),
+    inset 0 0 0 1px color-mix(in srgb, var(--focus-edge) 55%, transparent),
+    var(--ctl-shadow-lg);
+}
+
+/* Window controls: ghost at rest, glass on hover (close tints destructive
+   instead of a flat solid fill). */
+.browser .window-controls button {
+  border: 1px solid transparent;
+  box-shadow: none;
+  transition: background var(--dur) var(--ease-emph), box-shadow var(--dur) var(--ease-emph), transform var(--dur) var(--ease-emph);
+}
+.browser .window-controls button:hover {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-alpha) * .16)), transparent 55%) padding-box,
+    linear-gradient(var(--ctl-fill-hover), var(--ctl-fill-hover)) padding-box,
+    var(--ctl-rim) border-box;
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow);
+  backdrop-filter: blur(calc(var(--k-blur) * .35)) saturate(160%) brightness(var(--k-bright));
+  -webkit-backdrop-filter: blur(calc(var(--k-blur) * .35)) saturate(160%) brightness(var(--k-bright));
+}
+.browser .window-controls button:active {
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, .12), rgba(0, 0, 0, .06)) padding-box,
+    linear-gradient(var(--ctl-fill-hover), var(--ctl-fill-hover)) padding-box,
+    var(--ctl-rim) border-box;
+}
+.browser .window-controls .window-close:hover {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, calc(var(--k-alpha) * .16)), transparent 55%) padding-box,
+    linear-gradient(color-mix(in srgb, var(--lg-destructive, #d70015) 72%, transparent), color-mix(in srgb, var(--lg-destructive, #d70015) 72%, transparent)) padding-box,
+    var(--ctl-rim-strong) border-box;
+  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow);
+  color: #fff;
+}
+html[data-theme="night"] .browser .window-controls .window-close:hover { color: #141114; }
+
+/* Readability on bright wallpapers: a halo in the page colour behind tab
+   titles, omnibox text and button icons (dark halo in dark themes, light
+   halo in light themes), on top of the rim/shadow separation above. */
+.browser[data-wallpaper="true"] .tab-label,
+.browser[data-wallpaper="true"] .omnibox input {
+  text-shadow: 0 1px 3px color-mix(in srgb, var(--page) 55%, transparent);
+}
+.browser[data-wallpaper="true"] .toolbar .lg-button > svg,
+.browser[data-wallpaper="true"] .tab .tab-favicon,
+.browser[data-wallpaper="true"] .tab .tab-slot {
+  filter: drop-shadow(0 1px 2px color-mix(in srgb, var(--page) 50%, transparent));
+}
+
+/* Reduced transparency / no backdrop support: opaque surface, no blur —
+   the control glass must not come back through the shared recipe above. */
+@media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .browser .toolbar .lg-button, .browser .tab-row > .lg-button, .browser .omnibox,
+  .browser .zoom-pill, .browser .pinned-ext-chip, .browser .tab,
+  .browser .window-controls button:hover {
+    background: var(--surface);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+}
+[data-reduced="true"] .browser .toolbar .lg-button,
+[data-reduced="true"] .browser .tab-row > .lg-button,
+[data-reduced="true"] .browser .omnibox,
+[data-reduced="true"] .browser .zoom-pill,
+[data-reduced="true"] .browser .pinned-ext-chip,
+[data-reduced="true"] .browser .tab {
+  background: var(--surface);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+@supports not (backdrop-filter: blur(2px)) {
+  .browser .toolbar .lg-button, .browser .tab-row > .lg-button, .browser .omnibox,
+  .browser .zoom-pill, .browser .pinned-ext-chip, .browser .tab {
+    background: var(--surface);
+    box-shadow: none;
+  }
+}
+
+/* Settings search */
+.settings-content [hidden] { display: none !important; }
+.settings-empty { opacity: .75; font-size: 14px; padding: var(--sp-4) 0; }
+.find-bar [role="status"] { font-size: 12.5px; font-variant-numeric: tabular-nums; opacity: .8; white-space: nowrap; }
+.find-bar [role="status"].find-none { color: var(--lg-destructive, #d9534f); opacity: 1; }
+.settings-error { color: var(--lg-destructive, #d70015); opacity: 1; }
+
+/* ==========================================================================
+   Glass design v3 (docs/GLASS-DESIGN.md, 2026-12-11). Glisse's own material
+   only: public --lg-* tokens per theme, scoped to <body data-theme=light|dark>
+   (bindGlisseTheme), saved appearance knobs as --g-* deltas (appearance.ts).
+   Everything here is last in the cascade and prefixed `html body` so it wins
+   over the older recipes above without !important.
+   ========================================================================== */
+html[data-theme="light"] body { --face: 250 250 249; --a-root: .62; --a-util: .74; --a-bump: .08;
+  --lg-foreground: #1A1B1C; --theme-fill: #2458A8; --lg-on: #24734C; --lg-off: #75777A; --lg-destructive: #A82637;
+  --lift: rgb(255 255 255 / .37); --sh-a: .23; --sh-b: .12;
+  --surface-base: #FAFAF9; --surface-text-muted: #454648; --surface-selected: #E2E3E4; --surface-on-accent: #FFFFFF; }
+html[data-theme="sepia"] body { --face: 245 243 239; --a-root: .64; --a-util: .76; --a-bump: .08;
+  --lg-foreground: #272522; --theme-fill: #85451D; --lg-on: #426637; --lg-off: #7C776E; --lg-destructive: #9C3025;
+  --lift: rgb(255 255 255 / .37); --sh-a: .23; --sh-b: .12;
+  --surface-base: #F5F3EF; --surface-text-muted: #504B44; --surface-selected: #E6E2DB; --surface-on-accent: #FFFFFF; }
+html[data-theme="gray"] body { --face: 237 237 236; --a-root: .64; --a-util: .76; --a-bump: .08;
+  --lg-foreground: #212224; --theme-fill: #375679; --lg-on: #326752; --lg-off: #727476; --lg-destructive: #A12D3F;
+  --lift: rgb(255 255 255 / .37); --sh-a: .23; --sh-b: .12;
+  --surface-base: #EDEDEC; --surface-text-muted: #494A4C; --surface-selected: #D5D7D8; --surface-on-accent: #FFFFFF; }
+html[data-theme="night"] body { --face: 21 22 24; --a-root: .60; --a-util: .68; --a-bump: .04;
+  --lg-foreground: #F7F7F8; --theme-fill: #A8C7FF; --lg-on: #56B78C; --lg-off: #7C7D80; --lg-destructive: #FF9FAD;
+  --lift: rgb(255 255 255 / .16); --sh-a: .38; --sh-b: .22;
+  --surface-base: #151618; --surface-text-muted: #DADADD; --surface-selected: #444648; --surface-on-accent: #121A2A; }
+html[data-theme="midnight"] body { --face: 16 17 19; --a-root: .62; --a-util: .70; --a-bump: .04;
+  --lg-foreground: #F5F5F6; --theme-fill: #B0C6FF; --lg-on: #57B995; --lg-off: #75777A; --lg-destructive: #FFA7B4;
+  --lift: rgb(255 255 255 / .16); --sh-a: .38; --sh-b: .22;
+  --surface-base: #101113; --surface-text-muted: #DADADD; --surface-selected: #3A3C40; --surface-on-accent: #10192D; }
+html[data-theme="aurora"] body { --face: 24 25 26; --a-root: .60; --a-util: .68; --a-bump: .04;
+  --lg-foreground: #F7F7F8; --theme-fill: #8DE5CD; --lg-on: #55C69C; --lg-off: #7C7E80; --lg-destructive: #FFA3AE;
+  --lift: rgb(255 255 255 / .16); --sh-a: .38; --sh-b: .22;
+  --surface-base: #18191A; --surface-text-muted: #DADADD; --surface-selected: #414344; --surface-on-accent: #102522; }
+html[data-theme] body[data-theme] {
+  color: var(--lg-foreground);
+  --lg-glass-bend: .82; --lg-glass-depth: var(--g-depth, .28); --lg-glass-dispersion: 0; --lg-glass-zoom: 1;
+  --lg-corner-shape: squircle; --lg-press-stretch: none;
+  --lg-sidebar-width: 248px; --lg-sidebar-width-icon: 52px; --lg-sidebar-selection: transparent;
+  --lg-blur: clamp(0px, calc(12px + var(--g-blur-d, 0px)), 24px);
+  --lg-rim-shine: clamp(.2, calc(.76 + var(--g-shine-d, 0)), .82);
+  --a-root-k: clamp(.58, calc(var(--a-root) + var(--g-alpha-d, 0)), .94);
+  --a-util-k: clamp(.68, calc(var(--a-util) + var(--g-alpha-d, 0)), .96);
+  --lg-glass: rgb(var(--face) / var(--a-root-k));
+  --lg-sidebar-glass: var(--lg-glass);
+  --lg-fill: var(--user-accent, var(--theme-fill));
+  --surface-focus: var(--user-accent, var(--theme-fill));
+  --float-shadow: 0 14px 36px rgb(0 0 0 / min(.55, calc(var(--sh-a) * var(--g-shadow-k, 1)))),
+    0 3px 10px rgb(0 0 0 / min(.34, calc(var(--sh-b) * var(--g-shadow-k, 1))));
+}
+
+/* --- 1. Structural header: flat theme base, hard lower edge -------------- */
+html body .browser.native .chrome { background: var(--surface-base); border: 0; border-radius: 0; box-shadow: none; padding: 0; transition: none; }
+html body .browser.native[data-wallpaper="true"] .chrome { background: transparent; }
+html body .browser.native[data-wallpaper="true"] :is(.chrome, .sidebar)::after { content: none; }
+/* The wallpaper stays: the real source, marked for Glisse, under one flat
+   uniform veil (also marked, so lenses sample exactly what is shown). */
+html body .glass-wall > .app-background-image { filter: var(--bg-filter); }
+.wall-veil { position: absolute; inset: 0; pointer-events: none; z-index: 0; background: rgb(var(--face) / var(--a-root-k)); }
+.sidebar > .wall-veil { border-radius: inherit; }
+.chrome > .wall-clip > .wall-veil { height: var(--header-h, 93px); }
+html body .title-row { min-height: 36px; margin: 0; padding: 0 12px 0 24px; gap: 8px; align-items: center; }
+html body .chrome > .tab-row { margin: 0; padding: 0 24px; min-height: 36px; }
+html body .window-controls { display: flex; gap: 4px; padding: 0; background: none; border: 0; box-shadow: none; }
+html body .window-controls button { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; border: 0;
+  background: transparent; color: var(--lg-foreground); transition: background calc(120ms * var(--anim-scale, 1)) ease; }
+html body .window-controls button svg { width: 16px; height: 16px; stroke-width: 1.7; }
+html body .window-controls button:hover { background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
+html body .window-controls button:active { background: color-mix(in srgb, var(--lg-foreground) 13%, transparent); }
+html body .window-controls .window-close:hover { background: var(--lg-destructive); color: var(--surface-on-accent); }
+html body :is(.window-controls button, .site-shield, .more-popover button, .zen-exit):focus-visible { outline: 2px solid var(--surface-focus); outline-offset: 2px; }
+.private-pill { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; width: 62px; height: 24px;
+  border-radius: 12px; background: #35476A; color: #F3F6FF; font: 600 12px/16px inherit; }
+html body .private-pill { color: #F3F6FF; }
+.private-pill svg { width: 14px; height: 14px; }
+@media (max-width: 420px) { .private-pill svg { display: none; } }
+
+/* --- 1b. Navigation row: nav group, address, pins, capsule, More ---------- */
+.browser-toolbar { display: flex; align-items: center; gap: 24px; height: 60px; padding: 0 24px; box-sizing: border-box; min-width: 0; position: relative; z-index: 1; }
+.browser-toolbar > .lg-toolbar { flex: none; }
+html body .browser-toolbar .lg-toolbar-group {
+  --lg-glass: rgb(var(--face) / var(--a-root-k));
+  --lg-blur: clamp(0px, calc(9px + var(--g-blur-d, 0px)), 24px);
+  --lg-rim-shine: clamp(.2, calc(.78 + var(--g-shine-d, 0)), .82);
+}
+html body .browser-toolbar .lg-toolbar-item svg { stroke-width: 1.7; }
+html body .browser-toolbar .more-button { flex: none; margin-left: -10px; --lg-rim-shine: clamp(.2, calc(.72 + var(--g-shine-d, 0)), .82); }
+.pinned-strip { display: flex; flex: none; gap: 4px; margin: 0 -12px; }
+.pinned-strip .ext-icon { width: 16px; height: 16px; object-fit: contain; }
+.omnibox-form { flex: 1 1 auto; min-width: 160px; display: flex; margin: 0; }
+html body .browser-toolbar .address-field.lg-input {
+  flex: 1 1 auto; max-width: none; min-width: 160px; padding: 0 16px; gap: 10px;
+  font-size: 14px; line-height: 20px; font-weight: 550; caret-color: var(--surface-focus);
+  --lg-glass: rgb(var(--face) / clamp(.58, calc(var(--a-root) + var(--a-bump) + var(--g-alpha-d, 0)), .94));
+  --lg-blur: clamp(0px, calc(11px + var(--g-blur-d, 0px)), 24px);
+  --lg-rim-shine: clamp(.2, calc(.82 + var(--g-shine-d, 0)), .82);
+  --lg-glass-bend: .88;
+}
+html body .address-field input { font: inherit; color: var(--lg-foreground); min-width: 0; background: none; border: 0; padding: 0; box-shadow: none; outline: none; }
+html body .address-field input::placeholder { color: var(--surface-text-muted); font-weight: 400; }
+html body .address-field .lg-input-icon { color: var(--lg-foreground); opacity: 1; overflow: visible; }
+html body .address-field .site-shield { width: 28px; height: 28px; margin: -6px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%;
+  background: transparent; color: inherit; cursor: pointer; padding: 0; }
+html body .address-field .site-shield:hover { background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
+html body .address-field .site-shield svg { width: 16px; height: 16px; stroke-width: 1.7; }
+html body .address-field .site-shield.http { color: var(--lg-destructive); }
+html body .address-field .lg-input-trailing { display: flex; align-items: center; gap: 4px; margin-right: -10px; }
+html body .address-field .zoom-pill { min-width: 56px; font: 500 12px/16px inherit; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .browser-toolbar { padding: 0 16px; gap: 12px; }
+  html body .browser-toolbar .more-button { margin-left: 0; }
+  .pinned-strip { margin: 0; }
+  html body .title-row { padding-left: 16px; }
+}
+@media (max-width: 560px) { .pinned-strip { display: none; } }
+
+/* --- 1c. Tabs: quiet rows, one neutral lift on the selected tab ---------- */
+html body .tab.lg-glass:not([data-selected="true"]) { background-color: transparent; background-image: none; box-shadow: none; border-color: transparent;
+  -webkit-backdrop-filter: none; backdrop-filter: none; }
+html body .tab.lg-glass:not([data-selected="true"]):hover { background-color: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
+html body .tab.lg-glass[data-selected="true"] {
+  --lg-glass: var(--lift); --lg-rim-shine: clamp(.2, calc(.64 + var(--g-shine-d, 0)), .82);
+  background-color: var(--lg-glass); background-image: var(--lg-rim, none); background-size: 100% 100%; border-color: transparent;
+  box-shadow: inset 0 0 0 .5px var(--lg-edge), 0 1px 3px var(--lg-drop); font-weight: 650;
+}
+html body .tab.lg-glass[data-selected="true"][data-rim] { box-shadow: 0 1px 3px var(--lg-drop); }
+html body .sidebar .tab[data-selected="true"]::before { content: none; }
+html body .tab-row .tab { border-radius: clamp(8px, calc(12px + var(--tab-radius, 10px) - 10px), 16px); }
+
+/* --- 2/3/4. Floating utility cards: suggestions, More, popovers, prompts -- */
+html body :is(.chrome-popover, .omnibox-suggestions, .tab-menu, .chrome-prompt).lg-glass {
+  --lg-glass: rgb(var(--face) / var(--a-util-k));
+  --lg-blur: clamp(0px, calc(9px + var(--g-blur-d, 0px)), 24px);
+  --lg-rim-shine: clamp(.2, calc(.84 + var(--g-shine-d, 0)), .82);
+  --lg-glass-bend: .98; --lg-glass-depth: .26;
+  color: var(--lg-foreground);
+  background-color: var(--lg-glass); background-image: var(--lg-rim, none); background-size: 100% 100%; border: 0;
+  -webkit-backdrop-filter: blur(var(--lg-blur)) var(--lg-filter, var(--lg-finish)); backdrop-filter: blur(var(--lg-blur)) var(--lg-filter, var(--lg-finish));
+  box-shadow: inset 0 0 0 .5px var(--lg-edge), var(--float-shadow);
+  border-radius: calc(16px + var(--g-radius-d, 0px));
+}
+html body :is(.chrome-popover, .omnibox-suggestions, .tab-menu, .chrome-prompt).lg-glass[data-rim] { box-shadow: var(--float-shadow); }
+html body :is(.more-popover, .omnibox-suggestions).lg-glass { border-radius: 22px; padding: 12px; gap: 2px; }
+/* Native card view: the card owns every pixel of a rectangular view, so the
+   exterior drop shadow has no room (spec "native bounded fallback"). */
+html[data-surface="popover"] body :is(.chrome-popover, .omnibox-suggestions, .tab-menu).lg-glass { box-shadow: inset 0 0 0 .5px var(--lg-edge); }
+html[data-surface="popover"] body :is(.chrome-popover, .omnibox-suggestions, .tab-menu).lg-glass[data-rim] { box-shadow: none; }
+html body .chrome-popover.more-popover { width: 320px; max-height: min(560px, calc(100vh - 16px)); }
+html[data-surface="popover"] body .chrome-popover.more-popover { width: 320px; max-height: 560px; }
+html body .chrome-popover.more-popover button { min-height: 42px; padding: 0 12px; gap: 12px; border-radius: 10px; font-size: 14px; line-height: 20px; font-weight: 400; }
+html body .chrome-popover.more-popover button:disabled { opacity: .4; cursor: default; background: transparent; }
+html body .chrome-popover.more-popover button:hover:not(:disabled) { background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
+html body .chrome-popover.more-popover button:active:not(:disabled) { background: color-mix(in srgb, var(--lg-foreground) 13%, transparent); }
+html body .chrome-popover.more-popover button:focus-visible { background: transparent; outline-offset: -2px; }
+html body .chrome-popover.more-popover button svg { width: 16px; height: 16px; stroke-width: 1.7; }
+.more-group { flex: none; height: 10px; } /* 12px between groups incl. the 2px row gap; no separator line */
+html body .more-hint { color: var(--surface-text-muted); font-size: 12px; line-height: 16px; }
+@container (max-width: 250px) { .more-hint { display: none; } }
+/* Suggestions: 48px rows, 16px icon slot, title then detail, neutral lift */
+html body .omnibox-suggestions .suggestion { min-height: 48px; padding: 0 12px; gap: 12px; border-radius: 10px; border: 0; background: transparent;
+  color: var(--lg-foreground); box-shadow: none; }
+html body .omnibox-suggestions .suggestion svg { width: 16px; height: 16px; flex: none; stroke-width: 1.7; }
+html body .omnibox-suggestions .suggestion-label { font-size: 14px; line-height: 20px; }
+html body .omnibox-suggestions .suggestion-detail { font-size: 12px; line-height: 16px; color: var(--surface-text-muted); margin-left: auto; }
+html body .omnibox-suggestions .suggestion:hover { background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
+html body .omnibox-suggestions .suggestion.active { background: var(--lift); }
+html body .omnibox-suggestions .suggestion:focus-visible { outline: 2px solid var(--surface-focus); outline-offset: -2px; }
+
+/* --- 5. Tab sidebar: docked neutral face, wallpaper veil when present ---- */
+html body .browser.native .sidebar { background: var(--surface-base); box-shadow: none; border: 0; }
+html body .browser.native[data-wallpaper="true"] .sidebar { background: transparent; }
+html body .sidebar .tab { min-height: 44px; border-radius: 12px; font-weight: 400; }
+html body .sidebar .tab[data-selected="true"] { font-weight: 650; }
+html body :is(.sidebar, .wall-clip) > .wall-veil { position: absolute; inset: 0; z-index: 0; }
+html body .chrome > .wall-clip > .wall-veil { bottom: auto; }
+/* Sidebar wallpaper: the header's full-window copy for the whole height, so
+   header and sidebar are one continuous image (the page-geometry copy left
+   an empty band at the sidebar's start edge). */
+html body .sidebar > .glass-wall:not(.sidebar-topwall) { display: none; }
+html body .sidebar > .glass-wall.sidebar-topwall { height: var(--win-h, 100vh); -webkit-mask-image: none; mask-image: none; }
+html body .sidebar-add { border: 0; border-radius: 50%; background: transparent; color: var(--lg-foreground); box-shadow: none; }
+html body .sidebar-add:hover { background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
+html body .sidebar-add:focus-visible { outline: 2px solid var(--surface-focus); outline-offset: 2px; }
+/* Narrow: the shortcut capsule folds into More (its Library group keeps
+   Bookmarks, Downloads and Extensions with their status). */
+@media (max-width: 600px) { html body .browser.native .shortcuts-group { display: none; } }
+html body .browser.native[data-wallpaper="true"] .sidebar > .wall-veil.wall-veil { position: absolute; inset: 0; z-index: 0; }
+/* Sampled corner patches must cover the card's largest corner (22px). */
+
+/* Open/pressed toolbar Buttons (pinned extension with its popup open, More
+   while open): Glisse material with the neutral lift, not the old accent fill. */
+html body .browser-toolbar .lg-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+  --lg-glass: var(--lift); background-color: var(--lg-glass); background-image: var(--lg-rim, none); color: var(--lg-foreground);
+}
+/* --- 5b. Narrow: 52px icon rail, named tooltips on the tab buttons ------ */
+@media (max-width: 760px) {
+  html body .browser .sidebar { width: 52px; min-width: 52px; max-width: 52px; padding: 4px; }
+  html body .sidebar :is(.tab-label, .tab-close, .tab-pin, .sidebar-label, .sidebar-count) { display: none; }
+  html body .sidebar .sidebar-head { justify-content: center; padding: 4px 0; }
+  html body .sidebar .tab { justify-content: center; padding: 0; min-height: 44px; }
+  html body .sidebar .tab > button { justify-content: center; padding: 0; width: 100%; }
+}
+html body .browser .sidebar .sidebar-head button.sidebar-add.sidebar-newtab { background: transparent; background-image: none; box-shadow: none; border: 0;
+  border-radius: 50%; color: var(--lg-foreground); transform: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html body .browser .sidebar .sidebar-head button.sidebar-add.sidebar-newtab:hover { background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
+html body .browser .sidebar .sidebar-head button.sidebar-add.sidebar-newtab:active { background: color-mix(in srgb, var(--lg-foreground) 13%, transparent); }
+/* User request (2026-12-11): sidebar and top bar are ONE surface - same
+   colour, transparency and blur, no seam. One shared bar material token feeds
+   both veils (wallpaper mode) and both solid faces (no wallpaper), and both
+   wallpaper copies use the same full-window geometry and filter. */
+html[data-theme] body[data-theme] { --bar-veil: rgb(var(--face) / var(--a-root-k)); }
+html body .browser.native .chrome > .wall-clip > .wall-veil,
+html body .browser.native[data-wallpaper="true"] .sidebar > .wall-veil.wall-veil { background: var(--bar-veil); }
+html body .browser.native:not([data-wallpaper="true"]) :is(.chrome, .sidebar) { background: var(--surface-base); }
+html body .browser.native :is(.chrome, .sidebar) .glass-wall > .app-background-image { filter: var(--bg-filter); }
+html body .browser.native :is(.chrome, .sidebar) { border: 0; box-shadow: none; }
+/* User request (2026-12-11): one corner language everywhere. The older rules
+   all read these tokens, so remapping them here makes Settings, library pages,
+   prompts, Find and cards follow the spec scale: 16px cards/popovers (offset
+   by the Roundness setting), 10px items/controls, capsules stay capsules,
+   22px for the major floating faces (More, suggestions). */
+html body {
+  --r-card: calc(16px + var(--g-radius-d, 0px));
+  --r-control: 10px;
+  --r-pill: 999px;
+  --r-float: 22px;
+  --r-row: 12px;
+}
+html body :is(.settings-section, .settings-page .settings-card, .full-page .page-card, .find-bar, .chrome-prompt, .ext-install-box) { border-radius: var(--r-card); }
+html body :is(.history-link, .page-row, .settings-nav button, .bookmark-row, .download-row) { border-radius: var(--r-control); }
+/* Settings and full pages use the same neutral utility material as the
+   popovers (no accent-tinted glass): one material language app-wide. */
+html body .browser :is(.settings-section, .settings-nav, .full-page .page-card) {
+  background: rgb(var(--face) / var(--a-util-k)); background-image: none; border: 0;
+  box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--lg-foreground) 14%, transparent), var(--float-shadow);
+  -webkit-backdrop-filter: blur(var(--lg-blur)); backdrop-filter: blur(var(--lg-blur)); color: var(--lg-foreground);
+}
+html body .browser .settings-nav :is(button, a)[aria-current="true"], html body .browser .settings-nav :is(button, a)[aria-current="page"],
+html body .browser .settings-nav .active { background: var(--lift); color: var(--lg-foreground); }
+/* One accent app-wide: older rules read --accent/--focus-edge/--caret. */
+html[data-theme] body[data-theme] { --accent: var(--lg-fill); --focus-edge: var(--surface-focus); --caret: var(--surface-focus); }
+
+/* --- Header band (user request 2026-12-11): tabs sit exactly centred
+   between the window top and the address field's top edge, in every layout
+   and size. Band = gap + 28px tab + gap; the nav row starts at the band's
+   bottom with no top padding, so tab->address equals window->tab. ------ */
+html body { --band-gap: 8px; --nav-bottom: 10px; }
+@media (max-width: 760px) { html body { --band-gap: 6px; --nav-bottom: 8px; } }
+html body .browser.native:not([data-zen="true"]) .title-row {
+  min-height: calc(28px + 2 * var(--band-gap)); height: calc(28px + 2 * var(--band-gap)); align-items: center; box-sizing: border-box;
+}
+html body .browser-toolbar { height: auto; min-height: 0; padding-top: 0; padding-bottom: var(--nav-bottom); align-items: center; }
+/* Horizontal tabs: spec 28px surfaces, 88-208px, 36px pinned. */
+html body .tab-row { height: 28px; padding: 0; gap: 4px; align-self: center; background: transparent; }
+html body .tab-row .tab { height: 28px; flex: 1 1 208px; min-width: 88px; max-width: 208px; }
+html body .tab-row .tab[data-pinned="true"] { flex: none; min-width: 36px; width: 36px; }
+html body .tab-row .lg-button { width: 28px; height: 28px; }
+/* Separate layout: the window controls float in the same band at the
+   inline end instead of taking their own row, so the tab strip can sit in
+   the band; the strip's empty space stays a window drag area. */
+html body .browser[data-layout="separate"] .chrome { position: relative; }
+html body .browser[data-layout="separate"] .title-row {
+  position: absolute; top: 0; right: 0; left: auto; z-index: 2; padding: 0 12px 0 0; width: auto;
+}
+html body .browser[data-layout="separate"] .title-row > .window-drag { flex: none; width: 24px; }
+html body .browser[data-layout="separate"] .chrome > .tab-row {
+  height: calc(28px + 2 * var(--band-gap)); padding: 0 calc(12px + 3 * 28px + 2 * 4px + 24px + 12px) 0 24px; box-sizing: border-box;
+  border-radius: 0; app-region: drag; -webkit-app-region: drag;
+}
+html body .browser[data-layout="separate"] .chrome > .tab-row > * { app-region: no-drag; -webkit-app-region: no-drag; }
+@media (max-width: 760px) {
+  html body .browser[data-layout="separate"] .chrome > .tab-row { padding-left: 16px; }
+  html body .title-row { padding-left: 16px; }
+}
+/* Beat the old wallpaper rule `.browser.native[data-wallpaper] .chrome > :not(.glass-wall){position:relative}`. */
+html body .browser.native[data-layout="separate"] .chrome > .title-row.title-row.title-row { position: absolute; top: 0; right: 0; left: auto; z-index: 5; }
+html body .browser.native:not([data-zen="true"]) .chrome { row-gap: 0; gap: 0; }
+/* New-tab + follows the last tab instead of drifting to the controls. */
+html body .tab-row > .tabs { flex: 0 1 auto; min-width: 0; }
+
+/* Popover cards live in their own native view: there is no page behind them
+   to blur, so translucent glass composited over the view's black base read
+   as black cards and dark edges. Spec fallback: an opaque surface one step
+   above the bar colour, hairline edge, no backdrop filter. */
+html body[data-theme="light"] { --surface-pop: color-mix(in srgb, var(--surface-base), #fff 65%); }
+html body[data-theme="dark"] { --surface-pop: color-mix(in srgb, var(--surface-base), #fff 8%); }
+html[data-surface="popover"] body :is(.chrome-popover, .omnibox-suggestions, .tab-menu, .chrome-prompt).chrome-popover,
+html[data-surface="popover"] body :is(.omnibox-suggestions, .tab-menu, .chrome-prompt) {
+  background-color: var(--surface-pop) !important; background-image: none !important;
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-foreground) 12%, transparent) !important;
+}
+html body .toolbar-extras { border: 0; margin: 8px 0 0; padding: 0; display: grid; gap: 2px; }
+html body .toolbar-extras legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
+html body .toolbar-extras .setting { display: flex; justify-content: space-between; align-items: center; min-height: 36px; }
+html body .toolbar-extras input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
+/* Drag-reorder target: an accent bar on the side the dragged tab lands. */
+html body .tab[data-drop="true"] { box-shadow: inset 2px 0 0 var(--accent); }
+html body .sidebar .tab[data-drop="true"] { box-shadow: inset 0 2px 0 var(--accent); }
+html body .tab[draggable="true"] { -webkit-user-drag: element; }
+/* Sidebar layout on the same header band as the top layouts: the TABS row
+   shares the window-controls line, the first tab is centred on the address
+   bar's line. */
+html body .browser.native .sidebar { padding-top: 0; row-gap: 0; }
+html body .browser.native .sidebar > .sidebar-head {
+  height: calc(28px + 2 * var(--band-gap)); min-height: 0; margin: 0; padding-block: 0; box-sizing: border-box; align-items: center;
+}
+html body .browser.native .sidebar > .vertical.tabs { margin-top: 1px; padding-top: 0; }
+html body .browser.native .sidebar .vertical.tabs .tab { height: 40px; min-height: 40px; }
+/* Address-field tools are flat like the site shield until pressed. */
+html body .address-field button:not(.site-shield):not(.zoom-pill):not([aria-pressed="true"]) { background: transparent !important; box-shadow: none !important; border-color: transparent !important; }
+/* One radius per popover kind (22px More/suggestions, 16px otherwise). */
+/* The shell supplies four lossless corner crops from the hidden overlay's
+   position. Keep every wrapper clear, including in solid themes. */
+html[data-surface="popover"] { background: var(--under, var(--page)) !important; }
+html[data-surface="popover"] :is(body, .browser.native, .browser.native .chrome) { background: transparent !important; }
+html[data-surface="popover"] body :is(.chrome-popover, .tab-menu, .chrome-prompt) { border-radius: 16px !important; }
+html[data-surface="popover"] body :is(.more-popover, .omnibox-suggestions) { border-radius: 22px !important; }
+/* Bar material behind the whole window (the page covers it): the shell
+   snapshots it to fill rounded page/popover corners with the real pixels. */
+html body .browser.native:not([data-zen="true"]) .chrome > .wall-clip,
+html body .browser.native:not([data-zen="true"]) .chrome > .wall-clip > .wall-veil { height: 100vh !important; }
+html body .browser.native:not([data-wallpaper="true"]) { background: var(--surface-base); }
+
+/* The Glisse field floats over a single scroll view. ScrollArea reserves
+   space after the last control and keeps focused controls above the field. */
+.browser .workspace .settings-page.v2 {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.settings-page.v2 > .settings-header {
+  margin: var(--sp-4) clamp(14px, 4vw, 48px) 0;
+}
+.settings-page.v2 .settings-layout {
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+  padding-inline: clamp(14px, 4vw, 48px);
+}
+.settings-layout > .settings-scroll { min-height: 0; min-width: 0; }
+.settings-scroll > .lg-scroll-view {
+  padding: 12px;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, currentColor 35%, transparent) transparent;
+}
+.settings-page.v2 .settings-search {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 20px;
+  margin-inline: auto;
+  width: min(392px, calc(100% - 40px));
+  max-width: none;
+  z-index: 3;
+}
+/* Glisse wraps the search icon, text and clear button in one control. */
+.settings-page.v2 .settings-search input:focus { box-shadow: none; outline: none; }
+.settings-page.v2 .settings-search:has(input:focus-visible) {
+  outline: 2px solid var(--lg-ring);
+  outline-offset: 2px;
+}
+.settings-page.v2 .settings-nav {
+  position: static;
+  align-self: start;
+  margin-top: 12px;
+  max-height: calc(100% - 28px);
+  overflow-y: auto;
+}
+.extension-job { position: relative; display: inline-flex; }
+.extension-job > span {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--surface);
+}
+.settings-page.v2 .settings-nav button { flex-shrink: 0; }
+.settings-nav button[hidden], .settings-layout[data-empty="true"] .settings-nav { display: none !important; }
+.settings-layout[data-empty="true"] { grid-template-columns: 1fr; }
+.default-browser { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; font-size: 14px; }
+.default-browser span[role="status"] { flex: 1 1 210px; line-height: 1.45; }
+@media (max-width: 720px) {
+  .settings-page.v2 .settings-layout { grid-template-rows: auto minmax(0, 1fr); }
+  .settings-page.v2 .settings-nav { max-height: none; min-width: 0; overflow: auto hidden; }
+  .settings-page.v2 .settings-layout[data-empty="true"] { grid-template-rows: minmax(0, 1fr); }
+}

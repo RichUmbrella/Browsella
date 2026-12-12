@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+here=$(dirname "$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")")
+# Hosts without a fontconfig configuration get the bundled fallback
+# (Liberation fonts under usr/share/fonts). System config wins when present.
+if [ ! -f /etc/fonts/fonts.conf ] && [ -f "$here/etc/fonts/fonts.conf" ]; then
+    export FONTCONFIG_FILE="$here/etc/fonts/fonts.conf"
+fi
+export CHROME_WRAPPER="${APPIMAGE:-$here/AppRun}"
+export CHROME_VERSION_EXTRA=appimage
+unset CHROME_DEVEL_SANDBOX
+export CHROME_DESKTOP=browsella.desktop
+export CHROME_USER_DATA_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/browsella"
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/browsella"
+
+for arg do
+    case "$arg" in
+        --no-sandbox|--no-sandbox=*|--disable-*-sandbox|--disable-*-sandbox=*|--single-process|--disable-site-isolation-trials)
+            printf '%s\n' 'Browsella requires its sandbox and Site Isolation.' >&2
+            exit 2 ;;
+    esac
+done
+
+if command -v unshare >/dev/null 2>&1 && ! unshare --user --map-root-user true 2>/dev/null; then
+    printf '%s\n' 'Browsella could not create a user namespace. Check your distribution’s user-namespace policy.' >&2
+    host_image=${APPIMAGE:-}
+    case "$host_image" in
+        ""|*[!a-zA-Z0-9/_\.\ -]*) ;;
+        /*)
+            if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] &&
+               [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]; then
+                printf 'Save to /etc/apparmor.d/browsella-appimage and load with sudo apparmor_parser -r /etc/apparmor.d/browsella-appimage:\n\n' >&2
+                printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile browsella-appimage "%s" flags=(default_allow) {\n  userns,\n}\n' "$host_image" >&2
+            fi ;;
+    esac
+    exit 1
+fi
+
+# Windowed CEF Views run on X11 (via XWayland on Wayland sessions); the
+# native Wayland platform leaves the window unshown. Respect an explicit
+# --ozone-platform from the launcher.
+ozone=0
+for arg do
+    case "$arg" in --ozone-platform=*) ozone=1 ;; esac
+done
+if [ "$ozone" = 0 ]; then
+    set -- --ozone-platform=x11 "$@"
+fi
+
+exec "$here/opt/browsella/browsella" --disk-cache-dir="$cache_dir" "$@"

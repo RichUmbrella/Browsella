@@ -6,3 +6,17 @@
 *.AppImage
 *.AppImage.zsync
 *.log
+
+/ui/node_modules/
+/ui/dist/
+/ui/playwright-report/
+/ui/test-results/
+
+/blocker/target/
+
+/shell/target/
+
+/browsella/
+/.claude/
+/.playwright-mcp/
+.puter-agent-transcript.jsonl

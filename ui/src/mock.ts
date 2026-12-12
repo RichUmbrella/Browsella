@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import type { BrowserBridge, BrowserState } from './bridge';
+
+const articleUrl = 'https://fieldnotes.example/the-tidal-forest';
+const article = `<html lang="en"><head><title>The tidal forest</title></head><body><article>
+<h1>The tidal forest</h1><p class="byline">Maya Chen</p>
+<p>At low tide, a narrow path crosses the eelgrass meadow. On winter mornings the water is clear enough to follow the marks left by crabs as they slip back into the channels.</p>
+<p>These shallow forests slow waves, shelter young fish, and hold carbon in roots threaded through the mud. Each incoming tide reshapes the quiet network of channels along the shore.</p>
+<h2>Below the surface</h2><p>Biologists return at the same hour each month, measuring the height of the grasses and noting the animals that live among them. Over years, those observations reveal changes that are impossible to see from a single walk along the beach.</p>
+<p>Restoring a meadow begins with protecting the existing plants. Then, where the water and sediment are suitable, volunteers plant seeds gathered from nearby beds and monitor the new shoots through their first winter.</p>
+</article></body></html>`;
+
+export function createMockBridge(): BrowserBridge {
+  let nextId = 3;
+  let activeId = 2;
+  let tabs = [
+    {id: 1, entries: ['browsella://start'], index: 0, pinned: false, muted: false},
+    {id: 2, entries: [articleUrl], index: 0, pinned: false, muted: false},
+  ];
+  let closedTabs: string[] = [];
+  let bookmarks: { url: string; title: string }[] = [];
+  const listeners = new Set<() => void>();
+  const active = () => tabs.find(tab => tab.id === activeId)!;
+  const currentUrl = () => active().entries[active().index];
+  const snapshot = (): BrowserState => ({
+    tabs: tabs.map(tab => ({id: tab.id, url: tab.entries[tab.index], pinned: tab.pinned, muted: tab.muted})),
+    activeId,
+    downloadsDir,
+    bookmarks: [...bookmarks],
+    canReopenClosed: closedTabs.length > 0,
+    canGoBack: active().index > 0,
+    canGoForward: active().index < active().entries.length - 1,
+    readable: currentUrl() === articleUrl,
+  });
+  let downloadsDir: string | null = null;
+  let state = snapshot();
+
+  return {
+    snapshot: () => state,
+    subscribe(notify) {
+      listeners.add(notify);
+      return () => listeners.delete(notify);
+    },
+    dispatch(command) {
+      const tab = active();
+      switch (command.type) {
+        case 'newTab':
+          activeId = nextId++;
+          tabs.push({id: activeId, entries: ['browsella://start'], index: 0, pinned: false, muted: false});
+          break;
+        case 'activate':
+          if (tabs.some(item => item.id === command.id)) activeId = command.id;
+          break;
+        case 'close': {
+          const index = tabs.findIndex(item => item.id === command.id);
+          if (index === -1) return;
+          const closing = tabs[index];
+          const url = closing.entries[closing.index];
+          if (url && !url.startsWith('browsella://') && url !== 'about:blank') closedTabs.push(url);
+          tabs = tabs.filter(item => item.id !== command.id);
+          if (tabs.length === 0) {
+            tabs.push({id: nextId++, entries: ['browsella://start'], index: 0, pinned: false, muted: false});
+          }
+          if (activeId === command.id) activeId = tabs[Math.min(index, tabs.length - 1)].id;
+          break;
+        }
+        case 'reopenClosedTab': {
+          const url = closedTabs.pop();
+          if (!url) return;
+          const id = nextId++;
+          const index = tabs.findIndex(item => item.id === activeId);
+          tabs.splice(index + 1, 0, {id, entries: [url], index: 0, pinned: false, muted: false});
+          activeId = id;
+          break;
+        }
+        case 'duplicateTab': {
+          const index = tabs.findIndex(item => item.id === command.id);
+          if (index === -1) return;
+          const src = tabs[index];
+          const id = nextId++;
+          tabs.splice(index + 1, 0, {id, entries: [src.entries[src.index]], index: 0, pinned: false, muted: false});
+          activeId = id;
+          break;
+        }
+        case 'closeOthers': {
+          const kept = tabs.find(item => item.id === command.id);
+          if (!kept) return;
+          for (const item of tabs) {
+            if (item.id === command.id) continue;
+            const url = item.entries[item.index];
+            if (url && !url.startsWith('browsella://') && url !== 'about:blank') closedTabs.push(url);
+          }
+          tabs = [kept];
+          activeId = kept.id;
+          break;
+        }
+        case 'setMuted': {
+          const target = tabs.find(item => item.id === command.id);
+          if (target) target.muted = command.muted;
+          break;
+        }
+        case 'navigate': {
+          const input = command.input.trim();
+          if (!input) return;
+          tab.entries = [...tab.entries.slice(0, tab.index + 1), input];
+          tab.index++;
+          break;
+        }
+        case 'back':
+          tab.index = Math.max(0, tab.index - 1);
+          break;
+        case 'forward':
+          tab.index = Math.min(tab.entries.length - 1, tab.index + 1);
+          break;
+        case 'newTabAt': {
+          const id = nextId++;
+          const index = tabs.findIndex(item => item.id === activeId);
+          tabs.splice(index + 1, 0, {id, entries: ['browsella://start'], index: 0, pinned: false, muted: false});
+          activeId = id;
+          break;
+        }
+        case 'closeLeft': {
+          const index = tabs.findIndex(item => item.id === activeId);
+          if (index <= 0) return;
+          tabs = tabs.slice(index);
+          activeId = tabs[0].id;
+          break;
+        }
+        case 'cycle': {
+          const n = tabs.length;
+          if (n < 2) return;
+          const index = tabs.findIndex(item => item.id === activeId);
+          const next = command.direction === 'next' ? (index + 1) % n : (index + n - 1) % n;
+          activeId = tabs[next].id;
+          break;
+        }
+        case 'reload':
+          break;
+        case 'pin': {
+          const tab = tabs.find(item => item.id === command.id);
+          if (tab) tab.pinned = command.pinned;
+          break;
+        }
+        case 'setDownloadsDir':
+          downloadsDir = command.dir.trim() || null;
+          break;
+        case 'toggleBookmark': {
+          const url = command.url.trim();
+          if (!url || url.startsWith('browsella://') || url === 'about:blank') return;
+          const idx = bookmarks.findIndex(b => b.url === url);
+          if (idx >= 0) bookmarks.splice(idx, 1);
+          else bookmarks.push({ url, title: command.title?.trim() || url });
+          break;
+        }
+        case 'removeBookmark': {
+          const url = command.url.trim();
+          bookmarks = bookmarks.filter(b => b.url !== url);
+          break;
+        }
+      }
+      state = snapshot();
+      listeners.forEach(notify => notify());
+    },
+    async articleSource() {
+      return currentUrl() === articleUrl ? article : null;
+    },
+  };
+}

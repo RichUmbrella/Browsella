@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component type="desktop-application">
+  <id>__BROWSELLA_APP_ID__</id>
+  <name>Browsella</name>
+  <summary>Privacy-focused web browser</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>Browsella is a desktop browser for Linux built on Chromium Embedded Framework and designed
+    around a compact toolbar, private browsing, and a customizable reading view.</p>
+  </description>
+  <!-- TODO: add the approved project homepage and publisher metadata. -->
+  <launchable type="desktop-id">browsella.desktop</launchable>
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+</component>

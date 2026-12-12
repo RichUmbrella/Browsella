@@ -1,0 +1,29 @@
+{
+  "name": "@browsella/ui",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "playwright test",
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build --base=./",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort"
+  },
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "@mozilla/readability": "0.6.0",
+    "dompurify": "3.5.1",
+    "glisse": "1.0.2",
+    "lucide-react": "1.89.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  },
+  "private": true,
+  "type": "module"
+}

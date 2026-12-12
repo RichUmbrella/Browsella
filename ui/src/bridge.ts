@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo'
+  | `tabmenu:${number}:${number}:${number}`;
+export interface Tab {
+  id: number;
+  url: string;
+  title?: string;
+  pinned?: boolean;
+  muted?: boolean;
+  /** Background tab frozen by the shell (page lifecycle "frozen"). */
+  frozen?: boolean;
+  loading?: boolean;
+  favicon?: string | null;
+  failedUrl?: string | null;
+}
+
+export interface Bookmark {
+  url: string;
+  title: string;
+}
+
+export interface ExtensionInfo {
+  dir: string;
+  id?: string;
+  name: string;
+  version: string;
+  icon?: string | null;
+  popup?: string | null;
+  options?: string | null;
+  permissions?: readonly string[];
+  pinned: boolean;
+  enabled: boolean;
+  loaded: boolean;
+  unapproved?: boolean;
+}
+
+export interface ExtensionInstallProgress {
+  id: string;
+  name: string;
+  icon?: string | null;
+  stage: 'downloading' | 'verifying' | 'unpacking' | 'permissions' | 'done' | 'failed' | 'cancelled';
+  receivedBytes: number;
+  totalBytes?: number | null;
+  error?: string | null;
+  permissions: readonly string[];
+  dir?: string | null;
+}
+
+export interface BrowserState {
+  tabs: readonly Tab[];
+  activeId: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  readable: boolean;
+  customFrame?: boolean;
+  maximized?: boolean;
+  zoomPercent?: number;
+  findMatches?: readonly [number, number] | null;
+  permission?: { id: string; origin: string; kind: string } | null;
+  blockingEnabled?: boolean;
+  /** Minutes a background tab stays hidden before it is frozen; 0 = never. */
+  tabFreezeMinutes?: number;
+  omni?: { query: string; open: boolean; index: number };
+  blockedRequests?: number;
+  history?: readonly {url: string; title?: string | null; count?: number; at?: number}[];
+  bookmarks?: readonly Bookmark[];
+  extensions?: readonly ExtensionInfo[];
+  extensionInstall?: ExtensionInstallProgress | null;
+  needsRestart?: boolean;
+  extensionsDir?: string | null;
+  canReopenClosed?: boolean;
+  splitId?: number | null;
+  isPrivate?: boolean;
+  downloads?: readonly { id: number; name: string; url?: string; state: string; percent: number; isPdf?: boolean; hasPath?: boolean }[];
+  downloadsDir?: string | null;
+  importSources?: readonly {id: string; label: string; bookmarks: boolean; history: boolean}[];
+  importResult?: string | null;
+  shortcuts?: Record<string, string>;
+  startShortcuts?: readonly Bookmark[];
+  extPopupOpen?: boolean;
+  extPopupDir?: string | null;
+  readerOpenTab?: number | null;
+  /** Page links a web app manifest (adaptive Install app button). */
+  installable?: boolean;
+  /** Page looks like an article (adaptive Reader button). */
+  article?: boolean;
+  appName?: string | null;
+  appIcon?: string | null;
+  webApps?: readonly {slug: string; name: string; url: string}[];
+  passwords?: readonly {origin: string; username: string; password: string}[];
+  sitePermissions?: {notifications: string | null; location: string | null};
+  restoreTabs?: boolean;
+}
+
+export type BrowserCommand =
+  | { type: 'state' | 'newTab' | 'back' | 'forward' | 'reload' | 'stop' | 'minimizeWindow' | 'toggleMaximizeWindow' | 'closeWindow' | 'stopFind' | 'clearHistory' | 'openReader' | 'reopenClosedTab' | 'print' | 'clearDownloads' | 'swapSplit' | 'newPrivateWindow' | 'clearBrowsingData' | 'openExtensionsDir' | 'installWebApp' }
+  | { type: 'splitView'; id?: number }
+  | { type: 'setTheme'; theme: string }
+  | { type: 'tabMenu'; open: boolean }
+  | { type: 'setAppearanceVars'; vars: Record<string, string> }
+  | { type: 'setStartAppearance'; appearance: {background: string; image: string; filter: string; size: string; position: string; overlay: number; searchAction: string; searchParam: string} }
+  | { type: 'setStartShortcuts'; shortcuts: {url: string; title: string}[] }
+  | { type: 'setStartGeometry'; size: string; position: string }
+  | { type: 'chromeFocus'; owned: boolean }
+  | { type: 'activate' | 'close' | 'duplicateTab' | 'closeOthers' | 'openDownload' | 'revealDownload'; id: number }
+  | { type: 'setMuted'; id: number; muted: boolean }
+  | { type: 'addExtension' | 'removeExtension' | 'openExtensionOptions'; dir: string }
+  | { type: 'approveExtensionInstall'; dir: string; restart?: boolean }
+  | { type: 'pinExtension'; dir: string; pinned: boolean }
+  | { type: 'setExtensionEnabled'; dir: string; enabled: boolean }
+  | { type: 'openExtensionPopup'; dir: string; x?: number; y?: number }
+  | { type: 'closeExtensionPopup' | 'cancelExtensionInstall' | 'dismissExtensionInstall' | 'restart' }
+  | { type: 'removeWebApp'; slug: string }
+  | { type: 'getPasswords' }
+  | { type: 'setSitePermission'; kind: 'notifications' | 'location'; decision: 'allow' | 'deny' | null }
+  | { type: 'setRestoreTabs'; enabled: boolean }
+  | { type: 'navigate'; input: string }
+  | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number }
+  | { type: 'popover'; kind: PopoverKind | null }
+  | { type: 'popoverSize'; width: number; height: number }
+  | { type: 'popoverGone' }
+  | { type: 'popoverPlace'; x: number; width: number; y?: number }
+  | { type: 'omniQuery'; query: string; open: boolean; index: number }
+  | { type: 'suggestionRun'; index: number }
+  | { type: 'focusFind' }
+  | { type: 'toggleSidebar' }
+  | { type: 'moveTab'; id: number; to: number }
+  | { type: 'openSettings'; section?: string }
+  | { type: 'installWebStoreExtension'; id: string }
+  | { type: 'setZoom'; percent: number }
+  | { type: 'setBlocking'; enabled: boolean }
+  | { type: 'setTabFreezing'; minutes: number }
+  | { type: 'setDownloadsDir'; dir: string }
+  | { type: 'find'; text: string; direction: 'initial' | 'next' | 'previous' }
+  | { type: 'resolvePermission'; id: string; allow: boolean }
+  | { type: 'resolveDownload'; id: number; allow: boolean }
+  | { type: 'pauseDownload' | 'resumeDownload'; id: number }
+  | { type: 'closeLeft' }
+  | { type: 'newTabAt' }
+  | { type: 'cycle'; direction: 'next' | 'prev' }
+  | { type: 'pin'; id: number; pinned: boolean }
+  | { type: 'setShortcuts'; bindings: Record<string, string> }
+  | { type: 'toggleBookmark'; url: string; title?: string }
+  | { type: 'removeBookmark'; url: string }
+  | { type: 'deleteHistory'; urls: string[] }
+  | { type: 'retryDownload'; url: string }
+  | { type: 'openPage'; page: string }
+  | { type: 'importFromBrowser'; source: string };
+
+export interface BrowserBridge {
+  snapshot(): BrowserState;
+  subscribe(notify: () => void): () => void;
+  dispatch(command: BrowserCommand): void;
+  articleSource(): Promise<string | null>;
+}

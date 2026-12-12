@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use browsella_blocker::Blocker;
+use cef::{rc::*, *};
+use std::{cell::OnceCell, fs, path::PathBuf, sync::{OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}}};
+
+const NO_COSMETIC: &str = "browsella-no-cosmetic-filtering";
+static SETTINGS: OnceLock<PathBuf> = OnceLock::new();
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static BLOCKED: AtomicU64 = AtomicU64::new(0);
+static BLOCKED_BY: std::sync::Mutex<std::collections::BTreeMap<i32, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+thread_local! { static ENGINE: OnceCell<Blocker> = const { OnceCell::new() }; }
+
+pub fn configure(profile: PathBuf) {
+    ENABLED.store(!profile.join("native-blocking-disabled").is_file(), Ordering::Relaxed);
+    let _ = SETTINGS.set(profile);
+}
+
+pub fn set_enabled(value: bool) -> std::io::Result<()> {
+    if let Some(profile) = SETTINGS.get() {
+        let path = profile.join("native-blocking-disabled");
+        if value {
+            match fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        } else {
+            fs::write(path, b"")?;
+        }
+    }
+    ENABLED.store(value, Ordering::Relaxed);
+    Ok(())
+}
+
+pub fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
+pub fn blocked() -> u64 { BLOCKED.load(Ordering::Relaxed) }
+pub fn blocked_for(browser_id: i32) -> u64 {
+    BLOCKED_BY.lock().ok().and_then(|m| m.get(&browser_id).copied()).unwrap_or(0)
+}
+pub fn clear_blocked(browser_id: i32) {
+    if let Ok(mut map) = BLOCKED_BY.lock() { map.remove(&browser_id); }
+}
+
+fn bundled_engine() -> Blocker {
+    const RULES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundled-rules.dat"));
+    Blocker::restore_rules(RULES).unwrap_or_else(|_| Blocker::bundled())
+}
+
+fn build_engine() -> Blocker {
+    let read = |name: &str| SETTINGS.get().and_then(|profile| {
+        let path = profile.join(name);
+        if fs::metadata(&path).ok()?.len() > 12 * 1024 * 1024 { return None; }
+        fs::read_to_string(path).ok().filter(|rules| !rules.trim().is_empty())
+    });
+    // Profile copies from scripts/update-filters.sh replace the bundled lists of the same trust.
+    let (community, ublock) = (read("network-filters.txt"), read("ublock-filters.txt"));
+    if community.is_none() && ublock.is_none() { return bundled_engine(); }
+    let mut lists: Vec<(&str, bool)> = browsella_blocker::BUNDLED_LISTS.iter().copied()
+        .filter(|(_, trusted)| if *trusted { ublock.is_none() } else { community.is_none() }).collect();
+    lists.extend(community.as_deref().map(|rules| (rules, false)));
+    lists.extend(ublock.as_deref().map(|rules| (rules, true)));
+    Blocker::from_lists(&lists)
+}
+
+/// Browser process: tells new renderers whether to apply cosmetic filters and scriptlets.
+// shortcut: renderers already running keep the setting they started with until they exit.
+pub fn child_process_launch(command_line: Option<&mut CommandLine>) {
+    if let Some(command_line) = command_line.filter(|_| !enabled()) {
+        command_line.append_switch(Some(&NO_COSMETIC.into()));
+    }
+}
+
+/// Renderer process: hides ad elements and runs uBlock Origin scriptlets in a new web page
+/// context, before any page script. Runs through V8 directly (no `<script>`/`<style>` element),
+/// so the page's CSP and Trusted Types stay intact; constructed stylesheets are not CSP-gated.
+// shortcut: renderers are sandboxed and cannot read the profile, so they use the bundled
+// lists, not profile copies from update-filters.sh; generic class/id rules and procedural
+// (`:has-text`, `:remove()`) filters are not applied.
+pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
+    let (Some(frame), Some(context)) = (frame, context) else { return };
+    let url = CefString::from(&frame.url()).to_string();
+    if !url.starts_with("https://") && !url.starts_with("http://") { return; }
+    if command_line_get_global().is_some_and(|line| line.has_switch(Some(&NO_COSMETIC.into())) != 0) { return; }
+    let cosmetic = ENGINE.with(|engine| engine.get_or_init(bundled_engine).cosmetic(&url));
+    let css: String = cosmetic.hide_selectors.iter()
+        .map(|selector| format!("{selector}{{display:none!important}}\n")).collect();
+    if css.is_empty() && cosmetic.injected_script.is_empty() { return; }
+    let css = serde_json::to_string(&css).unwrap_or_default();
+    // uBO scriptlets expect a `scriptletGlobals` object; the IIFE keeps it and helpers off `window`.
+    let script = format!("(()=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s]}};a();document.addEventListener('DOMContentLoaded',a)}}catch(e){{}}}})();",
+        cosmetic.injected_script);
+    // CEF's Eval does nothing unless both out-params are supplied.
+    let (mut result, mut exception) = (None, None);
+    context.eval(Some(&script.as_str().into()), None, 0, Some(&mut result), Some(&mut exception));
+}
+
+fn resource_type(kind: ResourceType) -> &'static str {
+    match kind {
+        ResourceType::SUB_FRAME | ResourceType::NAVIGATION_PRELOAD_SUB_FRAME => "subdocument",
+        ResourceType::STYLESHEET => "stylesheet",
+        ResourceType::SCRIPT | ResourceType::WORKER | ResourceType::SHARED_WORKER | ResourceType::SERVICE_WORKER => "script",
+        ResourceType::IMAGE | ResourceType::FAVICON => "image",
+        ResourceType::FONT_RESOURCE => "font",
+        ResourceType::MEDIA => "media",
+        ResourceType::XHR => "xmlhttprequest",
+        ResourceType::PING => "ping",
+        ResourceType::OBJECT | ResourceType::PLUGIN_RESOURCE => "object",
+        _ => "other",
+    }
+}
+
+// Returning a ResourceRequestHandler makes CEF load and attach cookies itself,
+// bypassing Chromium's third-party cookie block; this filter restores it.
+wrap_cookie_access_filter! {
+    struct ThirdPartyCookies { top: String }
+    impl CookieAccessFilter {
+        fn can_send_cookie(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>,
+            request: Option<&mut Request>, _cookie: Option<&Cookie>) -> i32 { self.allowed(request) }
+        fn can_save_cookie(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>,
+            request: Option<&mut Request>, _response: Option<&mut Response>, _cookie: Option<&Cookie>) -> i32 { self.allowed(request) }
+    }
+}
+
+impl ThirdPartyCookies {
+    fn allowed(&self, request: Option<&mut Request>) -> i32 {
+        let Some(request) = request else { return 1; };
+        if matches!(request.resource_type(), ResourceType::MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME) { return 1; }
+        let url = CefString::from(&request.url()).to_string();
+        (!browsella_blocker::third_party(&url, &self.top)) as i32
+    }
+}
+
+wrap_resource_request_handler! {
+    pub struct NetworkFilter { initiator: String, top: String }
+    impl ResourceRequestHandler {
+        fn cookie_access_filter(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>,
+            _request: Option<&mut Request>) -> Option<CookieAccessFilter> {
+            // shortcut: requests with no top-level page (service workers) keep CEF's default cookie handling.
+            (!self.top.is_empty()).then(|| ThirdPartyCookies::new(self.top.clone()))
+        }
+        fn on_before_resource_load(&self, b: Option<&mut Browser>, _f: Option<&mut Frame>,
+            request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            let Some(request) = request else { return ReturnValue::CONTINUE; };
+            let kind = request.resource_type();
+            if matches!(kind, ResourceType::MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME) {
+                // Reset here, not in OnLoadStart: that arrives after the new page's first
+                // subresources may already be blocked. shortcut: back/forward-cache restores
+                // make no request, so they keep the previous page's count.
+                if let Some(browser) = b { clear_blocked(browser.identifier()); }
+                return ReturnValue::CONTINUE;
+            }
+            if !enabled() { return ReturnValue::CONTINUE; }
+            let url = CefString::from(&request.url()).to_string();
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return ReturnValue::CONTINUE;
+            }
+            let method = CefString::from(&request.method()).to_string();
+            let matches = ENGINE.with(|engine| engine.get_or_init(build_engine)
+                .matches(&url, &self.initiator, resource_type(kind), &method).unwrap_or(false));
+            if matches {
+                BLOCKED.fetch_add(1, Ordering::Relaxed);
+                let bid = b.as_ref().map(|browser| browser.identifier()).unwrap_or(-1);
+                if let Ok(mut map) = BLOCKED_BY.lock() { *map.entry(bid).or_insert(0) += 1; }
+                ReturnValue::CANCEL
+            } else { ReturnValue::CONTINUE }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_rules_match_live_network_and_cosmetic_filters() {
+        let t = std::time::Instant::now();
+        let parsed = Blocker::bundled();
+        let parse_time = t.elapsed();
+        let t = std::time::Instant::now();
+        let cached = Blocker::restore_rules(include_bytes!(concat!(env!("OUT_DIR"), "/bundled-rules.dat"))).unwrap();
+        eprintln!("rules: parse {:?}, restore {:?}", parse_time, t.elapsed());
+        let site = "https://www.youtube.com/watch?v=example";
+        let expected = parsed.cosmetic(site);
+        let actual = cached.cosmetic(site);
+        assert!(actual.injected_script.contains("jsonPrune("));
+        assert!(actual.hide_selectors.iter().any(|rule| rule.contains("ytd-ad-slot-renderer")));
+        assert_eq!(expected.hide_selectors.len(), actual.hide_selectors.len());
+        for url in ["https://googleads.g.doubleclick.net/pagead/id", "https://i.ytimg.com/vi/x/hqdefault.jpg"] {
+            assert_eq!(cached.matches(url, site, "xmlhttprequest", "GET").unwrap(),
+                       parsed.matches(url, site, "xmlhttprequest", "GET").unwrap());
+        }
+    }
+}

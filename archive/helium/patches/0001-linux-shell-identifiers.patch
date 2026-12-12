@@ -1,0 +1,26 @@
+diff --git a/media/audio/pulse/pulse_util.cc b/media/audio/pulse/pulse_util.cc
+--- a/media/audio/pulse/pulse_util.cc
++++ b/media/audio/pulse/pulse_util.cc
+@@ -37,8 +37,8 @@ namespace {
+ constexpr char kBrowserDisplayName[] = "google-chrome";
+ #define PRODUCT_STRING "Google Chrome"
+ #else
+-constexpr char kBrowserDisplayName[] = "helium";
+-#define PRODUCT_STRING "Helium"
++constexpr char kBrowserDisplayName[] = "browsella";
++#define PRODUCT_STRING "Browsella"
+ #endif
+ 
+ #if defined(DLOPEN_PULSEAUDIO)
+diff --git a/chrome/browser/shell_integration_linux.cc b/chrome/browser/shell_integration_linux.cc
+--- a/chrome/browser/shell_integration_linux.cc
++++ b/chrome/browser/shell_integration_linux.cc
+@@ -578,7 +578,7 @@ std::string GetProgramClassClass() {
+ }
+ 
+ std::string GetIconName() {
+-  return "helium";
++  return "browsella";
+ }
+ 
+ bool GetExistingShortcutContents(base::Environment* env,

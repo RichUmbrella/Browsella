@@ -1,0 +1,63 @@
+# Third-party licenses
+
+Existing Helium and Helium Linux code: GPL-3.0. See LICENSE and upstream
+notices. Imported ungoogled-chromium portions retain BSD-3-Clause terms
+(LICENSE.ungoogled_chromium). The pinned submodule includes additional
+upstream credits and notices. Chromium and all native runtime dependencies
+need a separate license and redistribution review before a release.
+
+Preview runtime dependencies (lockfile in ui/package-lock.json):
+
+- @types/trusted-types — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
+- Glisse — MIT — https://github.com/0kzh/glisse
+- React, React DOM and Scheduler — MIT — https://github.com/facebook/react
+- Mozilla Readability — Apache-2.0 — https://github.com/mozilla/readability
+- DOMPurify — Apache-2.0 OR MPL-2.0 — https://github.com/cure53/DOMPurify
+- Lucide React — ISC, with Feather notices retained — https://lucide.dev/license
+
+Their npm package distributions contain the applicable notices. Generate
+a CycloneDX inventory with npm sbom from the locked install. Playwright,
+axe, Vite, and TypeScript are preview build/test tooling.
+
+Rust spike:
+
+- adblock — MPL-2.0 — https://github.com/brave/adblock-rust
+- Remaining crates are identified in blocker/Cargo.lock. Use cargo metadata
+  --locked for per-crate SPDX declarations. The resolved license set is
+  MIT, Apache-2.0, Unicode-3.0, and dual-license variants including Unlicense.
+
+No upstream filter lists have been adopted by the Rust spike. Helium
+services was inspected as a separate AGPL-3.0 project and is absent from
+the preview dependency trees.
+
+CEF route:
+
+- Chromium Embedded Framework — BSD-3-Clause.
+- Chromium and dependencies bundled into the official CEF distribution —
+  see CEF-CREDITS.html. The staged runtime copies the archive's LICENSE.txt
+  and CREDITS.html under CEF-LICENSE.txt and CEF-CREDITS.html.
+- cef and cef-dll-sys Rust bindings — Apache-2.0 OR MIT.
+  Remaining shell dependencies and versions are listed in shell/Cargo.lock.
+- Extension archives used in the spike are separate test inputs sourced
+  from their publishers. They are absent from the Browsella AppImage.
+
+Milestone 2 filter snapshots:
+
+- EasyList and EasyPrivacy — used under GPL-3.0-or-later, credited to the
+  EasyList authors. Publisher distribution is dual-licensed with
+  CC-BY-SA-3.0-or-later. See https://easylist.to/pages/licence.html.
+  Snapshot versions and publisher commit IDs are in the list headers,
+  with SHA-256 pins in blocker/lists/SHA256SUMS.
+
+Ad blocker additions (2026-12-11):
+
+- uBlock Origin filter lists (uBlock filters, Privacy, Unbreak, Quick fixes)
+  — GPL-3.0-or-later, (c) Raymond Hill and uAssets contributors —
+  https://github.com/uBlockOrigin/uAssets. Bundled as the prebuilt
+  `*.min.txt` from https://ublockorigin.github.io/uAssetsCDN/filters/ as
+  blocker/lists/ublock-*.txt, pinned in blocker/lists/SHA256SUMS.
+- uBlock Origin scriptlets 1.77.4 (src/js/resources, jsonpath.js,
+  arglist-parser.js, urlskip.js) — GPL-3.0-or-later, (c) Raymond Hill —
+  https://github.com/gorhill/uBlock. Converted by scripts/build-scriptlets.py
+  (text only, unmodified function sources) into
+  blocker/lists/ublock-scriptlets.tsv.

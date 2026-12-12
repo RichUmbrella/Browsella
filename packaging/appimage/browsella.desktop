@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Browsella
+GenericName=Web Browser
+Exec=browsella %U
+Icon=browsella
+StartupWMClass=browsella
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Terminal=false
+Actions=NewWindow;PrivateWindow;
+
+[Desktop Action NewWindow]
+Name=New Window
+Exec=browsella --new-window
+
+[Desktop Action PrivateWindow]
+Name=Private Window
+Exec=browsella --incognito

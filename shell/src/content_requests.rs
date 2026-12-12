@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use cef::{rc::*, *};
+use serde_json::{Value, json};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, sync::Mutex, time::{Duration, Instant}};
+
+struct Prompt {
+    id: u64,
+    origin: String,
+    kind: &'static str,
+    expires: Instant,
+    callback: PermissionPromptCallback,
+}
+
+struct Download {
+    name: String,
+    url: String,
+    state: &'static str,
+    percent: i32,
+    is_pdf: bool,
+    is_crx: bool,
+    saved_path: Option<PathBuf>,
+    start: Option<BeforeDownloadCallback>,
+    controls: Option<DownloadItemCallback>,
+}
+
+thread_local! {
+    static PROMPTS: RefCell<BTreeMap<i32, Prompt>> = const { RefCell::new(BTreeMap::new()) };
+    static DOWNLOADS: RefCell<BTreeMap<u32, Download>> = const { RefCell::new(BTreeMap::new()) };
+    static DEFAULT_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static EXTENSIONS_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+pub fn set_extensions_dir(path: Option<PathBuf>) {
+    EXTENSIONS_DIR.with_borrow_mut(|dir| *dir = path);
+}
+
+pub fn set_default_dir(path: Option<PathBuf>) {
+    DEFAULT_DIR.with_borrow_mut(|dir| *dir = path);
+}
+
+pub fn default_dir() -> Option<PathBuf> {
+    DEFAULT_DIR.with_borrow(|dir| dir.clone())
+}
+
+// Only the chosen directory receives downloads; names are sanitized and
+// collisions get a numeric suffix so an existing file is never overwritten.
+fn sanitize_name(name: &str) -> String {
+    let cleaned: String = name.chars().map(|c| match c {
+        '/' | '\\' | '\0' => '_',
+        c => c,
+    }).take(200).collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." { "Download".into() } else { cleaned }
+}
+
+fn collision_path(dir: &std::path::Path, name: &str) -> PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() { return candidate; }
+    let path = std::path::Path::new(name);
+    let stem = path.file_stem().map_or("Download".to_string(), |s| s.to_string_lossy().into_owned());
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    for i in 1..128 {
+        let candidate = dir.join(format!("{stem} ({i}){ext}"));
+        if !candidate.exists() { return candidate; }
+    }
+    dir.join(format!("{stem}-{nanoseconds}{ext}", nanoseconds=std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)))
+}
+
+fn browser_origin(browser: &Browser) -> Option<String> {
+    let url = CefString::from(&browser.main_frame()?.url()).to_string();
+    Some(super::web_url(&url)?.origin().ascii_serialization())
+}
+
+fn dismiss(tab: i32) {
+    let prompt = PROMPTS.with_borrow_mut(|prompts| prompts.remove(&tab));
+    if let Some(prompt) = prompt {
+        prompt.callback.cont(PermissionRequestResult::DISMISS);
+    }
+}
+
+pub fn prompts(browser: &Browser) -> Value {
+    let tab = browser.identifier();
+    let stale = PROMPTS.with_borrow(|prompts| prompts.get(&tab).is_some_and(|prompt|
+        Instant::now() >= prompt.expires || browser_origin(browser).as_ref() != Some(&prompt.origin)
+    ));
+    if stale {
+        dismiss(tab);
+    }
+    PROMPTS.with_borrow(|prompts| {
+        prompts.get(&tab).map_or(Value::Null, |p| {
+            json!({"id": p.id.to_string(), "origin": p.origin, "kind": p.kind})
+        })
+    })
+}
+
+pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()> {
+    let key = id.parse::<u64>().ok()?;
+    let tab = browser.identifier();
+    let prompt = PROMPTS.with_borrow_mut(|prompts| {
+        if prompts.get(&tab)?.id != key { return None; }
+        prompts.remove(&tab)
+    })?;
+    let current = Instant::now() < prompt.expires
+        && browser_origin(browser).as_ref() == Some(&prompt.origin);
+    let result = if !current { PermissionRequestResult::DISMISS }
+        else if allow { PermissionRequestResult::ACCEPT }
+        else { PermissionRequestResult::DENY };
+    if current {
+        // Persist via the Pending queue: resolve_permission runs inside
+        // dispatch (SHELL already mutably borrowed there).
+        super::defer(super::Pending::PersistPermission {
+            origin: prompt.origin.clone(), kind: prompt.kind.to_owned(), allow,
+        });
+    }
+    prompt.callback.cont(result);
+    Some(())
+}
+
+wrap_request_handler! {
+    pub struct ContentNavigation;
+    impl RequestHandler {
+        fn resource_request_handler(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+            _request: Option<&mut Request>, _navigation: i32, download: i32,
+            initiator: Option<&CefString>, _disable_default: Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            if download != 0 || !super::network_blocker::enabled() { return None; }
+            let origin = initiator.map(CefString::to_string)
+                .filter(|origin| !origin.is_empty() && origin != "null")
+                .or_else(|| frame.map(|frame| CefString::from(&frame.url()).to_string()))
+                .unwrap_or_default();
+            let top = browser.and_then(|browser| browser.main_frame())
+                .map(|main| CefString::from(&main.url()).to_string())
+                // Extension pages and other non-web tops keep Chromium's own cookie rules.
+                .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+                .unwrap_or_default();
+            Some(super::network_blocker::NetworkFilter::new(origin, top))
+        }
+
+        fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+                            _request: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
+            if frame.is_some_and(|frame| frame.is_main() != 0) {
+                if let Some(browser) = browser { dismiss(browser.identifier()); }
+            }
+            0
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    pub struct ContentLife;
+    impl LifeSpanHandler {
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser { dismiss(browser.identifier()); }
+        }
+        fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+                           _popup_id: i32, target_url: Option<&CefString>,
+                           _target_frame_name: Option<&CefString>, target_disposition: WindowOpenDisposition,
+                           _user_gesture: i32, _popup_features: Option<&PopupFeatures>,
+                           _window_info: Option<&mut WindowInfo>, _client: Option<&mut Option<Client>>,
+                           _settings: Option<&mut BrowserSettings>,
+                           _extra_info: Option<&mut Option<DictionaryValue>>,
+                           _no_javascript_access: Option<&mut i32>) -> i32 {
+            super::open_popup_as_tab(target_url, target_disposition)
+        }
+    }
+}
+
+wrap_permission_handler! {
+    pub struct SitePermissions;
+    impl PermissionHandler {
+        fn on_request_media_access_permission(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>,
+                        _origin: Option<&CefString>, _requested: u32, callback: Option<&mut MediaAccessCallback>) -> i32 {
+            if let Some(callback) = callback { callback.cancel(); }
+            1
+        }
+        fn on_show_permission_prompt(&self, browser: Option<&mut Browser>, id: u64, origin: Option<&CefString>,
+                        requested: u32, callback: Option<&mut PermissionPromptCallback>) -> i32 {
+            let Some(callback) = callback else { return 1; };
+            let details = browser.zip(origin).and_then(|(browser, origin)| {
+                let origin = super::web_url(&origin.to_string())?.origin().ascii_serialization();
+                if browser_origin(browser).as_ref() != Some(&origin) { return None; }
+                let kind = match requested {
+                    kind if kind == PermissionRequestTypes::NOTIFICATIONS.get_raw() => "notifications",
+                    kind if kind == PermissionRequestTypes::GEOLOCATION.get_raw() => "location",
+                    _ => return None,
+                };
+                Some((browser.identifier(), origin, kind))
+            });
+            if let Some((tab, origin, kind)) = details {
+                // Remembered decision for this origin+kind? Apply silently.
+                let stored = super::SHELL.with_borrow(|slot| slot.as_ref()
+                    .and_then(|sh| sh.site_permissions.get(&format!("{origin}|{kind}")).cloned()));
+                match stored.as_deref() {
+                    Some("allow") => { callback.cont(PermissionRequestResult::ACCEPT); }
+                    Some("deny") => { callback.cont(PermissionRequestResult::DENY); }
+                    _ => {
+                        let previous = PROMPTS.with_borrow_mut(|prompts| {
+                            prompts.insert(tab, Prompt { id, origin, kind, expires: Instant::now() + Duration::from_secs(45),
+                                callback: callback.clone() })
+                        });
+                        if let Some(previous) = previous { previous.callback.cont(PermissionRequestResult::DISMISS); }
+                    }
+                }
+            } else {
+                callback.cont(PermissionRequestResult::DENY);
+            }
+            1
+        }
+        fn on_dismiss_permission_prompt(&self, browser: Option<&mut Browser>, id: u64, _result: PermissionRequestResult) {
+            if let Some(browser) = browser {
+                let tab = browser.identifier();
+                PROMPTS.with_borrow_mut(|prompts| {
+                    if prompts.get(&tab).is_some_and(|prompt| prompt.id == id) { prompts.remove(&tab); }
+                });
+            }
+        }
+    }
+}
+
+pub fn downloads() -> Vec<Value> {
+    DOWNLOADS.with_borrow(|items| items.iter().rev().map(|(id, item)| {
+        json!({"id": id, "name": item.name, "url": item.url, "state": item.state, "percent": item.percent,
+            "isPdf": item.is_pdf, "hasPath": item.saved_path.as_ref().is_some_and(|p| p.exists())})
+    }).collect())
+}
+
+pub fn open_download(id: u32, reveal_dir: bool) -> Option<()> {
+    let path = DOWNLOADS.with_borrow(|items| items.get(&id)?.saved_path.clone())?;
+    if !path.exists() { return None; }
+    let target = if reveal_dir { path.parent()?.to_path_buf() } else { path };
+    std::process::Command::new("xdg-open")
+        .arg(&target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    Some(())
+}
+
+pub fn clear_downloads() {
+    DOWNLOADS.with_borrow_mut(|items| {
+        items.retain(|_, item| !matches!(item.state, "complete" | "cancelled" | "failed"));
+    });
+}
+
+
+fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0;
+    loop {
+        let byte = *bytes.get(*pos)?;
+        *pos += 1;
+        value |= u64::from(byte & 0x7f).checked_shl(shift)?;
+        if byte & 0x80 == 0 { return Some(value); }
+        shift += 7;
+        if shift >= 64 { return None; }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ProtoField<'a> { number: u64, value: &'a [u8] }
+
+fn protobuf_fields(bytes: &[u8]) -> Option<Vec<ProtoField<'_>>> {
+    let mut fields = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let tag = read_varint(bytes, &mut pos)?;
+        let number = tag >> 3;
+        let wire = u32::try_from(tag & 7).ok()?;
+        match wire {
+            0 => { read_varint(bytes, &mut pos)?; }
+            1 => { pos = pos.checked_add(8)?; }
+            2 => {
+                let len = usize::try_from(read_varint(bytes, &mut pos)?).ok()?;
+                let start = pos;
+                pos = pos.checked_add(len)?;
+                let value = bytes.get(start..pos)?;
+                fields.push(ProtoField { number, value });
+            }
+            5 => { pos = pos.checked_add(4)?; }
+            _ => return None,
+        }
+        if pos > bytes.len() { return None; }
+    }
+    Some(fields)
+}
+
+fn protobuf_field<'a>(bytes: &'a [u8], number: u64) -> Option<&'a [u8]> {
+    protobuf_fields(bytes)?.into_iter().find(|field| field.number == number).map(|field| field.value)
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0];
+        let b = *chunk.get(1).unwrap_or(&0);
+        let c = *chunk.get(2).unwrap_or(&0);
+        out.push(ALPHABET[(a >> 2) as usize] as char);
+        out.push(ALPHABET[(((a & 3) << 4) | (b >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { ALPHABET[(((b & 15) << 2) | (c >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { ALPHABET[(c & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn openssl(args: &[std::ffi::OsString]) -> Option<std::process::Output> {
+    std::process::Command::new("openssl").args(args).stdin(std::process::Stdio::null()).output().ok()
+}
+
+fn extension_id_from_crx_id(crx_id: &[u8]) -> Option<String> {
+    if crx_id.len() != 16 { return None; }
+    let mut id = String::with_capacity(32);
+    for byte in crx_id {
+        id.push(char::from(b'a' + (byte >> 4)));
+        id.push(char::from(b'a' + (byte & 15)));
+    }
+    Some(id)
+}
+
+pub fn crx3_extension_id(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"Cr24" || bytes[4..8] != 3u32.to_le_bytes() { return None; }
+    let header_len = usize::try_from(u32::from_le_bytes(bytes[8..12].try_into().ok()?)).ok()?;
+    let header = bytes.get(12..12usize.checked_add(header_len)?)?;
+    let signed_header_data = protobuf_field(header, 10000)?;
+    extension_id_from_crx_id(protobuf_field(signed_header_data, 1)?)
+}
+
+fn verify_crx3(bytes: &[u8], temp_root: &std::path::Path, tag: &str) -> Option<String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"Cr24" || bytes[4..8] != 3u32.to_le_bytes() { return None; }
+    let header_len = usize::try_from(u32::from_le_bytes(bytes[8..12].try_into().ok()?)).ok()?;
+    let header_end = 12usize.checked_add(header_len)?;
+    let header = bytes.get(12..header_end)?;
+    let zip = bytes.get(header_end..)?;
+    let fields = protobuf_fields(header)?;
+    let signed_header_data = fields.iter().find(|field| field.number == 10000)?.value;
+    let crx_id = protobuf_field(signed_header_data, 1)?;
+    let _extension_id = extension_id_from_crx_id(crx_id)?;
+
+    let mut signature_input = b"CRX3 SignedData\x00".to_vec();
+    signature_input.extend_from_slice(&u32::try_from(signed_header_data.len()).ok()?.to_le_bytes());
+    signature_input.extend_from_slice(signed_header_data);
+    signature_input.extend_from_slice(zip);
+
+    let temp = temp_root.join(format!(".browsella-verify-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&temp).ok()?;
+    let result = (|| -> Option<String> {
+        let key_der = temp.join("key.der");
+        let key_pem = temp.join("key.pem");
+        let signature_path = temp.join("signature");
+        let input_path = temp.join("input");
+        for proof in fields.iter().filter(|field| matches!(field.number, 2 | 3)) {
+            let proof_fields = protobuf_fields(proof.value)?;
+            let public_key = proof_fields.iter().find(|field| field.number == 1)?.value;
+            let signature = proof_fields.iter().find(|field| field.number == 2)?.value;
+            if public_key.is_empty() || signature.is_empty() { continue; }
+
+            // `crx_id` must identify the signing public key, not just any key
+            // attached to the package. The signature then proves possession of
+            // the corresponding private key. Obtaining the CRX from Google's
+            // verified store URL supplies publisher provenance.
+            std::fs::write(&key_der, public_key).ok()?;
+            let digest = openssl(&["dgst".into(), "-sha256".into(), "-binary".into(), key_der.clone().into_os_string()])?;
+            if !digest.status.success() || digest.stdout.get(0..16) != Some(crx_id) { continue; }
+            let pem = format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n", base64(public_key));
+            std::fs::write(&key_pem, pem).ok()?;
+            std::fs::write(&signature_path, signature).ok()?;
+            std::fs::write(&input_path, &signature_input).ok()?;
+            let args = vec!["dgst".into(), "-sha256".into(), "-verify".into(), key_pem.clone().into_os_string(),
+                "-signature".into(), signature_path.clone().into_os_string(), input_path.clone().into_os_string()];
+            if openssl(&args).is_some_and(|output| output.status.success()) { return Some(base64(public_key)); }
+        }
+        None
+    })();
+    let _ = std::fs::remove_dir_all(&temp);
+    result
+}
+
+pub fn unpack_crx(crx_path: &std::path::Path, ext_dir: &std::path::Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(crx_path).ok()?;
+    let is_crx3 = bytes.len() >= 12 && &bytes[0..4] == b"Cr24" && bytes[4..8] == 3u32.to_le_bytes();
+    let verified_key = if is_crx3 {
+        let tag = crx_path.file_stem()?.to_string_lossy();
+        Some(verify_crx3(&bytes, ext_dir, &tag)?)
+    } else { None };
+    let zip_start = if bytes.len() >= 12 && &bytes[0..4] == b"Cr24" {
+        let header_len = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+        let offset = 12 + header_len;
+        if offset < bytes.len() && bytes[offset..].starts_with(b"PK\x03\x04") {
+            offset
+        } else {
+            bytes.windows(4).position(|w| w == b"PK\x03\x04")?
+        }
+    } else {
+        bytes.windows(4).position(|w| w == b"PK\x03\x04")?
+    };
+    let stem = crx_path.file_stem()?.to_string_lossy().into_owned();
+    let dest = collision_path(ext_dir, &stem);
+    std::fs::create_dir_all(&dest).ok()?;
+    let zip_path = crx_path.with_extension("zip");
+    std::fs::write(&zip_path, &bytes[zip_start..]).ok()?;
+    let status = std::process::Command::new("unzip")
+        .arg("-q").arg("-o").arg(&zip_path).arg("-d").arg(&dest)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status().ok();
+    let _ = std::fs::remove_file(&zip_path);
+    let _ = std::fs::remove_file(crx_path);
+    let installed = (|| {
+        let path = dest.join("manifest.json");
+        if !status.is_some_and(|s| s.success()) || !path.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        if let Some(key) = verified_key {
+            // An unpacked install otherwise derives its identity from the
+            // local path, breaking store ID based integrations.
+            let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            manifest.as_object_mut()?.insert("key".into(), key.into());
+            std::fs::write(path, serde_json::to_vec_pretty(&manifest).ok()?).ok()?;
+        }
+        dest.canonicalize().ok()
+    })();
+    if installed.is_none() { let _ = std::fs::remove_dir_all(&dest); }
+    installed
+}
+
+pub fn pause_download(id: u32, pause: bool) -> Option<()> {
+    let controls = DOWNLOADS.with_borrow(|items| {
+        let item = items.get(&id)?;
+        if item.start.is_some() || !matches!(item.state, "downloading" | "paused") { return None; }
+        item.controls.clone()
+    })?;
+    if pause { controls.pause(); } else { controls.resume(); }
+    Some(())
+}
+
+pub fn resolve_download(id: u32, allow: bool) -> Option<()> {
+    let action = DOWNLOADS.with_borrow_mut(|items| {
+        let item = items.get_mut(&id)?;
+        if let Some(start) = item.start.take() {
+            item.state = if allow { "saving" } else { "cancelled" };
+            Some((Some(start), None, item.name.clone()))
+        } else if !allow && matches!(item.state, "downloading" | "paused") {
+            item.state = "cancelling";
+            Some((None, item.controls.take(), String::new()))
+        } else { None }
+    })?;
+    let (start, controls, name) = action;
+    if let Some(start) = start {
+        if allow {
+            if let Some(dir) = default_dir() {
+                let target = collision_path(&dir, &sanitize_name(&name));
+                let path = target.to_string_lossy().into_owned();
+                start.cont(Some(&CefString::from(path.as_str())), 0);
+            } else {
+                start.cont(None, 1);
+            }
+        } else {
+            // Denied at the prompt: complete the callback or CEF hangs the
+            // download pending forever.
+            start.cont(None, 0);
+        }
+    }
+    if let Some(controls) = controls { controls.cancel(); }
+    Some(())
+}
+
+wrap_download_handler! {
+    pub struct ContentDownloads;
+    impl DownloadHandler {
+        fn can_download(&self, _b: Option<&mut Browser>, url: Option<&CefString>, _method: Option<&CefString>) -> i32 {
+            url.and_then(|url| super::web_url(&url.to_string())).is_some() as i32
+        }
+        fn on_before_download(&self, _b: Option<&mut Browser>, item: Option<&mut DownloadItem>,
+                        name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> i32 {
+            if let (Some(item), Some(callback)) = (item, callback) {
+                if super::web_url(&CefString::from(&item.url()).to_string()).is_none() { return 1; }
+                DOWNLOADS.with_borrow_mut(|items| {
+                    if items.len() >= 64 {
+                        if let Some(id) = items.iter().find(|(_, item)| matches!(item.state, "complete" | "cancelled" | "failed")).map(|(id, _)| *id) {
+                            items.remove(&id);
+                        } else { return; }
+                    }
+                    let name: String = name.map_or_else(|| "Download".into(), |name| name.to_string().chars().take(200).collect());
+                    let url = CefString::from(&item.url()).to_string();
+                    let mime = CefString::from(&item.mime_type()).to_string();
+                    let is_pdf = mime.eq_ignore_ascii_case("application/pdf")
+                        || name.to_ascii_lowercase().ends_with(".pdf");
+                    let is_crx = mime.eq_ignore_ascii_case("application/x-chrome-extension")
+                        || name.eq_ignore_ascii_case("crx")
+                        || name.to_ascii_lowercase().ends_with(".crx");
+                    let ext_dir = if is_crx { EXTENSIONS_DIR.with_borrow(|d| d.clone()) } else { None };
+                    if let Some(dir) = ext_dir {
+                        let _ = std::fs::create_dir_all(&dir);
+                        let file_name = if name.eq_ignore_ascii_case("crx") {
+                            format!("ext-{}.crx", item.id())
+                        } else {
+                            sanitize_name(&name)
+                        };
+                        let target = collision_path(&dir, &file_name);
+                        let path_str = target.to_string_lossy().into_owned();
+                        items.insert(item.id(), Download { name: file_name, url, state: "saving", percent: 0,
+                            is_pdf: false, is_crx: true, saved_path: Some(target),
+                            start: None, controls: None });
+                        callback.cont(Some(&CefString::from(path_str.as_str())), 0);
+                    } else {
+                        items.insert(item.id(), Download { name, url, state: "pending", percent: 0,
+                            is_pdf, is_crx, saved_path: None,
+                            start: Some(callback.clone()), controls: None });
+                    }
+                });
+            }
+            1
+        }
+        fn on_download_updated(&self, _b: Option<&mut Browser>, item: Option<&mut DownloadItem>,
+                               callback: Option<&mut DownloadItemCallback>) {
+            if let Some(item) = item {
+                DOWNLOADS.with_borrow_mut(|items| {
+                    if let Some(record) = items.get_mut(&item.id()) {
+                        if record.start.is_some() { return; }
+                        record.percent = item.percent_complete();
+                        record.state = if item.is_complete() != 0 { "complete" }
+                            else if item.is_canceled() != 0 { "cancelled" }
+                            else if item.is_interrupted() != 0 { "failed" }
+                            else if item.is_paused() != 0 { "paused" }
+                            else { "downloading" };
+                        if record.state == "complete" && record.saved_path.is_none() {
+                            let full = CefString::from(&item.full_path()).to_string();
+                            if !full.is_empty() { record.saved_path = Some(PathBuf::from(full)); }
+                        }
+                        if record.state == "complete" && record.is_crx {
+                            if let (Some(crx_path), Some(ext_dir)) = (record.saved_path.clone(), EXTENSIONS_DIR.with_borrow(|d| d.clone())) {
+                                if let Some(unpacked) = unpack_crx(&crx_path, &ext_dir) {
+                                    record.saved_path = Some(unpacked.clone());
+                                    super::register_extension(unpacked.to_string_lossy().into_owned());
+                                } else {
+                                    record.state = "failed";
+                                }
+                            }
+                        }
+                        record.controls = if matches!(record.state, "downloading" | "paused") { callback.cloned() } else { None };
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// browser id -> (failed url, error code debug, error text) for the error
+/// page. Process-global (not thread-local): the scheme handler factory runs
+/// on CEF's IO thread while load errors arrive on the UI thread.
+static ERROR_INFO: Mutex<std::collections::BTreeMap<i32, (String, String, String)>> = Mutex::new(std::collections::BTreeMap::new());
+
+pub fn record_error(browser_id: i32, url: String, code: String, text: String) {
+    if let Ok(mut info) = ERROR_INFO.lock() { info.insert(browser_id, (url, code, text)); }
+}
+
+pub fn clear_error(browser_id: i32) {
+    if let Ok(mut info) = ERROR_INFO.lock() { info.remove(&browser_id); }
+}
+
+pub fn failed_url(browser_id: i32) -> Option<String> {
+    ERROR_INFO.lock().ok()?.get(&browser_id).map(|(url, _, _)| url.clone())
+}
+
+pub fn owns_error(browser_id: i32) -> bool {
+    ERROR_INFO.lock().is_ok_and(|info| info.contains_key(&browser_id))
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        .replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+fn human_error(code: &str, text: &str) -> String {
+    let haystack = format!("{code} {text}");
+    for (needle, message) in [
+        ("ERR_NAME_NOT_RESOLVED", "That server could not be found. Check the address and your connection."),
+        ("ERR_CONNECTION_REFUSED", "The server refused the connection."),
+        ("ERR_INTERNET_DISCONNECTED", "You appear to be offline."),
+        ("ERR_CONNECTION_RESET", "The server closed the connection unexpectedly."),
+        ("ERR_CONNECTION_UNREACHABLE", "The server could not be reached."),
+        ("ERR_ADDRESS_UNREACHABLE", "The server could not be reached."),
+        ("ERR_FILE_NOT_FOUND", "That file could not be found."),
+        ("ERR_INVALID_URL", "That address isn't valid."),
+        ("ERR_BLOCKED_BY_CLIENT", "This was blocked by Browsella's content blocker."),
+        ("TIMED_OUT", "The server took too long to respond."),
+        ("ERR_TIMED_OUT", "The server took too long to respond."),
+        ("ERR_TOO_MANY_REDIRECTS", "The site redirected too many times."),
+        ("ERR_CERT", "The connection is not private; the site's certificate could not be verified."),
+        ("ERR_SSL", "The connection could not be established securely."),
+        ("ERR_EMPTY_RESPONSE", "The server closed the connection without responding."),
+        ("ERR_UNSAFE_PORT", "That address uses a port web browsers are not allowed to open."),
+    ] {
+        if haystack.contains(needle) { return message.to_string(); }
+    }
+    if text.trim().is_empty() { "This page could not be loaded.".to_string() } else { text.trim().to_string() }
+}
+
+/// Themed error document written into the failed frame in place of CEF's
+/// stock error page. Writing in place (instead of navigating) keeps the
+/// failed URL as the history entry, so Back/Forward behave normally.
+pub fn error_html(browser_id: i32) -> Option<String> {
+    let (failed_url, code, text) = ERROR_INFO.lock().ok()?.get(&browser_id).cloned()?;
+    let theme = match super::START_THEME.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "sepia", 2 => "gray", 3 => "night", 4 => "midnight", _ => "light",
+    };
+    let message = escape_html(&human_error(&code, &text));
+    let code_display = code.trim_start_matches("Errorcode(").trim_end_matches(')').to_string();
+    let host = escape_html(super::web_url(&failed_url)
+        .and_then(|url| url.host_str().map(str::to_string)).as_deref().unwrap_or(&failed_url));
+    let retry = serde_json::to_string(&failed_url).unwrap_or_else(|_| "\"\"".to_string());
+    let code_html = if code_display.trim().is_empty() { String::new() }
+        else { format!("<p class=\"code\">{}</p>", escape_html(&code_display)) };
+    // Retrying a port the browser refuses to open can never work.
+    let retry_button = if code.contains("ERR_UNSAFE_PORT") { "" }
+        else { r#"<button type="button" class="primary" id="retry">Try again</button>"# };
+    let html = format!(r##"<!doctype html>
+<html lang="en" data-theme="{theme}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page didn't load</title>
+<style>
+  :root {{ --bg: linear-gradient(135deg,#ccd9e9,#f6f8fc 58%,#cad9e9); --fg:#172433; --card:rgba(255,255,255,.72); --edge:rgba(23,36,51,.12); --accent:#1b61b7; --on-accent:#fff; }}
+  html[data-theme="sepia"] {{ --bg: linear-gradient(135deg,#e6dcc4,#f4eedd 58%,#e6dcc4); --fg:#3a3027; --card:rgba(251,246,234,.78); --edge:rgba(58,48,39,.16); --accent:#a5502b; }}
+  html[data-theme="gray"] {{ --bg: linear-gradient(135deg,#d7dde2,#eef1f4 58%,#d7dde2); --fg:#1d2329; --card:rgba(244,247,249,.78); --edge:rgba(29,35,41,.14); --accent:#24414f; }}
+  html[data-theme="night"] {{ color-scheme:dark; --bg: linear-gradient(135deg,#1a1a20,#23232a 58%,#1a1a20); --fg:#d8d8da; --card:rgba(48,48,58,.95); --edge:rgba(216,216,218,.30); --accent:#a9a3f5; --on-accent:#171822; }}
+  html[data-theme="midnight"] {{ color-scheme:dark; --bg: radial-gradient(80% 70% at 50% 0%, #232a3d, #0d1019 70%); --fg:#e4e9f4; --card:rgba(21,27,43,.94); --edge:rgba(190,210,255,.20); --accent:#8fb8ff; --on-accent:#0b0f1a; }}
+  html[data-theme="midnight"] main {{ box-shadow:0 18px 44px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.35); }}
+  html[data-theme="midnight"] .icon {{ background:color-mix(in srgb,var(--accent) 24%,transparent); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 38%,transparent); }}
+  html[data-theme="midnight"] button:not(.primary) {{ border-color:color-mix(in srgb,var(--fg) 42%,transparent); background:color-mix(in srgb,var(--fg) 10%,transparent); }}
+  html[data-theme="midnight"] button:not(.primary):hover {{ background:color-mix(in srgb,var(--fg) 20%,transparent); }}
+  html[data-theme="night"] main {{ box-shadow:0 18px 44px rgba(0,0,0,.48),0 2px 8px rgba(0,0,0,.30); }}
+  html[data-theme="night"] .icon {{ background:color-mix(in srgb,var(--accent) 24%,transparent); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 38%,transparent); }}
+  html[data-theme="night"] button:not(.primary) {{ border-color:color-mix(in srgb,var(--fg) 42%,transparent); background:color-mix(in srgb,var(--fg) 10%,transparent); }}
+  html[data-theme="night"] button:not(.primary):hover {{ background:color-mix(in srgb,var(--fg) 20%,transparent); }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:32px 24px;
+    background:var(--bg); color:var(--fg); font:15px system-ui, sans-serif; }}
+  main {{ max-width:520px; width:100%; text-align:center; padding:30px 28px; border-radius:18px;
+    background:var(--card); border:1px solid var(--edge); box-shadow:0 8px 28px rgba(0,0,0,.14); }}
+  .icon {{ width:44px; height:44px; margin:0 auto 14px; border-radius:50%;
+    background:color-mix(in srgb,var(--accent) 16%,transparent); display:grid; place-items:center; color:var(--accent); }}
+  h1 {{ font-size:26px; letter-spacing:-.02em; margin:0 0 8px; }}
+  .host {{ font-size:14px; font-weight:500; color:color-mix(in srgb,var(--fg) 72%,transparent); margin:0 0 6px; overflow-wrap:anywhere; }}
+  p {{ margin:0 0 10px; line-height:1.55; }}
+  .msg {{ opacity:1; max-width:44ch; margin-left:auto; margin-right:auto; text-wrap:balance; }}
+  .code {{ font-size:13px; font-family:ui-monospace,monospace; opacity:.85; margin:14px 0 10px; overflow-wrap:anywhere; }}
+  .actions {{ display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap; }}
+  button {{ font:inherit; font-size:14px; min-height:44px; padding:10px 22px; border-radius:999px; cursor:pointer;
+    border:1px solid color-mix(in srgb,var(--fg) 30%,transparent); background:color-mix(in srgb,var(--fg) 8%,transparent); color:inherit; }}
+  button:hover {{ background:color-mix(in srgb,var(--fg) 16%,transparent); }}
+  button.primary {{ background:var(--accent); border-color:transparent; color:var(--on-accent,#fff); }}
+  button.primary:hover {{ background:var(--accent); filter:brightness(1.08); }}
+  button:active {{ transform:translateY(1px); }}
+  button:disabled {{ opacity:.6; cursor:default; transform:none; }}
+  button:focus-visible {{ outline:2px solid var(--accent); outline-offset:2px; }}
+</style></head>
+<body><main>
+  <div class="icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 L22 20 H2 Z"/><line x1="12" y1="10" x2="12" y2="14"/><circle cx="12" cy="17" r="1.3" fill="currentColor"/></svg></div>
+  <h1>Page didn't load</h1>
+  <p class="host">{host}</p>
+  <p class="msg">{message}</p>
+  {code_html}
+  <div class="actions">
+    {retry_button}
+    <button type="button" id="back">Go back</button>
+  </div>
+</main>
+<script>
+  var failedUrl = {retry};
+  var retry = document.getElementById('retry'), back = document.getElementById('back');
+  // Replace, so a retry adds no history entry.
+  if (retry) retry.addEventListener('click', function() {{ if (failedUrl) location.replace(failedUrl); }});
+  back.addEventListener('click', function() {{ history.back(); }});
+  back.disabled = history.length < 2;
+  (retry || back).focus();
+</script>
+</body></html>"##);
+    Some(html)
+}
+
+wrap_load_handler! {
+    pub struct ContentLoad;
+    impl LoadHandler {
+        fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+                        _transition_type: TransitionType) {
+            if frame.as_ref().is_some_and(|f| f.is_main() != 0) {
+                if let Some(browser) = browser {
+                    super::clear_load_failed(browser.identifier());
+                    super::clear_favicon(browser.identifier());
+                    clear_error(browser.identifier());
+                    if super::reader_view::open_tab() == Some(browser.identifier()) {
+                        super::reader_view::close();
+                    }
+                }
+            }
+        }
+        fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _http_status_code: i32) {
+            let Some(browser) = browser else { return };
+            let Some(frame) = frame else { return };
+            if frame.is_main() == 0 { return; }
+            super::record_visit(browser);
+            super::page_traits::probe(browser);
+            super::schedule_page_corners(browser.identifier());
+            // Probe <origin>/favicon.ico off-thread (CEF reports empty icon
+            // URL lists here); sites with only a custom <link> icon are missed.
+            let page_url = CefString::from(&frame.url()).to_string();
+            // A theme command can arrive while the start document is loading.
+            if page_url.starts_with(super::START) {
+                super::apply_start_theme(frame);
+                post_task(ThreadId::UI, Some(&mut super::OpenStartupLink::new(false)));
+            }
+            // Autofill imported logins for this origin: direct fill when one
+            // matches, otherwise an in-page account picker (usernames only
+            // until one is chosen).
+            if let Some(origin) = super::web_url(&page_url).map(|u| u.origin().ascii_serialization()) {
+                let fill = super::SHELL.with_borrow(|slot| {
+                    let shell = slot.as_ref()?;
+                    let creds: Vec<(String, String)> = shell.passwords.iter().filter(|p| p.origin == origin)
+                        .take(8).map(|p| (p.username.clone(), p.password.clone())).collect();
+                    if creds.is_empty() { return None; }
+                    let creds_json = serde_json::to_string(&creds).ok()?;
+                    Some(format!("(()=>{{const CREDS={creds_json};const set=(el,v)=>{{if(!el||el.value)return;const d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}))}};const fill=(u,p)=>{{const pw=document.querySelector('input[type=password]');if(!pw)return false;const f=pw.form||document;set(f.querySelector('input[type=text],input[type=email],input[type=tel],input:not([type])'),u);set(pw,p);return true}};const attempt=()=>{{const pw=document.querySelector('input[type=password]');if(!pw)return false;if(CREDS.length===1)return fill(CREDS[0][0],CREDS[0][1]);const r=pw.getBoundingClientRect();if(r.width===0)return false;if(document.querySelector('[data-browsella-picker]'))return true;const box=document.createElement('div');box.dataset.browsellaPicker='1';box.style.cssText='position:fixed;z-index:2147483647;background:rgba(24,24,32,.96);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:6px;font:13px sans-serif;min-width:190px;box-shadow:0 8px 24px rgba(0,0,0,.45)';box.style.left=Math.max(0,Math.min(r.left,innerWidth-210))+'px';box.style.top=(r.bottom+6)+'px';const label=document.createElement('div');label.textContent='Choose account:';label.style.cssText='padding:4px 8px;opacity:.75';box.appendChild(label);for(const [u,p] of CREDS){{const b=document.createElement('button');b.type='button';b.textContent=u;b.style.cssText='display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:7px 8px;cursor:pointer;border-radius:6px';b.onmouseenter=()=>b.style.background='rgba(255,255,255,.12)';b.onmouseleave=()=>b.style.background='none';b.onclick=()=>{{fill(u,p);box.remove()}};box.appendChild(b)}}document.body.appendChild(box);const kill=e=>{{if(!box.contains(e.target)){{box.remove();document.removeEventListener('mousedown',kill,true)}}}};document.addEventListener('mousedown',kill,true);return true}};if(!attempt()){{let n=0;const iv=setInterval(()=>{{if(attempt()||++n>25)clearInterval(iv)}},200)}}}})()"))
+                });
+                if let Some(script) = fill {
+                    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+                }
+            }
+            // Per-origin zoom (persisted from SetZoom; private windows excluded).
+            if let Some(origin) = super::web_url(&page_url).map(|u| u.origin().ascii_serialization()) {
+                let zoom = super::SHELL.with_borrow(|slot| slot.as_ref().and_then(|sh| sh.zoom_by_origin.get(&origin).copied()));
+                if let Some(pct) = zoom {
+                    if let Some(host) = browser.host() {
+                        host.set_zoom_level((f64::from(pct) / 100.0).log(1.2));
+                    }
+                }
+            }
+            if let Some(origin) = super::web_url(&page_url).map(|u| u.origin().ascii_serialization()) {
+                let tab = browser.identifier();
+                // Probe only for hosts we have never fetched (the per-tab
+                // favicon is cleared on load_start, so without this gate
+                // every navigation forked a curl process).
+                let host_known = super::web_url(&page_url)
+                    .and_then(|u| u.host_str().map(|h| super::HOST_FAVICONS.lock().ok().is_some_and(|m| m.contains_key(h))))
+                    .unwrap_or(false);
+                if !host_known && super::favicon_for(tab).is_none() {
+                    std::thread::spawn(move || {
+                        let url = format!("{origin}/favicon.ico");
+                        let Ok(output) = std::process::Command::new("curl")
+                            .args(["-fsSL", "--max-time", "5", "-A", "Mozilla/5.0 (X11; Linux x86_64) Browsella", &url])
+                            .output() else { return };
+                        if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > 65536 { return; }
+                        let Some(mime) = super::favicon_mime(&output.stdout) else { return };
+                        let data_url = format!("data:{mime};base64,{}", super::extensions::base64_encode(&output.stdout));
+                        // post_task (not defer): the Pending queue is
+                        // thread-local to the UI thread and would strand
+                        // events queued from this worker thread.
+                        post_task(ThreadId::UI, Some(&mut super::FaviconArrived::new(tab, data_url)));
+                    });
+                }
+            }
+        }
+        fn on_load_error(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+                        error_code: Errorcode, error_text: Option<&CefString>, failed_url: Option<&CefString>) {
+            if !frame.as_ref().is_some_and(|f| f.is_main() != 0) { return; }
+            let Some(browser) = browser else { return };
+            let id = browser.identifier();
+            super::mark_load_failed(id);
+            let failed = failed_url.map(|u| u.to_string()).unwrap_or_default();
+            // Stopped loads (ERR_ABORTED) stay on the stock page; everything
+            // else gets our themed document written into the failed frame
+            // (no extra history entry, so Back leaves the failed URL behind
+            // instead of looping through it).
+            let code = format!("{error_code:?}");
+            if failed.is_empty() || code.contains("ERR_ABORTED") {
+                return;
+            }
+            let text = error_text.map(|t| t.to_string()).unwrap_or_default();
+            record_error(id, failed.clone(), code, text);
+            if let (Some(frame), Some(html)) = (frame, error_html(id)) {
+                let encoded = serde_json::to_string(&html).unwrap_or_else(|_| "\"\"".to_string());
+                let script = format!("document.open();document.write({encoded});document.close();");
+                let origin = CefString::from(failed.as_str());
+                frame.execute_java_script(Some(&CefString::from(script.as_str())), Some(&origin), 0);
+            }
+        }
+    }
+}

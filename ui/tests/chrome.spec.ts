@@ -1,0 +1,251 @@
+import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+test('local tab state and navigation work without external requests', async ({page}) => {
+  const external: string[] = [];
+  await page.route('**/*', async route => {
+    if (new URL(route.request().url()).hostname === '127.0.0.1') await route.continue();
+    else {
+      external.push(route.request().url());
+      await route.abort();
+    }
+  });
+  await page.goto('/');
+  const search = page.getByRole('combobox', {name: 'Smart Search'});
+  await page.getByRole('button', {name: 'New tab'}).click();
+  await expect(search).toBeFocused();
+  await search.fill('example.org');
+  await search.press('Enter');
+  await expect(page.getByRole('heading', {name: 'Navigation preview'})).toBeVisible();
+  await page.getByRole('button', {name: 'Back', exact: true}).click();
+  await expect(page.getByRole('heading', {name: 'Browsella', exact: true})).toBeVisible();
+  await page.getByRole('button', {name: 'Forward', exact: true}).click();
+  await expect(search).toHaveValue('example.org');
+  await expect(page.getByRole('button', {name: 'Reader', exact: true})).toHaveCount(0);
+  expect(external).toEqual([]);
+
+  const strip = page.getByRole('navigation', {name: 'Tabs'});
+  const firstWidth = await strip.locator('.tab').first().evaluate(tab => tab.getBoundingClientRect().width);
+  for (let i = 0; i < 27; i++) await page.getByRole('button', {name: 'New tab'}).click();
+  await expect(strip.locator('.tab')).toHaveCount(30);
+  const geometry = await strip.evaluate(element => ({
+    overflow: element.scrollWidth > element.clientWidth,
+    firstWidth: element.firstElementChild!.getBoundingClientRect().width,
+  }));
+  expect(geometry.overflow).toBe(true);
+  expect(geometry.firstWidth).toBeGreaterThanOrEqual(88);
+  // Many tabs still close, with the strip scrolling rather than squishing tabs.
+  await expect(strip.locator('.tab-close').first()).toBeVisible();
+  await strip.locator('.tab-close').first().click();
+  await expect(strip.locator('.tab')).toHaveCount(29);
+});
+
+test('Reader opens by keyboard, extracts content, and follows app theme', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByRole('group', {name: 'Theme'}).getByRole('button', {name: /^Sepia/}).click();
+  await page.getByRole('button', {name: 'Back to browser'}).click();
+  const reader = page.getByRole('button', {name: 'Reader', exact: true});
+  await reader.focus();
+  await page.keyboard.press('Control+Alt+r');
+  await expect(page.getByText('Below the surface')).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'The tidal forest', exact: true})).toBeVisible();
+  await expect(page.getByText('Maya Chen', {exact: true})).toBeVisible();
+  await page.getByRole('button', {name: 'Reader appearance'}).click();
+  await expect(page.getByRole('button', {name: 'sepia theme'})).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('main')).toHaveClass(/sepia/);
+  await page.reload();
+  await page.getByRole('button', {name: 'Reader', exact: true}).click();
+  await expect(page.locator('main')).toHaveClass(/sepia/);
+});
+
+test('keyboard hotkeys create and close tabs', async ({page}) => {
+  await page.goto('/');
+  const nav = page.getByRole('navigation', {name: 'Tabs'});
+  await expect(nav.locator('.tab')).toHaveCount(2);
+  await page.keyboard.press('Control+t');
+  await expect(nav.locator('.tab')).toHaveCount(3);
+  await page.keyboard.press('Control+w');
+  await expect(nav.locator('.tab')).toHaveCount(2);
+  // Ctrl+Tab cycles tabs; Ctrl+Shift+Tab cycles back; Ctrl+Shift+W closes tabs to the left
+  await page.keyboard.press('Control+Tab');
+  await expect(nav.locator('.tab[data-selected="true"]')).toHaveCount(1);
+  const before = await nav.locator('.tab[data-selected="true"]').innerText();
+  await page.keyboard.press('Control+Shift+Tab');
+  await expect(nav.locator('.tab[data-selected="true"]')).toHaveCount(1);
+  const after = await nav.locator('.tab[data-selected="true"]').innerText();
+  expect(before).not.toBe(after);
+  await page.keyboard.press('Control+Shift+W');
+  const count = await nav.locator('.tab').count();
+  expect(count).toBeLessThan(2);
+});
+
+test('zen mode hides the chrome header and exits cleanly', async ({page}) => {
+  await page.goto('/');
+  await expect(page.locator('header')).toBeVisible();
+  await page.keyboard.press('Control+Alt+z');
+  await expect(page.locator('header')).toBeHidden();
+  await expect(page.getByRole('button', {name: 'Exit Zen mode'})).toBeVisible();
+  await page.keyboard.press('Control+Alt+z');
+  await expect(page.locator('header')).toBeVisible();
+});
+
+test('chrome and Reader pass axe with reduced effects', async ({page}) => {
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByLabel('Layout').selectOption('sidebar');
+  await page.getByRole('switch', {name: 'Reduce glass'}).click();
+  await expect(page.getByRole('navigation', {name: 'Tabs'})).toBeVisible();
+  expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);
+  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByRole('button', {name: 'Reader', exact: true}).click();
+  await page.getByRole('button', {name: 'Reader appearance'}).click();
+  await expect(page.getByText('Below the surface')).toBeVisible();
+  expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);
+});
+
+test('offline bangs resolve locally without external requests', async ({page}) => {
+  const external: string[] = [];
+  await page.route('**/*', async route => {
+    if (new URL(route.request().url()).hostname === '127.0.0.1') await route.continue();
+    else {
+      external.push(route.request().url());
+      await route.abort();
+    }
+  });
+  await page.goto('/');
+  const search = page.getByRole('combobox', {name: 'Smart Search'});
+  await search.fill('!duck cats');
+  await search.press('Enter');
+  await expect(search).toHaveValue('https://duckduckgo.com/?q=cats');
+  expect(external).toEqual([]);
+});
+
+test('shortcuts can be rebound, unbound, and persist', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings'}).click();
+  const change = page.getByRole('button', {name: 'Change shortcut for History'});
+  await change.click();
+  await expect(change).toHaveText('Press keys…');
+  await page.keyboard.press('Control+Shift+Y');
+  // History opens as a full page now (not the popover).
+  const history = page.getByRole('heading', {name: 'History'});
+  await page.getByRole('button', {name: 'Back to browser'}).click();
+  await page.keyboard.press('Control+Shift+y');
+  await expect(history).toBeVisible();
+  await page.keyboard.press('Control+Shift+y');
+  await expect(history).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(history).toHaveCount(0);
+  // The previous default no longer opens History.
+  await page.keyboard.press('Control+h');
+  await expect(history).toHaveCount(0);
+  // The binding survives a reload.
+  await page.reload();
+  await page.getByRole('button', {name: 'Settings'}).click();
+  const row = page.locator('.shortcuts li').filter({hasText: 'History'});
+  await expect(row).toContainText('Y');
+  await page.getByRole('button', {name: 'Back to browser'}).click();
+  await page.keyboard.press('Control+Shift+y');
+  await expect(history).toBeVisible();
+});
+
+test('bookmarks toggle via Ctrl+D and appear in the bookmarks popover', async ({page}) => {
+  await page.goto('/');
+  await expect(page.getByRole('button', {name: 'Bookmark page'})).toBeVisible();
+  await page.keyboard.press('Control+d');
+  await page.getByRole('button', {name: 'Show bookmarks'}).click();
+  const region = page.getByRole('region', {name: 'Bookmarks'});
+  await expect(region).toContainText('fieldnotes.example/the-tidal-forest');
+  await expect(region.getByRole('button', {name: /^(Bookmark page|Remove current)$/})).toHaveCount(0);
+  // The persistent bookmarks bar was removed: bookmarks live only in the
+  // star-button popover (and the full Bookmarks page via Show all).
+  await expect(page.getByRole('navigation', {name: 'Bookmarks bar'})).toHaveCount(0);
+  await region.getByRole('button', {name: /Remove bookmark/}).first().click();
+  // Per-row deletes are two-step: the first click arms, the second removes.
+  await region.getByRole('button', {name: /Click again to remove/}).first().click();
+  await expect(region).toContainText('No bookmarks yet');
+});
+
+test('omnibox suggests local bookmarks and custom search engines work', async ({page}) => {
+  await page.goto('/');
+  await expect(page.getByRole('button', {name: 'Bookmark page'})).toBeVisible();
+  await page.keyboard.press('Control+d');
+  await page.getByRole('button', {name: 'New tab'}).click();
+  const search = page.getByRole('combobox', {name: 'Smart Search'});
+  await search.fill('tidal');
+  const listbox = page.getByRole('listbox', {name: 'Omnibox suggestions'});
+  await expect(listbox).toBeVisible();
+  await expect(listbox).toContainText('fieldnotes.example/the-tidal-forest');
+  // The default search row now comes first; pick the bookmark suggestion.
+  await listbox.getByRole('option').filter({hasText: 'fieldnotes.example/the-tidal-forest'}).first().dispatchEvent('mousedown');
+  await expect(search).toHaveValue('https://fieldnotes.example/the-tidal-forest');
+
+  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByLabel('Custom engine name').fill('Kagi');
+  await page.getByLabel('Custom engine URL').fill('https://kagi.com/search?q=%s');
+  await page.getByRole('button', {name: 'Add engine'}).click();
+  await page.getByLabel('Default search engine').selectOption('kagi');
+  await page.getByRole('button', {name: 'Back to browser'}).click();
+  await search.fill('browsella');
+  await search.press('Enter');
+  await expect(search).toHaveValue('https://kagi.com/search?q=browsella');
+});
+
+test('reopen closed tab and tab context menu actions work', async ({page}) => {
+  await page.goto('/');
+  const nav = page.getByRole('navigation', {name: 'Tabs'});
+  await expect(nav.locator('.tab')).toHaveCount(2);
+  await page.keyboard.press('Control+w');
+  await expect(nav.locator('.tab')).toHaveCount(1);
+  await page.keyboard.press('Control+Shift+t');
+  await expect(nav.locator('.tab')).toHaveCount(2);
+
+  await nav.locator('.tab').first().click({button: 'right'});
+  const menu = page.getByRole('menu', {name: 'Tab actions'});
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitem', {name: 'Mute tab'}).click();
+  await expect(nav.getByRole('button', {name: /Unmute/})).toBeVisible();
+
+  await nav.locator('.tab').first().click({button: 'right'});
+  await menu.getByRole('menuitem', {name: 'Duplicate tab'}).click();
+  await expect(nav.locator('.tab')).toHaveCount(3);
+
+  await nav.locator('.tab').first().click({button: 'right'});
+  await menu.getByRole('menuitem', {name: 'Close other tabs'}).click();
+  await expect(nav.locator('.tab')).toHaveCount(1);
+});
+
+test('Settings search draws a single focus ring around the whole field', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings'}).click();
+  const field = page.locator('.settings-search');
+  const input = field.locator('input');
+  await input.focus();
+  await expect(input).toHaveCSS('box-shadow', 'none');
+  await expect(input).toHaveCSS('outline-style', 'none');
+  await expect(field).toHaveCSS('outline-style', 'solid');
+  await expect(field).toHaveCSS('outline-width', '2px');
+  await input.fill('default browser');
+  await expect(page.locator('.default-browser')).toBeVisible();
+});
+
+test('Settings category buttons scroll within Settings on wide and narrow windows', async ({page}) => {
+  for (const width of [1100, 620]) {
+    await page.setViewportSize({width, height: 650});
+    await page.goto('/');
+    await page.getByRole('button', {name: 'Settings', exact: true}).click();
+    const sidebar = page.getByRole('navigation', {name: 'Settings sections'});
+    const scroll = page.locator('.settings-scroll > .lg-scroll-view');
+    for (const category of ['Shortcuts', 'Appearance']) {
+      await sidebar.getByRole('button', {name: category, exact: true}).click();
+      await expect.poll(() => scroll.evaluate((viewport, label) => {
+        const section = Array.from(viewport.querySelectorAll('section')).find(el => el.getAttribute('aria-label') === label)!;
+        const {top, bottom} = viewport.getBoundingClientRect();
+        const heading = section.querySelector('h2')!.getBoundingClientRect();
+        return heading.top >= top && heading.bottom <= bottom && window.scrollY === 0;
+      }, category)).toBe(true);
+    }
+  }
+});

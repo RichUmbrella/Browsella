@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Browsella</title>
+<link rel="icon" href="media/logo.png" />
+<style>
+  :root {
+    --bg: linear-gradient(135deg, #ccd9e9, #f6f8fc 58%, #cad9e9);
+    --fg: #172433;
+    --muted: rgba(23,36,51,.66);
+    --glass: rgba(255,255,255,.55);
+    --glass-strong: rgba(255,255,255,.78);
+    --edge: rgba(23,36,51,.14);
+    --accent: #1b61b7;
+    --shadow: rgba(23,36,51,.16);
+    --tile: rgba(255,255,255,.5);
+  }
+  html[data-theme="sepia"] {
+    --bg: linear-gradient(135deg, #e6dcc4, #f4eedd 58%, #e6dcc4);
+    --fg: #3a3027; --muted: rgba(58,48,39,.7);
+    --glass: rgba(251,246,234,.6); --glass-strong: rgba(251,246,234,.85);
+    --edge: rgba(58,48,39,.16); --accent: #a5502b; --shadow: rgba(58,48,39,.18);
+    --tile: rgba(251,246,234,.55);
+  }
+  html[data-theme="gray"] {
+    --bg: linear-gradient(135deg, #d7dde2, #eef1f4 58%, #d7dde2);
+    --fg: #1d2329; --muted: rgba(29,35,41,.68);
+    --glass: rgba(244,247,249,.6); --glass-strong: rgba(255,255,255,.82);
+    --edge: rgba(29,35,41,.14); --accent: #24414f; --shadow: rgba(29,35,41,.16);
+    --tile: rgba(244,247,249,.58);
+  }
+  html[data-theme="night"], html[data-theme="midnight"] {
+    --bg: radial-gradient(80% 70% at 50% 0%, #232a3d, #0d1019 70%);
+    --fg: #e6ebf5; --muted: rgba(230,235,245,.66);
+    --glass: rgba(24,32,50,.55); --glass-strong: rgba(34,44,68,.75);
+    --edge: rgba(190,210,255,.2); --accent: #8fb8ff; --shadow: rgba(0,0,0,.45);
+    --tile: rgba(24,32,50,.48);
+  }
+  html[data-theme="aurora"] {
+    --bg: radial-gradient(70% 60% at 30% 0%, #173a3c, transparent 70%), radial-gradient(60% 50% at 85% 10%, #2a2350, transparent 70%), #070e14;
+    --fg: #e2f2ef; --muted: rgba(226,242,239,.66);
+    --glass: rgba(18,35,43,.55); --glass-strong: rgba(26,48,58,.75);
+    --edge: rgba(160,240,220,.2); --accent: #6ee7c8; --shadow: rgba(0,0,0,.45);
+    --tile: rgba(18,35,43,.48);
+  }
+  * { box-sizing: border-box; }
+  ::selection { background: color-mix(in srgb, var(--accent) 34%, transparent); color: inherit; }
+  html, body { margin: 0; }
+  body {
+    min-height: 100vh; position: relative; overflow-x: hidden;
+    background: var(--bg); color: var(--fg);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: grid; place-items: start center;
+    padding: clamp(56px, 12vh, 148px) 24px 72px;
+  }
+  /* With artwork behind it the page always uses light ink and smoked glass,
+     whatever the interface theme, so text stays readable on every image. */
+  body:has(.start-bg.has-image) {
+    --fg: #eef3ff; --muted: rgba(238,243,255,.74);
+    --glass: rgba(12,18,32,.38); --glass-strong: rgba(16,24,42,.62);
+    --edge: rgba(255,255,255,.16); --accent: #8fc8ff;
+    --shadow: rgba(0,0,0,.45); --tile: rgba(12,18,32,.34);
+  }
+  .start-bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; }
+  .start-bg-image { position: absolute; inset: -32px; background-repeat: no-repeat; transform: translateZ(0); }
+  .start-bg-dim { position: absolute; inset: 0; background: #05070d; }
+  body::after {
+    content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    /* Pre-rendered version of the radial+linear accent gradients (same
+       artwork): a cached image draw repaints far cheaper on viewport
+       resize than per-pixel CSS radial gradients. */
+    background-image: url(media/start-overlay.png);
+    background-size: 100% 100%;
+  }
+  main.start {
+    position: relative; z-index: 1; width: min(720px, 100%);
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+  }
+  .brand { display: flex; flex-direction: column; align-items: center; }
+  .logo {
+    width: clamp(56px, 7vw, 78px); height: auto; display: block;
+    filter: drop-shadow(0 12px 30px rgba(0,0,0,.45));
+  }
+  .mark {
+    font-size: clamp(38px, 5.6vw, 58px); letter-spacing: -.045em; font-weight: 700;
+    line-height: 1.05; margin: 12px 0 6px;
+    text-shadow: 0 2px 24px rgba(0,0,0,.28);
+  }
+  .tagline { margin: 0 0 clamp(26px, 4vh, 38px); color: var(--muted); font-size: 15px; }
+  .search {
+    width: min(620px, 100%); display: flex; align-items: center; gap: 10px;
+    padding: 11px 12px 11px 18px; border-radius: 999px;
+    background: var(--glass); border: 1px solid var(--edge);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 14px 44px rgba(0,0,0,.3);
+    backdrop-filter: blur(20px) saturate(150%);
+    -webkit-backdrop-filter: blur(20px) saturate(150%);
+    transition: background .22s ease, border-color .22s ease, box-shadow .22s ease;
+  }
+  /* Over artwork: real backdrop blur, a single soft shadow and a top-lit rim. */
+  body:has(.start-bg.has-image) .search {
+    background: rgba(255,255,255,.10); border-color: rgba(255,255,255,.14);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 12px 34px rgba(0,0,0,.32);
+    backdrop-filter: blur(24px) saturate(160%);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+  }
+  .search:focus-within {
+    background: var(--glass-strong);
+    border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.24), 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 18px 54px rgba(0,0,0,.36);
+  }
+  body:has(.start-bg.has-image) .search:focus-within {
+    background: rgba(255,255,255,.16);
+    border-color: color-mix(in srgb, var(--accent) 55%, rgba(255,255,255,.14));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.34), 0 0 0 2px color-mix(in srgb, var(--accent) 65%, transparent), 0 12px 34px rgba(0,0,0,.34);
+  }
+  .search-icon { flex: none; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; opacity: .8; }
+  .search input {
+    flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit;
+    font: inherit; font-size: 16px; padding: 4px 0;
+  }
+  .search input::placeholder { color: var(--muted); opacity: 1; }
+  .search input::-webkit-search-cancel-button { display: none; }
+  .search button {
+    flex: none; width: 38px; height: 38px; display: grid; place-items: center;
+    border-radius: 50%; cursor: pointer; color: inherit;
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+    transition: background .18s ease, transform .18s ease;
+  }
+  .search button:hover { background: color-mix(in srgb, var(--accent) 42%, transparent); }
+  .search button:active { transform: scale(.94); }
+  .search button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .search:focus-within, .search button:focus-visible { outline: none; }
+  /* Bright artwork: smoked glass so light ink stays readable. */
+  html[data-tone="light"] body:has(.start-bg.has-image) .search { background: rgba(10,16,28,.42); }
+  html[data-tone="light"] body:has(.start-bg.has-image) .site { background: rgba(10,16,28,.38); }
+  html[data-tone="light"] body:has(.start-bg.has-image) .mark { text-shadow: 0 2px 18px rgba(0,0,0,.5); }
+  .search button:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 80%, transparent); }
+  .start-hint { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); }
+  kbd {
+    font: 11px system-ui, sans-serif; padding: 2px 6px; border-radius: 6px;
+    border: 1px solid var(--edge); background: rgba(255,255,255,.07);
+  }
+  .recents { width: min(700px, 100%); margin-top: clamp(26px, 4vh, 40px); }
+  .recents-title {
+    margin: 0 0 12px; font-size: 11px; font-weight: 650; letter-spacing: .16em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .sites {
+    display: grid; gap: 10px; text-align: center; justify-content: center;
+    grid-template-columns: repeat(auto-fit, 112px);
+  }
+  .site {
+    display: flex; flex-direction: column; align-items: center; gap: 9px;
+    padding: 15px 8px 12px; border-radius: 16px; color: inherit; text-decoration: none;
+    background: var(--tile); border: 1px solid var(--edge);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 6px 18px rgba(0,0,0,.16);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    transition: transform .2s cubic-bezier(.2,0,0,1), background .2s ease, border-color .2s ease;
+  }
+  body:has(.start-bg.has-image) .site {
+    background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.14);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 8px 24px rgba(0,0,0,.24);
+    backdrop-filter: blur(20px) saturate(150%);
+    -webkit-backdrop-filter: blur(20px) saturate(150%);
+  }
+  .site:hover {
+    transform: translateY(-3px);
+    background: color-mix(in srgb, var(--accent) 16%, var(--tile));
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+  body:has(.start-bg.has-image) .site:hover {
+    background: rgba(255,255,255,.17);
+    border-color: color-mix(in srgb, var(--accent) 45%, rgba(255,255,255,.14));
+  }
+  .site:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .badge {
+    width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center;
+    font-size: 14px; font-weight: 700; color: #fff; flex: none;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 62%, #fff 10%), color-mix(in srgb, var(--accent) 22%, transparent));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.42), 0 4px 14px rgba(0,0,0,.24);
+  }
+  .favicon {
+    width: 32px; height: 32px; flex: none; border-radius: 8px; object-fit: contain;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,.3));
+  }
+  .meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; width: 100%; }
+  .site-title { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .site-host { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { margin: 0; color: var(--muted); font-size: 13px; }
+  .start-foot {
+    position: fixed; left: 0; right: 0; bottom: 16px; z-index: 1;
+    display: flex; justify-content: center; gap: 8px;
+    font-size: 11.5px; color: var(--muted); pointer-events: none;
+  }
+  .start-foot .dot { opacity: .5; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<!-- start-bg -->
+<main class="start">
+  <header class="brand">
+    <img class="logo" width="128" height="128" alt="" src="media/logo.png" />
+    <h1 class="mark">Browsella</h1>
+    <p class="tagline">A calm, private browser.</p>
+  </header>
+  <!-- start-search -->
+  <section class="recents" aria-label="Frequently visited">
+    <!-- most-used -->
+  </section>
+</main>
+<footer class="start-foot">
+  <span>Private by default</span><span class="dot">·</span><span>Backgrounds and glass live in Settings</span>
+</footer>
+</body>
+</html>
