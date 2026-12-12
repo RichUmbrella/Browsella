@@ -61,7 +61,7 @@ function DefaultBrowserSetting() {
   }, []);
   const busy = status === 'setting' || status === 'checking';
   const isDefault = status === 'default' || status === 'updated';
-  return <section className="settings-section" aria-label="Default Browser">
+  return <section className="settings-section default-browser-card" aria-label="Default Browser">
     <h2>Default Browser</h2>
     <div className="default-browser" data-search="make default browser set as default system links linux http https kde plasma start menu web search krunner">
       <span role="status">{status === 'updated' ? 'Browsella is now the default for HTTP and HTTPS links.'
@@ -2268,7 +2268,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             onSelect: () => bridge.dispatch({type: 'splitView'})}] : []),
           ...(native && toolbarExtras.includes('sidebar') ? [{label: 'Toggle tab sidebar', icon: <PanelLeft />, pressed: isSidebar, onSelect: toggleSidebar}] : []),
           ...(native && toolbarExtras.includes('private') ? [{label: 'New private window', icon: <EyeOff />, onSelect: () => bridge.dispatch({type: 'newPrivateWindow'})}] : []),
-          ...(native && toolbarExtras.includes('settings') ? [{label: 'Settings', icon: <Settings />, onSelect: () => bridge.dispatch({type: 'openSettings'})}] : []),
+          ...(native && toolbarExtras.includes('settings') ? [{label: settings ? 'Close settings' : 'Settings', icon: <Settings />, pressed: settings,
+            onSelect: () => settings ? setSettingsOpen(false) : bridge.dispatch({type: 'openSettings'})}] : []),
           // The preview has no native More card: keep its old entry points.
           ...(!native ? [
             {label: isSidebar ? 'Hide tab sidebar' : 'Show tab sidebar', icon: <PanelLeft />, pressed: isSidebar, onSelect: toggleSidebar},

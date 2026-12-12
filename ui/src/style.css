@@ -1961,6 +1961,14 @@ html body .browser.native:not([data-wallpaper="true"]) { background: var(--surfa
 .settings-layout[data-empty="true"] { grid-template-columns: 1fr; }
 .default-browser { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; font-size: 14px; }
 .default-browser span[role="status"] { flex: 1 1 210px; line-height: 1.45; }
+/* Button centred on the whole card (heading + status), not just the status line. */
+.settings-section.default-browser-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; align-items: center; }
+.default-browser-card .default-browser { display: contents; }
+.default-browser-card .default-browser > button { grid-column: 2; grid-row: 1 / span 2; }
+@media (max-width: 520px) {
+  .settings-section.default-browser-card { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
+  .default-browser-card .default-browser > button { grid-column: 1; grid-row: auto; justify-self: start; }
+}
 @media (max-width: 864px) {
   .settings-page.v2 .settings-layout { grid-template-rows: auto minmax(0, 1fr); }
   .settings-page.v2 .settings-nav { max-height: none; min-width: 0; overflow: auto hidden; }

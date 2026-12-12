@@ -1288,6 +1288,9 @@ wrap_task! {
                     if shell.ext_popup.is_none() || !shell.ext_shown.get() { return; }
                     if let Some(overlay) = &shell.ext_popup_overlay { overlay.set_visible(0); }
                     shell.ext_shown.set(false);
+                    // Forget the last shown rect: a size that bounced back to it
+                    // during the debounce otherwise left the popup hidden for good.
+                    shell.ext_corner_rect.set(None);
                     shell.layout_views();
                 }
             });
@@ -3879,15 +3882,17 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         self.merge_passwords(incoming)
     }
 
-    fn set_imported_cookie(&self, manager: &CookieManager, host: &str, name: &str, value: &str, path: &str, secure: bool, httponly: bool, expires_basetime: i64) -> bool {
+    /// `same_site` uses Chromium's column values (-1 unspecified, 0 none, 1 lax, 2 strict).
+    fn set_imported_cookie(&self, manager: &CookieManager, host: &str, name: &str, value: &str, path: &str, secure: bool, httponly: bool, expires_basetime: i64, same_site: i64) -> bool {
         let url = format!("{}://{}{}", if secure { "https" } else { "http" }, host.trim_start_matches('.'), if path.is_empty() { "/" } else { path });
         let cookie = Cookie {
             size: std::mem::size_of::<Cookie>(),
-            name: name.into(), value: value.into(), domain: host.into(), path: path.into(),
+            name: name.into(), value: value.into(), domain: imported_cookie_domain(host).into(), path: path.into(),
             secure: secure as i32, httponly: httponly as i32,
             creation: Basetime { val: 0 }, last_access: Basetime { val: 0 },
             has_expires: (expires_basetime > 0) as i32, expires: Basetime { val: expires_basetime },
-            same_site: CookieSameSite::UNSPECIFIED, priority: CookiePriority::MEDIUM,
+            same_site: match same_site { 0 if secure => CookieSameSite::NO_RESTRICTION, 1 => CookieSameSite::LAX_MODE, 2 => CookieSameSite::STRICT_MODE, _ => CookieSameSite::UNSPECIFIED },
+            priority: CookiePriority::MEDIUM,
         };
         manager.set_cookie(Some(&url.as_str().into()), Some(&cookie), None) != 0
     }
@@ -3897,7 +3902,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let Some(src_db) = src_db else { return 0 };
         let Some(db) = copy_sqlite(&src_db, tmpdir, "cookies-db") else { return 0 };
         let now_chrome = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0) + 11_644_473_600_000_000;
-        let rows = sqlite_json(&db, &format!("SELECT host_key, name, hex(encrypted_value) AS enc, value, path, expires_utc, is_secure, is_httponly FROM cookies WHERE expires_utc <= 0 OR expires_utc > {now_chrome} LIMIT 5000"));
+        let rows = sqlite_json(&db, &format!("SELECT host_key, name, hex(encrypted_value) AS enc, value, path, expires_utc, is_secure, is_httponly, samesite FROM cookies WHERE expires_utc <= 0 OR expires_utc > {now_chrome} LIMIT 5000"));
         let Some(manager) = cookie_manager_get_global_manager(None) else { return 0 };
         let mut added = 0;
         for row in rows {
@@ -3915,7 +3920,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             let secure = row.get("is_secure").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
             let httponly = row.get("is_httponly").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
             let expires = row.get("expires_utc").and_then(|v| v.as_i64()).unwrap_or(0);
-            if self.set_imported_cookie(&manager, host, name, &value, path, secure, httponly, expires) { added += 1; }
+            let same_site = row.get("samesite").and_then(|v| v.as_i64()).unwrap_or(-1);
+            if self.set_imported_cookie(&manager, host, name, &value, path, secure, httponly, expires, same_site) { added += 1; }
         }
         if added > 0 { manager.flush_store(None); }
         added
@@ -3924,7 +3930,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     fn import_firefox_cookies(&mut self, dir: &std::path::Path, tmpdir: &std::path::Path) -> usize {
         let Some(db) = copy_sqlite(&dir.join("cookies.sqlite"), tmpdir, "moz-cookies-db") else { return 0 };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let rows = sqlite_json(&db, &format!("SELECT name, value, host, path, expiry, isSecure, isHttpOnly FROM moz_cookies WHERE expiry < 0 OR expiry > {now} LIMIT 5000"));
+        let rows = sqlite_json(&db, &format!("SELECT name, value, host, path, expiry, isSecure, isHttpOnly, sameSite FROM moz_cookies WHERE expiry < 0 OR expiry > {now} LIMIT 5000"));
         let Some(manager) = cookie_manager_get_global_manager(None) else { return 0 };
         let mut added = 0;
         for row in rows {
@@ -3939,7 +3945,9 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             let httponly = row.get("isHttpOnly").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
             let expiry = row.get("expiry").and_then(|v| v.as_i64()).unwrap_or(0);
             let basetime = if expiry > 0 { (expiry + 11_644_473_600) * 1_000_000 } else { 0 };
-            if self.set_imported_cookie(&manager, host, name, value, path, secure, httponly, basetime) { added += 1; }
+            // Firefox: 1 lax, 2 strict; 0 also means "not set", so leave it unspecified.
+            let same_site = row.get("sameSite").and_then(|v| v.as_i64()).filter(|v| *v == 1 || *v == 2).unwrap_or(-1);
+            if self.set_imported_cookie(&manager, host, name, value, path, secure, httponly, basetime, same_site) { added += 1; }
         }
         if added > 0 { manager.flush_store(None); }
         added
@@ -4515,6 +4523,13 @@ fn is_plasma() -> bool {
 // Plasma's Default Applications panel uses KApplicationTrader for these
 // schemes. Ask it directly, since generic XDG utilities can disagree with
 // the service cache used by the launcher.
+/// Browsers store host-only cookies without a leading dot. Giving those a Domain
+/// attribute turned them into domain cookies, and `__Host-` cookies (which must
+/// have no Domain) were rejected: GitHub then refused every form post.
+fn imported_cookie_domain(host: &str) -> &str {
+    if host.starts_with('.') { host } else { "" }
+}
+
 fn desktop_default(set: bool, plasma: bool, run: impl Fn(&str, &[&str]) -> Option<String>) -> &'static str {
     if !plasma { return browser_default(set, run); }
     if set {
@@ -5700,6 +5715,12 @@ mod import_decrypt_tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(unknown.len(), 1);
         assert!(unknown[0].ends_with("dropped"));
+    }
+
+    #[test]
+    fn imported_host_only_cookies_keep_no_domain() {
+        assert_eq!(imported_cookie_domain("github.com"), "");
+        assert_eq!(imported_cookie_domain(".github.com"), ".github.com");
     }
 
     #[test]
