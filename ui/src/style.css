@@ -1849,10 +1849,28 @@ html body .address-field button:not(.site-shield):not(.zoom-pill):not([aria-pres
 /* One radius per popover kind (22px More/suggestions, 16px otherwise). */
 /* The shell supplies four lossless corner crops from the hidden overlay's
    position. Keep every wrapper clear, including in solid themes. */
-html[data-surface="popover"] { background: var(--under, var(--page)) !important; }
+html[data-surface="popover"] { background: var(--under, var(--page)) !important; --card-r: 16px; }
+html[data-surface="popover"]:has(.more-popover, .omnibox-suggestions) { --card-r: 22px; }
+/* The real page pixels behind the overlay (four 24 DIP crops from the shell)
+   show only OUTSIDE the card's rounded corners: each mask layer reveals its
+   corner square minus the card's arc. Inside the card the glass sits on one
+   flat under-colour, so no square patch shows through the translucent card. */
+html[data-surface="popover"]::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none;
+  background: var(--under-crops, none);
+  --m: transparent calc(var(--card-r) - .5px), #000 var(--card-r);
+  -webkit-mask: radial-gradient(circle at 100% 100%, var(--m)) left top / var(--card-r) var(--card-r) no-repeat,
+    radial-gradient(circle at 0 100%, var(--m)) right top / var(--card-r) var(--card-r) no-repeat,
+    radial-gradient(circle at 100% 0, var(--m)) left bottom / var(--card-r) var(--card-r) no-repeat,
+    radial-gradient(circle at 0 0, var(--m)) right bottom / var(--card-r) var(--card-r) no-repeat;
+  mask: radial-gradient(circle at 100% 100%, var(--m)) left top / var(--card-r) var(--card-r) no-repeat,
+    radial-gradient(circle at 0 100%, var(--m)) right top / var(--card-r) var(--card-r) no-repeat,
+    radial-gradient(circle at 100% 0, var(--m)) left bottom / var(--card-r) var(--card-r) no-repeat,
+    radial-gradient(circle at 0 0, var(--m)) right bottom / var(--card-r) var(--card-r) no-repeat;
+}
 html[data-surface="popover"] :is(body, .browser.native, .browser.native .chrome) { background: transparent !important; }
-html[data-surface="popover"] body :is(.chrome-popover, .tab-menu, .chrome-prompt) { border-radius: 16px !important; }
-html[data-surface="popover"] body :is(.more-popover, .omnibox-suggestions) { border-radius: 22px !important; }
+html[data-surface="popover"] body :is(.chrome-popover, .tab-menu, .chrome-prompt) { border-radius: var(--card-r, 16px) !important; }
+html[data-surface="popover"] body :is(.more-popover, .omnibox-suggestions) { border-radius: var(--card-r, 22px) !important; }
 /* Bar material behind the whole window (the page covers it): the shell
    snapshots it to fill rounded page/popover corners with the real pixels. */
 html body .browser.native:not([data-zen="true"]) .chrome > .wall-clip,

@@ -2295,12 +2295,19 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let key = self.popover_rect.get();
         if key < 0 { return; }
         let (x,y,w,h) = unpack_rect(key);
-        let layers = self.corner_layers(x,y,w,h);
-        let script = format!("document.documentElement.style.setProperty('--under', '{layers}');");
+        // Crops and the flat under-colour go in separate variables: the
+        // crops are masked to the pixels outside the card's rounded corners
+        // (style.css, html[data-surface=popover]::before) so the translucent
+        // card always sits on one uniform colour. Painting the crops under
+        // the whole card showed four 24 DIP page squares through the glass.
+        let (crops, flat) = self.corner_layers(x,y,w,h);
+        let script = format!("document.documentElement.style.setProperty('--under-crops', '{}');document.documentElement.style.setProperty('--under', '{flat}');",
+            if crops.is_empty() { "none".to_owned() } else { crops });
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
     }
 
-    fn corner_layers(&self, x: i32, y: i32, w: i32, h: i32) -> String {
+    /// (corner crop layers, flat fallback colour) for an overlay rect.
+    fn corner_layers(&self, x: i32, y: i32, w: i32, h: i32) -> (String, String) {
         let handle = self.window.window_handle();
         let scale = window_shape::scale_for(handle, self.window.size().width);
         let r = 24.min(w).min(h);
@@ -2313,8 +2320,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 layers.push(format!("url(data:image/png;base64,{data}) {pos} / {r}px {r}px no-repeat fixed"));
             }
         }
-        layers.push(format!("#{:06x}", window_bg_color() & 0xffffff));
-        layers.join(",")
+        (layers.join(","), format!("#{:06x}", window_bg_color() & 0xffffff))
     }
 
     /// Sample X11 pixels at four DIP points (tl,tr,bl,br), falling back to
@@ -2345,7 +2351,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let key = self.ext_bounds_key.get();
         if key < 0 { return; }
         let (x,y,w,h) = unpack_rect(key);
-        let layers = self.corner_layers(x,y,w,h);
+        let (crops, flat) = self.corner_layers(x,y,w,h);
+        let layers = if crops.is_empty() { flat } else { format!("{crops},{flat}") };
         let script = format!("document.documentElement.style.setProperty('background', '{layers}', 'important');");
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
     }
