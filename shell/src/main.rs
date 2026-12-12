@@ -933,8 +933,11 @@ wrap_display_handler! {
                     // produced the message identifies it reliably.
                     let page_url = browser.and_then(|browser| browser.main_frame())
                         .map(|frame| CefString::from(&frame.url()).to_string()).unwrap_or_default();
-                    let trusted_source = [&source, &page_url].iter().any(|url| url.starts_with("https://chromewebstore.google.com/")
-                        || url.starts_with("https://chrome.google.com/webstore/"));
+                    // A filled-in source must itself be the store: an iframe on
+                    // a store page reports its own source and is not trusted.
+                    let origin_url = if source.is_empty() { &page_url } else { &source };
+                    let trusted_source = origin_url.starts_with("https://chromewebstore.google.com/")
+                        || origin_url.starts_with("https://chrome.google.com/webstore/");
                     if trusted_source {
                         let id = id.to_owned();
                         SHELL.with_borrow_mut(|slot| {
@@ -2796,7 +2799,15 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                                 overlay.set_visible(0);
                                 self.popover_overlay = Some(overlay);
                                 self.popover_rect.set(-1); self.popover_activatable = needed;
-                            } else { self.popover = None; }
+                            } else {
+                                // No overlay to host it: close the browser too (it
+                                // leaked, and the next open made a second one) and
+                                // leave the kind unset so that open starts clean.
+                                if let Some(host) = view.browser().and_then(|b| b.host()) { host.close_browser(1); }
+                                self.popover = None;
+                                self.popover_kind = None;
+                                return None;
+                            }
                         }
                     }
                     if let Some(frame) = self.popover_frame() {

@@ -1950,6 +1950,12 @@ html body .browser.native:not([data-wallpaper="true"]) { background: var(--surfa
   box-shadow: 0 0 0 1px var(--surface);
 }
 .settings-page.v2 .settings-nav button { flex-shrink: 0; }
+/* 17 sections: compact rows so the list fits more windows whole, and a
+   bottom scroll margin so the last row never stops at a hard cut. */
+@media (min-width: 865px) {
+  .settings-page.v2 .settings-nav { gap: 0; scroll-padding-block: 8px; }
+  .settings-page.v2 .settings-nav button { padding-block: 5px; }
+}
 .settings-nav button[hidden], .settings-layout[data-empty="true"] .settings-nav { display: none !important; }
 .settings-layout[data-empty="true"] { grid-template-columns: 1fr; }
 .default-browser { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; font-size: 14px; }
@@ -1959,3 +1965,6 @@ html body .browser.native:not([data-wallpaper="true"]) { background: var(--surfa
   .settings-page.v2 .settings-nav { max-height: none; min-width: 0; overflow: auto hidden; }
   .settings-page.v2 .settings-layout[data-empty="true"] { grid-template-rows: minmax(0, 1fr); }
 }
+
+/* Rows the card focused on its own (main.tsx autoFocus): no ring until a key. */
+html body .chrome-popover [data-autofocus]:focus-visible { outline: none; }

@@ -30,6 +30,16 @@ const SETTINGS_NAV = [
   'History', 'Shortcuts', 'About',
 ] as const;
 
+/** Focus a popover row the card picked itself (not the user): its ring stays
+ *  hidden until the first key press, so a mouse-opened menu shows no ring. */
+function autoFocus(el: HTMLElement | null | undefined) {
+  if (!el) return;
+  el.dataset.autofocus = '';
+  el.focus();
+  addEventListener('keydown', () => document.querySelectorAll<HTMLElement>('[data-autofocus]')
+    .forEach(node => delete node.dataset.autofocus), {once: true, capture: true});
+}
+
 function DefaultBrowserSetting() {
   const [status, setStatus] = useState('checking');
   const request = useRef(0);
@@ -144,6 +154,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const sidebarFirstSync = useRef(true);
   const [settings, setSettings] = useState(false);
   const [settingsNav, setSettingsNav] = useState(native ? 'Default Browser' : 'Appearance');
+  // The section list scrolls on short windows: keep the current section in view.
+  useEffect(() => {
+    document.querySelector('.settings-nav button[aria-current="true"]')?.scrollIntoView({block: 'nearest'});
+  }, [settingsNav]);
   const [settingsQuery, setSettingsQuery] = useState('');
   const settingsSearch = useRef<HTMLInputElement>(null);
   const settingsScroll = useRef<HTMLDivElement>(null);
@@ -199,7 +213,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const card = document.getElementById('popover-more');
     const target = moreSub ? card?.querySelector<HTMLElement>('button:not(:disabled)')
       : moreReturn.current ? card?.querySelector<HTMLElement>(`[data-sub="${moreReturn.current}"]`) : null;
-    target?.focus();
+    autoFocus(target);
   }, [moreSub, showMore]);
   const extensionsPopover = usePresence(showExtensions);
   const bookmarksPopover = usePresence(showBookmarks);
@@ -1182,14 +1196,14 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   useEffect(() => {
     if (!isSurface || !popoverKind || popoverKind === 'suggestions') return;
     const frame = requestAnimationFrame(() =>
-      document.querySelector<HTMLElement>('.chrome-popover :is(button, input, select, a[href]):not([disabled])')?.focus());
+      autoFocus(document.querySelector<HTMLElement>('.chrome-popover :is(button, input, select, a[href]):not([disabled])')));
     return () => cancelAnimationFrame(frame);
   }, [isSurface, popoverKind]);
   // More menu: focus its first item on open (its Glass also carries the
   // ArrowUp/Down cycling handler, mirroring the tab menu).
   useEffect(() => {
     if (!showMore) return;
-    document.querySelector<HTMLElement>('.more-popover button')?.focus();
+    autoFocus(document.querySelector<HTMLElement>('.more-popover button'));
   }, [showMore]);
 
   function setSidebarTabs(next: boolean) {
@@ -1644,7 +1658,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     </>;
   }
 
+  // The scroll a nav click causes must not re-pick the section (near the end
+  // the clicked one may never reach the top line).
+  const settingsNavClickAt = useRef(0);
   function scrollToSettings(label: string) {
+    settingsNavClickAt.current = performance.now();
     const viewport = settingsScroll.current;
     const section = viewport?.querySelector<HTMLElement>(`.settings-content > section[aria-label="${label}"]:not([hidden])`);
     if (!viewport || !section) return;
@@ -2702,9 +2720,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             <ScrollArea ref={settingsScroll} foot={80} className="settings-scroll" onScroll={event => {
               const el = event.currentTarget;
               const top = el.getBoundingClientRect().top + 14 * UI_SCALE;
+              if (performance.now() - settingsNavClickAt.current < 400) return;
               let current = '';
+              // At the very bottom the last sections can't reach the top line: pick the last one.
+              const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
               el.querySelectorAll<HTMLElement>('.settings-section').forEach(section => {
-                if (!section.hidden && section.getBoundingClientRect().top <= top) current = section.getAttribute('aria-label') ?? current;
+                if (!section.hidden && (atEnd || section.getBoundingClientRect().top <= top)) current = section.getAttribute('aria-label') ?? current;
               });
               if (current && (SETTINGS_NAV as readonly string[]).includes(current)) setSettingsNav(current);
             }}>
