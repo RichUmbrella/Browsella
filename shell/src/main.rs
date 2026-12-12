@@ -291,6 +291,20 @@ fn open_popup_as_tab(target_url: Option<&CefString>, disposition: WindowOpenDisp
     1
 }
 
+/// Strict command check: the command must re-serialize to exactly what the
+/// UI sent (no smuggled fields), treating an omitted optional field and an
+/// explicit null alike. Without that, `{"type":"splitView"}` was rejected
+/// because `SplitView { id: None }` serializes as `"id":null`.
+fn command_round_trips(command: &Command, sent: serde_json::Value) -> bool {
+    fn strip(value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(map) => serde_json::Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).collect()),
+            other => other,
+        }
+    }
+    serde_json::to_value(command).ok().map(strip) == Some(strip(sent))
+}
+
 /// This process's installed-app identity (app windows only), set once in
 /// main() from --browsella-app-id/-url/-scope.
 struct AppIdentity { slug: String, start_url: String, scope: String }
@@ -1287,7 +1301,7 @@ impl BrowserSideHandler for Queries {
             // no-smuggled-fields property of the previous triple parse.
             serde_json::from_str::<serde_json::Value>(request).ok().and_then(|value| {
                 let command = serde_json::from_value::<Command>(value.clone()).ok()?;
-                (serde_json::to_value(&command).ok() == Some(value)).then_some(command)
+                command_round_trips(&command, value).then_some(command)
             })
         } else { None };
         drain_pending();
@@ -4247,7 +4261,34 @@ fn browser_entry(exe: &std::path::Path) -> Option<String> {
         .replace('$', r"\\$").replace('`', r"\\`").replace('%', "%%");
         format!("\"{quoted}\"")
     };
-    Some(format!("[Desktop Entry]\nType=Application\nName=Browsella\nExec={exec} --ozone-platform=x11 %U\nIcon=browsella\nCategories=Network;WebBrowser;\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n"))
+    // Same identity as the packaged entry (packaging/appimage/browsella.desktop):
+    // the window's WM_CLASS / app-id is "browsella", so StartupWMClass and
+    // the file name agree and docks show one icon for pinned and running.
+    Some(format!("[Desktop Entry]\nType=Application\nName=Browsella\nGenericName=Web Browser\nComment=Browse the web\nExec={exec} --ozone-platform=x11 %U\nIcon=browsella\nTerminal=false\nStartupNotify=true\nStartupWMClass=browsella\nCategories=Network;WebBrowser;\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nActions=NewWindow;PrivateWindow;\nX-Browsella-Generated=true\n\n[Desktop Action NewWindow]\nName=New Window\nExec={exec} --ozone-platform=x11 --new-window\n\n[Desktop Action PrivateWindow]\nName=Private Window\nExec={exec} --ozone-platform=x11 --incognito\n"))
+}
+
+/// Put Browsella's icon in the user's hicolor theme when no theme has it,
+/// so the generated entry's Icon=browsella resolves for a non-integrated
+/// AppImage. Sources: the AppImage's usr/share/icons, else the UI logo.
+fn ensure_browser_icon(data_home: &std::path::Path) {
+    let dirs = std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut roots: Vec<PathBuf> = vec![data_home.to_path_buf()];
+    roots.extend(std::env::split_paths(&dirs).filter(|p| p.is_absolute()));
+    let has = roots.iter().any(|root| ["256x256/apps/browsella.png", "scalable/apps/browsella.svg", "128x128/apps/browsella.png"]
+        .iter().any(|rel| root.join("icons/hicolor").join(rel).is_file()));
+    if has { return; }
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from).filter(|p| p.is_absolute());
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
+    let sources = [
+        (appdir.as_ref().map(|a| a.join("usr/share/icons/hicolor/256x256/apps/browsella.png")), "256x256/apps/browsella.png"),
+        (appdir.as_ref().map(|a| a.join("usr/share/icons/hicolor/scalable/apps/browsella.svg")), "scalable/apps/browsella.svg"),
+        (exe_dir.as_ref().map(|d| d.join("ui/media/logo.png")), "256x256/apps/browsella.png"),
+    ];
+    for (src, rel) in sources {
+        let Some(src) = src.filter(|p| p.is_file()) else { continue };
+        let dest = data_home.join("icons/hicolor").join(rel);
+        if dest.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::copy(&src, &dest).is_ok() { break; }
+    }
 }
 
 fn ensure_browser_entry() -> Option<()> {
@@ -4255,15 +4296,24 @@ fn ensure_browser_entry() -> Option<()> {
     let path = apps.join(BROWSER_ENTRY);
     let dirs = std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    if path.is_file() || std::env::split_paths(&dirs).any(|p| p.is_absolute() && p.join("applications").join(BROWSER_ENTRY).is_file()) {
-        return Some(());
-    }
     let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file())
         .or_else(|| std::env::current_exe().ok())?;
     let entry = browser_entry(&exe)?;
+    // An entry we generated earlier is refreshed (the AppImage may have
+    // moved or been renamed); anyone else's entry is left alone.
+    let ours = std::fs::read_to_string(&path).ok().map(|text| text.contains("\nX-Browsella-Generated=true\n"));
+    match ours {
+        Some(false) => return Some(()),
+        Some(true) if std::fs::read_to_string(&path).ok().as_deref() == Some(entry.as_str()) => return Some(()),
+        Some(true) => {}
+        None if std::env::split_paths(&dirs).any(|p| p.is_absolute() && p.join("applications").join(BROWSER_ENTRY).is_file()) => return Some(()),
+        None => {}
+    }
     std::fs::create_dir_all(&apps).ok()?;
-    use std::io::Write;
-    std::fs::File::create_new(path).ok()?.write_all(entry.as_bytes()).ok()?;
+    let tmp = apps.join(".browsella.desktop.tmp");
+    std::fs::write(&tmp, entry.as_bytes()).ok()?;
+    std::fs::rename(&tmp, &path).ok()?;
+    if let Some(data_home) = user_data_home() { ensure_browser_icon(&data_home); }
     desktop_command("update-desktop-database", &[apps.to_str()?]);
     Some(())
 }
@@ -5335,6 +5385,19 @@ mod desktop_tests {
     use super::*;
 
     #[test]
+    fn optional_command_fields_may_be_omitted_or_null() {
+        let accept = |v: serde_json::Value| serde_json::from_value::<Command>(v.clone()).ok().is_some_and(|c| command_round_trips(&c, v));
+        assert!(accept(json!({"type": "splitView"})));
+        assert!(accept(json!({"type": "splitView", "id": 3})));
+        assert!(accept(json!({"type": "toggleBookmark", "url": "https://a.example/"})));
+        assert!(accept(json!({"type": "toggleBookmark", "url": "https://a.example/", "title": null})));
+        assert!(accept(json!({"type": "toggleBookmark", "url": "https://a.example/", "title": "A"})));
+        // Smuggled fields are still refused.
+        assert!(!accept(json!({"type": "splitView", "id": 3, "evil": 1})));
+        assert!(!accept(json!({"type": "splitView", "evil": null, "x": 1})));
+    }
+
+    #[test]
     fn app_scope_routing_keeps_sign_in_flows_inside_the_app() {
         let scope = "https://github.com/";
         // A clicked link to another site leaves for the browser.
@@ -5440,6 +5503,17 @@ mod desktop_tests {
     fn desktop_entry_quotes_executable_and_accepts_links() {
         let simple = browser_entry(std::path::Path::new("/opt/Browsella-0.1.AppImage")).unwrap();
         assert!(simple.contains("Exec=/opt/Browsella-0.1.AppImage --ozone-platform=x11 %U"));
+        assert!(simple.contains("\nStartupWMClass=browsella\n") && simple.contains("\nIcon=browsella\n"));
+        // The generated entry must pass desktop-file-validate like the packaged one.
+        if std::process::Command::new("desktop-file-validate").arg("--help").output().is_ok_and(|o| o.status.success()) {
+            for exe in ["/opt/Browsella-0.1.AppImage", "/opt/My Browser/App%1"] {
+                let file = std::env::temp_dir().join(format!("browsella-{}-{}.desktop", std::process::id(), exe.len()));
+                std::fs::write(&file, browser_entry(std::path::Path::new(exe)).unwrap()).unwrap();
+                let out = std::process::Command::new("desktop-file-validate").arg(&file).output().unwrap();
+                let _ = std::fs::remove_file(&file);
+                assert!(out.status.success() && out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+            }
+        }
         let entry = browser_entry(std::path::Path::new("/opt/My Browser/App%1")).unwrap();
         assert!(entry.contains("Exec=\"/opt/My Browser/App%%1\" --ozone-platform=x11 %U\n"));
         assert!(browser_entry(std::path::Path::new("/opt/bad\nName=Bad")).is_none());

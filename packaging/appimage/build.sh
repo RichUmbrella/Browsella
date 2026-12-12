@@ -31,8 +31,12 @@ install -m 0644 "$app/browsella.desktop" "$app/usr/share/applications/"
 app_id="$(cat "$repo/branding/app-id")"
 sed "s/__BROWSELLA_APP_ID__/$app_id/" "$repo/packaging/appimage/browsella.metainfo.xml" \
     > "$app/usr/share/metainfo/$app_id.metainfo.xml"
-cp -a "$repo/branding/hicolor" "$app/usr/share/icons"
-ln -s usr/share/icons/256x256/apps/browsella.png "$app/browsella.png"
+# Theme layout: usr/share/icons/hicolor/<size>/apps/browsella.png (plus
+# scalable and symbolic), so Icon=browsella resolves after integration.
+mkdir -p "$app/usr/share/icons"
+cp -a "$repo/branding/hicolor" "$app/usr/share/icons/hicolor"
+test -f "$app/usr/share/icons/hicolor/256x256/apps/browsella.png"
+ln -s usr/share/icons/hicolor/256x256/apps/browsella.png "$app/browsella.png"
 ln -s browsella.png "$app/.DirIcon"
 # Bundled fallback fonts (used only when the host has no fontconfig setup).
 fonts_staged=0
@@ -50,6 +54,9 @@ else
     echo "warning: no bundled fonts found under packaging/appimage/fonts; AppImage relies on host fontconfig" >&2
 fi
 desktop-file-validate "$app/browsella.desktop"
+if command -v appstreamcli >/dev/null; then
+    appstreamcli validate --no-net --explain "$app/usr/share/metainfo/$app_id.metainfo.xml"
+fi
 
 file="Browsella-$version-x86_64.AppImage"
 cd "$stage"

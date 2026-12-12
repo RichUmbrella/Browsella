@@ -9,7 +9,13 @@
     <p>Browsella is a desktop browser for Linux built on Chromium Embedded Framework and designed
     around a compact toolbar, private browsing, and a customizable reading view.</p>
   </description>
-  <!-- TODO: add the approved project homepage and publisher metadata. -->
+  <url type="homepage">https://github.com/RichUmbrella/Browsella</url>
+  <url type="bugtracker">https://github.com/RichUmbrella/Browsella/issues</url>
+  <developer id="io.github.richumbrella">
+    <name>Browsella contributors</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <icon type="stock">browsella</icon>
   <launchable type="desktop-id">browsella.desktop</launchable>
   <categories>
     <category>Network</category>

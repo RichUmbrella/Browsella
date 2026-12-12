@@ -2,12 +2,15 @@
 Type=Application
 Name=Browsella
 GenericName=Web Browser
+Comment=Browse the web
+Keywords=web;browser;internet;
 Exec=browsella %U
 Icon=browsella
 StartupWMClass=browsella
 Categories=Network;WebBrowser;
 MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 Terminal=false
+StartupNotify=true
 Actions=NewWindow;PrivateWindow;
 
 [Desktop Action NewWindow]
