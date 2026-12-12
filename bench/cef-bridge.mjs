@@ -261,14 +261,17 @@ try {
   await command(run,{type:'navigate',input:`${root}/fourth`});
   await until(async () => (await status()).tabs.some(tab => tab.url === `${root}/fourth` && !tab.failed),'fourth tab recovers from the dead navigation');
   // The omnibox must resolve the bang to a Wikipedia search before navigating.
-  // cefQuery is injected as a read-only property, so the dispatched input cannot be
-  // captured; assert it through the observable tab state instead.
-  await evaluate(run.chrome, `(() => {
-    const input = document.querySelector('input[aria-label="Smart Search"]');
-    input.value = '!wikipedia test';
-    input.closest('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
-    return null;
-  })()`);
+  // Type it for real: the field is a controlled React input, so assigning
+  // .value and dispatching submit is ignored (the old form of this check).
+  await click(run.chrome,'input[aria-label="Smart Search"]');
+  // Earlier bridge steps can leave the field focused (a click then places
+  // the caret, as in Chrome): replace the shown URL like a user would.
+  await evaluate(run.chrome, `document.querySelector('input[aria-label="Smart Search"]').select()`);
+  await withTarget(run.chrome, async call => {
+    await call('Input.insertText', {text: '!wikipedia test'});
+    for (const type of ['rawKeyDown', 'char', 'keyUp'])
+      await call('Input.dispatchKeyEvent', {type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'char' ? {text: '\r'} : {})});
+  });
   await until(async () => (await status()).tabs.some(tab => (tab.url || '').startsWith('https://en.wikipedia.org/')),
     'bang input resolves to a Wikipedia search');
   await until(async () => (await status()).history.some(visit => (visit.url || '').startsWith('https://en.wikipedia.org/')),
