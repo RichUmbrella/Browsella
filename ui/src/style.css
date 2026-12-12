@@ -93,6 +93,8 @@ html:not([data-surface="popover"]) { background: transparent; }
 .app-title{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;padding:0 8px;height:40px}
 .app-icon{width:16px;height:16px;border-radius:4px;flex:none}
 .app-name{flex:1 1 auto;min-width:0;text-align:left;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-title .app-tab-row{flex:0 1 50%;min-width:0}
+.more-note{margin:2px 4px 6px;padding:6px 8px;border-radius:var(--r-control);font-size:12px;line-height:1.35;background:color-mix(in srgb, var(--lg-destructive, #c62828) 14%, transparent)}
 [data-layout=separate] .tab-row{padding-block:0}
 [data-layout="sidebar"] .toolbar .actions:last-child { margin-left: auto; }
 .actions { flex: none; }

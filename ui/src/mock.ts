@@ -31,6 +31,8 @@ export function createMockBridge(): BrowserBridge {
     canGoBack: active().index > 0,
     canGoForward: active().index < active().entries.length - 1,
     readable: currentUrl() === articleUrl,
+    // Preview of an installed app window: ?app=Name (local tests only).
+    appName: typeof location !== 'undefined' ? new URLSearchParams(location.search).get('app') : null,
   });
   let downloadsDir: string | null = null;
   let state = snapshot();

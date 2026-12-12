@@ -2026,8 +2026,15 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       {photoGlass && wallStrip()}
       <div className="title-row">
         {appMode ? <div className="app-title">
+          {/* App windows have no toolbar: keep Back and Reload reachable
+              (minimal-ui), and show tabs only when a link or sign-in popup
+              opened a second one, so nothing is stranded out of view. */}
+          <Tool label="Back" icon={<ArrowLeft />} disabled={!browser.canGoBack} onClick={() => bridge.dispatch({type: 'back'})} />
+          <Tool label={active.loading ? 'Stop' : 'Reload'} icon={active.loading ? <X /> : <RotateCw />}
+            onClick={() => bridge.dispatch({type: active.loading ? 'stop' : 'reload'})} />
           {browser.appIcon ? <img className="app-icon" src={browser.appIcon} alt="" /> : <AppWindow size={16} aria-hidden="true" />}
           <span className="app-name">{appTitle}</span>
+          {browser.tabs.length > 1 && <Glass className="tab-row app-tab-row" variant="regular">{tabs()}</Glass>}
         </div> : layout === 'separate' ? <div className="window-drag" aria-hidden="true" /> : <Glass className="tab-row" variant="regular">
           {!sidebarMounted && tabs()}
           {!sidebarMounted && <Tool label="New tab" hint={combo('newTab')} icon={<Plus />} onClick={newTab} />}
@@ -2105,8 +2112,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                 {/* Adaptive shortcuts: only when the page offers them (shell probes each load). */}
                 {native && browser.article && <Tool label="Reader view" hint={combo('reader')} icon={<BookOpen />}
                   pressed={browser.readerOpenTab === active.id} onClick={() => bridge.dispatch({type: 'openReader'})} />}
-                {native && !appMode && (browser.installable || appInstalled) &&
-                  <Tool label={appInstalled ? 'Open app window' : 'Install app'} icon={<AppWindow />} onClick={() => bridge.dispatch({type: 'installWebApp'})} />}
+                {native && !appMode && (browser.installable || appInstalled || browser.appInstall?.state === 'installing') &&
+                  <Tool label={browser.appInstall?.state === 'installing' ? `Installing ${browser.appInstall.text}…`
+                    : browser.appInstall?.state === 'error' ? browser.appInstall.text
+                    : appInstalled ? 'Open app window' : 'Install app'}
+                    icon={<AppWindow />} disabled={browser.appInstall?.state === 'installing'} onClick={() => bridge.dispatch({type: 'installWebApp'})} />}
                 {!isStartUrl(active.url) && /^https?:\/\//.test(active.url) &&
                   <Tool label={isBookmarked ? 'Remove bookmark' : 'Bookmark page'} hint={combo('bookmark')}
                     icon={<Star className={isBookmarked ? 'bookmarked-star' : undefined} />} pressed={isBookmarked} onClick={toggleBookmarkActive} />}
@@ -2310,8 +2320,13 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'print'}); setShowMore(false); }}>
           <Printer size={14} aria-hidden="true" /> Print page <span className="more-hint">{combo('print')}</span>
         </button>
-        {!appMode && !isStartUrl(active.url) && /^https?:\/\//.test(active.url) && <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'installWebApp'}); setShowMore(false); }}>
-          <AppWindow size={14} aria-hidden="true" /> {appInstalled ? 'Open app window' : 'Install as web app'}
+        {!appMode && browser.appInstall?.state === 'error' && <p className="more-note" role="alert">{browser.appInstall.text}</p>}
+        {!appMode && !isStartUrl(active.url) && /^https?:\/\//.test(active.url) && <button type="button" role="menuitem"
+          disabled={browser.appInstall?.state === 'installing'} onClick={() => { bridge.dispatch({type: 'installWebApp'}); setShowMore(false); }}>
+          {/* Honest labelling: a page without a usable manifest becomes an
+              app from its title and icons, not a "web app" it never declared. */}
+          <AppWindow size={14} aria-hidden="true" /> {browser.appInstall?.state === 'installing' ? `Installing ${browser.appInstall.text}…`
+            : appInstalled ? 'Open app window' : browser.installable ? 'Install as web app' : 'Create app from this page'}
         </button>}
         </>}
         {moreSub === 'library' && <>

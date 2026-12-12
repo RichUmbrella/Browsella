@@ -252,3 +252,20 @@ test('Settings category buttons scroll within Settings on wide and narrow window
     }
   }
 });
+
+test('app windows keep Back and Reload and show tabs only when a second one opens', async ({page}) => {
+  await page.goto('/?app=GitHub');
+  const title = page.locator('.app-title');
+  await expect(title.locator('.app-name')).toHaveText('GitHub');
+  await expect(title.getByRole('button', {name: 'Back'})).toBeDisabled();
+  await expect(title.getByRole('button', {name: 'Reload'})).toBeVisible();
+  await expect(page.locator('.browser-toolbar')).toHaveCount(0);
+  // The preview starts with two tabs: the strip shows; with one it goes.
+  await expect(title.locator('.app-tab-row')).toHaveCount(1);
+  await page.keyboard.press('Control+w');
+  await expect(title.locator('.app-tab-row')).toHaveCount(0);
+  const before = await page.evaluate(() => window.innerHeight);
+  await page.keyboard.press('Control+t');
+  await expect(title.locator('.app-tab-row')).toHaveCount(1);
+  expect(await page.evaluate(() => window.innerHeight)).toBe(before);
+});
