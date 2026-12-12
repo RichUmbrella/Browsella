@@ -2145,7 +2145,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                 // Glisse focuses the inner input itself when the field's padding is
                 // clicked (no pointerdown reaches it): claim chrome focus here too.
                 if (native) bridge.dispatch({type: 'chromeFocus', owned: true});
-                event.currentTarget.select(); setOmniQuery(event.currentTarget.value); setOmniOpen(true); setOmniIndex(-1); captureOmniRect();
+                // Keep a half-typed query when focus returns (window refocus, CEF focus
+                // moves): selecting it all made the next keystroke wipe it.
+                if (!addressTyped.current) event.currentTarget.select();
+                setOmniQuery(event.currentTarget.value); setOmniOpen(true); setOmniIndex(-1); captureOmniRect();
               }}
               onBlur={() => {
                 // A blur immediately followed by a refocus is CEF moving

@@ -32,6 +32,7 @@ static CHROME_HEIGHT: AtomicI32 = AtomicI32::new(112);
 /// Window close passes; can_close closes the browsers first (see there).
 static CLOSE_ATTEMPTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static COOKIES_FLUSHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SESSION_FINAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A private window's throwaway profile, removed on exit.
 static PRIVATE_PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -4040,6 +4041,9 @@ sys.stdout.write(json.dumps(out))
     }
 
     fn save_session(&mut self, force: bool) {
+        // can_close saved the final session while every tab was alive; a
+        // later save (load end, delayed save) would drop closing tabs.
+        if SESSION_FINAL.load(Ordering::Relaxed) { return; }
         let Some(path) = &self.session_path else { return };
         let maximized = self.window.is_maximized() != 0;
         let size = self.window.size();
@@ -4864,6 +4868,7 @@ wrap_window_delegate! {
                     shell.close_ext_popup();
                     let _ = shell.dispatch(Command::State);
                     shell.save_session(true);
+                    SESSION_FINAL.store(true, Ordering::Relaxed);
                     // on_window_destroyed exits without CEF shutdown, so the
                     // cookie store must be on disk before the window goes.
                     match cookie_manager_get_global_manager(None) {
