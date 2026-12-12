@@ -5290,6 +5290,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None => root.join("browsella"),
             }))
             .ok_or("Missing profile directory")?;
+        sweep_private_profiles(&profile, |pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
         let profile = if private { profile.join(format!("private-{}", std::process::id())) } else { profile };
         std::fs::create_dir_all(&profile)?;
         Some(profile.canonicalize()?)
@@ -5337,7 +5338,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     run_message_loop();
     shutdown();
+    if private && profile.file_name().is_some_and(|n| n.to_string_lossy().starts_with("private-")) {
+        let _ = std::fs::remove_dir_all(&profile);
+    }
     Ok(())
+}
+
+/// Delete private-window profiles (`private-<pid>`) left by processes that
+/// are gone: a private window's cookies and cache must not outlive it, and
+/// shutdown can be cut short by the exit watchdog. `alive` checks a pid.
+fn sweep_private_profiles(root: &std::path::Path, alive: impl Fn(u32) -> bool) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix("private-").and_then(|p| p.parse::<u32>().ok()) else { continue };
+        if !alive(pid) && entry.file_type().is_ok_and(|t| t.is_dir()) && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -5390,6 +5410,16 @@ mod import_decrypt_tests {
 #[cfg(test)]
 mod desktop_tests {
     use super::*;
+
+    #[test]
+    fn stale_private_profiles_are_swept() {
+        let root = std::env::temp_dir().join(format!("browsella-sweep-{}", std::process::id()));
+        for d in ["private-11", "private-22", "privately", "Default"] { std::fs::create_dir_all(root.join(d).join("Cookies")).unwrap(); }
+        assert_eq!(sweep_private_profiles(&root, |pid| pid == 22), 1);
+        assert!(!root.join("private-11").exists() && root.join("private-22").exists());
+        assert!(root.join("privately").exists() && root.join("Default").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn optional_command_fields_may_be_omitted_or_null() {
