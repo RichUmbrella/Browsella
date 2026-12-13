@@ -87,7 +87,7 @@ export const DEFAULT_GLASS: GlassValues = {
 
 export const DEFAULT_UI: UiValues = {
   sidebarWidth: 244, tabRoundness: 10, buttonRoundness: 8, spacing: 100,
-  omniboxHeight: 36, animationSpeed: 100, density: 100,
+  omniboxHeight: 32, animationSpeed: 100, density: 100,
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -191,7 +191,15 @@ export function normalizeAppearance(value: unknown): Appearance {
 export function loadAppearance(): Appearance {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? normalizeAppearance(JSON.parse(raw)) : DEFAULT_APPEARANCE;
+    if (!raw) return DEFAULT_APPEARANCE;
+    let appearance = normalizeAppearance(JSON.parse(raw));
+    // 36 was the old default: move saved defaults to the compact 32 once.
+    if (appearance.ui.omniboxHeight === 36 && !localStorage.getItem('omnibox-32')) {
+      localStorage.setItem('omnibox-32', '1');
+      appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 32}};
+      saveAppearance(appearance);
+    }
+    return appearance;
   } catch {
     return DEFAULT_APPEARANCE;
   }

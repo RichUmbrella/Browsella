@@ -249,8 +249,16 @@ thread_local! {
 /// starting to load during layout). Mutating the shell
 /// directly there would panic with "RefCell already borrowed". Queue the
 /// mutation and apply it once no borrow is active.
-enum Pending {
+thread_local! {
+    /// Browser ids of tabs the user closed. Their DoClose must not fall
+    /// through to the window close handler (that would close the app).
+    pub(crate) static CLOSING_TABS: RefCell<std::collections::BTreeSet<i32>> = RefCell::new(std::collections::BTreeSet::new());
+}
+
+pub(crate) enum Pending {
     DesktopLaunch(Vec<String>),
+    ShowDownloads,
+    TabClosed(i32),
     Visit { tab: i32, url: String, title: Option<String> },
     AddExtension(String),
     CloseExtPopup(i32),
@@ -347,7 +355,7 @@ fn open_in_browser(url: &str) -> bool {
     spawn_detached(&mut cmd)
 }
 
-fn defer(event: Pending) {
+pub(crate) fn defer(event: Pending) {
     PENDING.with_borrow_mut(|queue| queue.push(event));
     drain_pending();
 }
@@ -434,6 +442,20 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             if !shell.unapproved_extensions.contains(&dir) { shell.unapproved_extensions.push(dir); }
         }
         Pending::CloseExtPopup(browser_id) => { shell.destroy_closed_ext_popup(browser_id); }
+        // A download started: show its progress, unless another card is open.
+        Pending::TabClosed(id) => {
+            CLOSING_TABS.with_borrow_mut(|ids| { ids.remove(&id); });
+            if let Some(pos) = shell.closing_tabs.iter().position(|(tab, _, _)| *tab == id) {
+                let (_, view, overlay) = shell.closing_tabs.remove(pos);
+                match overlay {
+                    Some(overlay) => overlay.destroy(),
+                    None => shell.content_panel.remove_child_view(Some(&mut View::from(&view))),
+                }
+            }
+        }
+        Pending::ShowDownloads => {
+            if shell.popover_kind.is_none() && shell.ext_popup.is_none() { let _ = shell.set_popover(Some("downloads".into())); }
+        }
         Pending::ExtPopupLoaded(browser_id) => {
             // Frame (re)loaded: corner vars set pre-navigation are gone and
             // patches were just injected — force bounds+resample on the
@@ -1780,6 +1802,8 @@ struct Shell {
     /// that CEF drops. present() opens the gate and runs the first real
     /// show_active/layout; every later path is unchanged.
     presented: std::cell::Cell<bool>,
+    /// Closed tabs whose browser is still shutting down: (id, view, overlay).
+    closing_tabs: Vec<(i32, BrowserView, Option<OverlayController>)>,
     /// Browser id of the tab whose page is in HTML fullscreen (video), and
     /// whether the window was already fullscreen before it.
     page_fullscreen: std::cell::Cell<Option<(i32, bool)>>,
@@ -1898,6 +1922,9 @@ impl Shell {
         clear_favicon(id);
         MATCHES.with_borrow_mut(|results| results.remove(&id));
         if let Some(mut toolbar) = view.chrome_toolbar() { self.window.remove_child_view(Some(&mut toolbar)); }
+        // Hiding the view left the page running (a closed video kept
+        // playing, then crashed CEF later). Silence it and close the browser.
+        if let Some(host) = browser.host() { host.set_audio_muted(1); }
         if view.runtime_style() == RuntimeStyle::CHROME {
             // CEF allows one Chrome-style BrowserView per window for the
             // window's lifetime: after this view closes, creating another
@@ -1914,11 +1941,13 @@ impl Shell {
             view.set_visible(0);
             if let Some(overlay) = tab_overlay { overlay.set_visible(0); overlay.destroy(); }
             drop(view);
-        } else if let Some(overlay) = tab_overlay {
-            overlay.set_visible(0);
-            overlay.destroy();
         } else {
-            self.content_panel.remove_child_view(Some(&mut View::from(&view)));
+            // Tear the view down only once CEF reports the browser closed
+            // (Pending::TabClosed), like the extension popup.
+            if let Some(overlay) = &tab_overlay { overlay.set_visible(0); }
+            CLOSING_TABS.with_borrow_mut(|ids| { ids.insert(id); });
+            self.closing_tabs.push((id, view, tab_overlay));
+            if let Some(host) = browser.host() { host.close_browser(1); }
         }
         if self.split_id == Some(id) { self.split_id = None; self.split_left = None; }
         if index < self.active { self.active -= 1; }
@@ -5273,7 +5302,7 @@ wrap_window_delegate! {
                 site_permissions: restored.map_or_else(std::collections::BTreeMap::new, |session| session.site_permissions.clone()),
                 restore_tabs: restored.is_some_and(|session| session.restore_tabs),
                 tabs_dirty: std::cell::Cell::new(false),
-                chrome_focus: false, presented: std::cell::Cell::new(false), page_fullscreen: std::cell::Cell::new(None), startup_link: None,
+                chrome_focus: false, presented: std::cell::Cell::new(false), closing_tabs: Vec::new(), page_fullscreen: std::cell::Cell::new(None), startup_link: None,
                 downloads_dir,
                 pinned: std::collections::BTreeSet::new(), mru: Vec::new(), closed_tabs: Vec::new(),
                 extensions: {

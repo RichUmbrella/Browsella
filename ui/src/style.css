@@ -615,7 +615,7 @@ html[data-theme=night] .window-controls .window-close:hover{color:#141114}
   --k-reflection: .28; --k-specular: .23; --k-border-light: .69;
   --k-border-alpha: .36; --k-shadow: .45; --k-glow: .25; --k-depth: .45;
   --radius-scale: 1.4; --tab-radius: 10px; --btn-radius: 8px;
-  --space-scale: 1; --omnibox-h: 36px; --anim-scale: 1; --sidebar-w: 244px; --density-scale: 1;
+  --space-scale: 1; --omnibox-h: 32px; --anim-scale: 1; --sidebar-w: 244px; --density-scale: 1;
   --glass-fill: color-mix(in srgb, var(--surface) calc(100% - var(--k-tint)), var(--accent));
   --glass-fill-a: color-mix(in srgb, var(--glass-fill) calc(var(--k-alpha) * 100%), transparent);
   --glass-fill-deep: color-mix(in srgb, var(--glass-fill) calc(var(--k-alpha) * 86%), transparent);
@@ -1794,8 +1794,8 @@ html[data-theme] body[data-theme] { --accent: var(--lg-fill); --focus-edge: var(
    between the window top and the address field's top edge, in every layout
    and size. Band = gap + 28px tab + gap; the nav row starts at the band's
    bottom with no top padding, so tab->address equals window->tab. ------ */
-html body { --band-gap: 8px; --nav-bottom: 10px; }
-@media (max-width: 912px) { html body { --band-gap: 6px; --nav-bottom: 8px; } }
+html body { --band-gap: 4px; --nav-bottom: 6px; }
+@media (max-width: 912px) { html body { --band-gap: 3px; --nav-bottom: 5px; } }
 html body .browser.native:not([data-zen="true"]) .title-row {
   min-height: calc(28px + 2 * var(--band-gap)); height: calc(28px + 2 * var(--band-gap)); align-items: center; box-sizing: border-box;
 }
@@ -1983,3 +1983,14 @@ html body .chrome-popover [data-autofocus]:focus-visible { outline: none; }
 .lg-scroller::-webkit-scrollbar-thumb { background: color-mix(in srgb, currentColor 35%, transparent); border-radius: 999px; }
 .lg-scroller::-webkit-scrollbar-track, .lg-scroller::-webkit-scrollbar-corner { background: transparent; }
 .lg-scroller::-webkit-scrollbar-button { display: none; }
+/* Compact header: toolbar groups and buttons match the address field height. */
+html body .browser-toolbar .lg-toolbar { height: var(--omnibox-h); min-height: 0; }
+html body .browser-toolbar .lg-toolbar .lg-button, html body .browser-toolbar > .lg-button { height: calc(var(--omnibox-h) - 4px); width: calc(var(--omnibox-h) - 4px); }
+html body .browser-toolbar > .more-button { height: var(--omnibox-h); width: var(--omnibox-h); }
+/* Popover consistency: Extensions actions wrap instead of clipping; Site info
+   uses the same small uppercase section labels as Extensions, and its notes
+   line up with the title. */
+#popover-extensions .extensions-head { flex-wrap: wrap; }
+#popover-extensions .extensions-head .actions { flex-wrap: wrap; }
+#popover-siteinfo .setting > span:first-child { font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; opacity: .75; }
+#popover-siteinfo .settings-note { padding-inline: 0; margin-inline: 0; }

@@ -139,7 +139,7 @@ wrap_request_handler! {
         fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
                             request: Option<&mut Request>, gesture: i32, redirect: i32) -> i32 {
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
-            if let Some(browser) = browser { dismiss(browser.identifier()); }
+            if let Some(browser) = browser { dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier())); }
             // Installed app windows: a link the user follows out of the
             // app's scope opens in a normal Browsella tab instead.
             if let (Some(app), Some(request)) = (super::APP_IDENTITY.get(), request) {
@@ -157,8 +157,16 @@ wrap_request_handler! {
 wrap_life_span_handler! {
     pub struct ContentLife;
     impl LifeSpanHandler {
+        fn do_close(&self, browser: Option<&mut Browser>) -> i32 {
+            // A closed tab: remove its view (that completes the close) instead
+            // of letting CEF ask the whole window to close.
+            let Some(id) = browser.map(|b| b.identifier()) else { return 0 };
+            if !super::CLOSING_TABS.with_borrow(|ids| ids.contains(&id)) { return 0; }
+            super::defer(super::Pending::TabClosed(id));
+            1
+        }
         fn on_before_close(&self, browser: Option<&mut Browser>) {
-            if let Some(browser) = browser { dismiss(browser.identifier()); }
+            if let Some(browser) = browser { dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier())); }
         }
         fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
                            _popup_id: i32, target_url: Option<&CefString>,
@@ -522,11 +530,18 @@ wrap_download_handler! {
                             start: None, controls: None });
                         callback.cont(Some(&CefString::from(path_str.as_str())), 0);
                     } else {
-                        items.insert(item.id(), Download { name, url, state: "pending", percent: 0,
-                            is_pdf, is_crx, saved_path: None,
-                            start: Some(callback.clone()), controls: None });
+                        // Save straight to the downloads folder (no confirm step);
+                        // the Downloads card opens to show progress.
+                        let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name)));
+                        items.insert(item.id(), Download { name, url, state: "saving", percent: 0,
+                            is_pdf, is_crx, saved_path: None, start: None, controls: None });
+                        match target {
+                            Some(path) => callback.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), 0),
+                            None => callback.cont(None, 1),
+                        }
                     }
                 });
+                super::defer(super::Pending::ShowDownloads);
             }
             1
         }
