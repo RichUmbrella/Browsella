@@ -282,6 +282,7 @@ thread_local! {
 pub(crate) enum Pending {
     DesktopLaunch(Vec<String>),
     ShowDownloads,
+    PopoverLoaded,
     TabClosed(i32),
     Visit { tab: i32, url: String, title: Option<String> },
     AddExtension(String),
@@ -477,6 +478,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 }
             }
         }
+        Pending::PopoverLoaded => shell.apply_appearance_vars(),
         Pending::ShowDownloads => {
             if shell.popover_kind.is_none() && shell.ext_popup.is_none() { let _ = shell.set_popover(Some("downloads".into())); }
         }
@@ -894,6 +896,17 @@ wrap_request_handler! {
 }
 
 wrap_load_handler! {
+    // The popover page can load after the chrome sent its appearance vars
+    // (the Interface scale among them): give it the current ones.
+    struct PopoverLoad;
+    impl LoadHandler {
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _http_status_code: i32) {
+            if frame.as_ref().is_some_and(|f| f.is_main() != 0) { defer(Pending::PopoverLoaded); }
+        }
+    }
+}
+
+wrap_load_handler! {
     struct ExtPopupLoad;
     impl LoadHandler {
         fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _http_status_code: i32) {
@@ -958,6 +971,7 @@ wrap_client! {
     impl Client {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(PopoverLife::new(self.router.clone())) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(PopoverNavigation::new(self.router.clone())) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(PopoverLoad::new()) }
         fn on_process_message_received(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, source: ProcessId, m: Option<&mut ProcessMessage>) -> i32 {
             if !b.as_deref().is_some_and(|b| b.identifier() == POPOVER_BROWSER.load(Ordering::Relaxed))
                 || !f.as_deref().is_some_and(ui_frame) { return 0; }

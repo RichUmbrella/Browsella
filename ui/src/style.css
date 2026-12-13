@@ -453,7 +453,7 @@ html[data-theme="night"] .shortcuts kbd { background: color-mix(in srgb, current
 .suggestion:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
 .suggestion.active { background: color-mix(in srgb, var(--accent) 20%, transparent); box-shadow: inset 0 0 0 1px var(--lg-edge); }
 .suggestion svg { flex: none; }
-.suggestion[data-kind="search"] .suggestion-label { font-weight: 600; }
+.suggestion[data-kind="search"] .suggestion-label { font-weight: 500; }
 .suggestion-label { flex: 1 1 auto; min-width: 0; font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .suggestion-detail{text-align:right;opacity:.68;text-overflow:ellipsis;white-space:nowrap;flex:0 42%;min-width:0;font-size:12px;overflow:hidden}
 .custom-engine-form { margin-top: 6px; flex-wrap: wrap; }
@@ -1705,11 +1705,11 @@ html body .chrome-popover.more-popover button svg { width: 16px; height: 16px; s
 .more-group { flex: none; height: 10px; } /* 12px between groups incl. the 2px row gap; no separator line */
 html body .more-hint { color: var(--surface-text-muted); font-size: 12px; line-height: 16px; }
 @container (max-width: 250px) { .more-hint { display: none; } }
-/* Suggestions: 48px rows, 16px icon slot, title then detail, neutral lift */
-html body .omnibox-suggestions .suggestion { min-height: 48px; padding: 0 12px; gap: 12px; border-radius: 10px; border: 0; background: transparent;
+/* Suggestions: 36px rows (address bar + 4), 16px icon slot, title then detail, neutral lift */
+html body .omnibox-suggestions .suggestion { min-height: calc(var(--omnibox-h) + 4px); padding: 0 10px; gap: 10px; border-radius: 8px; border: 0; background: transparent;
   color: var(--lg-foreground); box-shadow: none; }
 html body .omnibox-suggestions .suggestion svg { width: 16px; height: 16px; flex: none; stroke-width: 1.7; }
-html body .omnibox-suggestions .suggestion-label { font-size: 14px; line-height: 20px; }
+html body .omnibox-suggestions .suggestion-label { font-size: 13.5px; line-height: 20px; font-weight: 450; }
 html body .omnibox-suggestions .suggestion-detail { font-size: 12px; line-height: 16px; color: var(--surface-text-muted); margin-left: auto; }
 html body .omnibox-suggestions .suggestion:hover { background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
 /* Not --lift: in light themes that is white on a white card. */
@@ -1994,18 +1994,10 @@ html body .browser-toolbar > .more-button.lg-glass { height: var(--omnibox-h); w
 #popover-extensions .extensions-head .actions { flex-wrap: wrap; }
 #popover-siteinfo .setting > span:first-child { font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; opacity: .75; }
 #popover-siteinfo .settings-note { padding-inline: 0; margin-inline: 0; }
-/* Professional top bar: lighter type, smaller icons, quiet controls that
-   only show a fill on hover or when selected. */
+/* Top bar: lighter type and smaller icons on the Glisse glass controls. */
 html body .tab-row .tab { height: 28px; font-weight: 500; border-radius: 8px; }
 html body .tab-row .tab .tab-title { font-size: 12.5px; font-weight: 500; }
-html body .tab-row .tab.lg-glass[data-selected="false"] { background: transparent; box-shadow: none; border-color: transparent; }
-html body .tab-row .tab.lg-glass[data-selected="false"]:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
-html body .tab-row > .lg-button.lg-glass { height: 26px; width: 26px; background: transparent; box-shadow: none; }
-html body .tab-row > .lg-button.lg-glass:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+html body .tab-row > .lg-button.lg-glass { height: 26px; width: 26px; }
 html body .browser-toolbar svg, html body .tab-row > .lg-button svg { width: 16px; height: 16px; stroke-width: 1.75; }
 html body .browser-toolbar .address-field { border-radius: 10px; font-size: 13.5px; }
-html body .browser-toolbar > .more-button.lg-glass { background: transparent; box-shadow: none; border-color: transparent; border-radius: 8px; }
-html body .browser-toolbar > .more-button.lg-glass:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-html body .browser .zoom-pill { height: 22px; padding: 0 8px; font-size: 11.5px; font-weight: 500; line-height: 1;
-  background: color-mix(in srgb, currentColor 10%, transparent); box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
-html body .browser .zoom-pill:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
+html body .browser .zoom-pill { height: 22px; padding: 0 8px; font-size: 11.5px; font-weight: 500; line-height: 1; }
