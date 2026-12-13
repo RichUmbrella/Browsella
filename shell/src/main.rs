@@ -284,6 +284,8 @@ pub(crate) enum Pending {
     DesktopLaunch(Vec<String>),
     ShowDownloads,
     PopoverLoaded,
+    /// A tab's main frame started loading: match its cleared colour to it.
+    PageBase(i32),
     TabClosed(i32),
     Visit { tab: i32, url: String, title: Option<String> },
     AddExtension(String),
@@ -529,6 +531,17 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             }
         }
         Pending::PopoverLoaded => shell.apply_appearance_vars(),
+        Pending::PageBase(id) => {
+            // The Chrome-style tab takes its page base from the view colour,
+            // so a link or Back away from Start kept Start's dark colour.
+            let Some(i) = shell.tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id)) else { return };
+            let is_start = shell.tabs[i].browser().and_then(|b| b.main_frame())
+                .is_some_and(|f| CefString::from(&f.url()).to_string().starts_with("browsella://start"));
+            let desired = if is_start { START_BG.load(Ordering::Relaxed) } else { 0xffff_ffff };
+            if let Some(cell) = shell.tab_bg_colours.get(i) {
+                if cell.get() != desired { shell.tabs[i].set_background_color(desired); cell.set(desired); }
+            }
+        }
         Pending::ShowDownloads => {
             if shell.popover_kind.is_none() && shell.ext_popup.is_none() { let _ = shell.set_popover(Some("downloads".into())); }
         }
@@ -3179,6 +3192,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 self.close_ext_popup();
                 let _ = self.set_popover(None);
                 self.page_fullscreen.set(Some((id, self.window.is_fullscreen() != 0)));
+                FULLSCREEN_REACHED.set(false);
                 self.window.set_fullscreen(1);
                 self.window.set_accelerator(4, 0x1B, 0, 0, 0, 1);
             }
@@ -5675,6 +5689,7 @@ wrap_window_delegate! {
             // Layout runs once from the posted task below (a synchronous
             // pass here duplicated it on every drag step).
             post_task(ThreadId::UI, Some(&mut LayoutViews::new()));
+            post_task(ThreadId::UI, Some(&mut PageFullscreenCheck::new()));
         }
 
         fn on_accelerator(&self, _window: Option<&mut Window>, command: i32) -> i32 {
@@ -5932,6 +5947,33 @@ wrap_task! {
     struct CloseForeign { browser: Browser }
     impl Task {
         fn execute(&self) { if let Some(host) = self.browser.host() { host.close_browser(1); } }
+    }
+}
+
+thread_local! { static FULLSCREEN_REACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+wrap_task! {
+    // The window manager left fullscreen while a page was fullscreen: end the
+    // page's fullscreen too, or the video kept covering the whole, now
+    // smaller, window. (No CEF fullscreen callback fires for a WM change.)
+    struct PageFullscreenCheck;
+    impl Task {
+        fn execute(&self) {
+            let host = SHELL.with_borrow_mut(|slot| {
+                let shell = slot.as_mut()?;
+                let (id, _) = shell.page_fullscreen.get()?;
+                // is_fullscreen() keeps answering 1 after a WM change on X11:
+                // compare with the display, once the window got there.
+                let (b, d) = (shell.window.bounds(), shell.window.display()?.bounds());
+                if b.width >= d.width && b.height >= d.height { FULLSCREEN_REACHED.set(true); return None; }
+                if !FULLSCREEN_REACHED.get() { return None; }
+                shell.page_fullscreen.set(Some((id, true)));
+                shell.set_page_fullscreen(id, false);
+                shell.tabs.iter().filter_map(|t| t.browser()).find(|b| b.identifier() == id).and_then(|b| b.host())
+            });
+            if let Some(host) = host { host.exit_fullscreen(1); }
+            drain_pending();
+        }
     }
 }
 

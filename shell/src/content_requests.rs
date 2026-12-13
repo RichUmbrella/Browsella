@@ -737,6 +737,7 @@ wrap_load_handler! {
             if frame.as_ref().is_some_and(|f| f.is_main() != 0) {
                 if let Some(browser) = browser {
                     super::clear_load_failed(browser.identifier());
+                    super::defer(super::Pending::PageBase(browser.identifier()));
                     super::clear_favicon(browser.identifier());
                     clear_error(browser.identifier());
                     if super::reader_view::open_tab() == Some(browser.identifier()) {
