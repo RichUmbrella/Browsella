@@ -1115,6 +1115,7 @@ wrap_client! {
         fn download_handler(&self) -> Option<DownloadHandler> { Some(content_requests::ContentDownloads::new()) }
         fn find_handler(&self) -> Option<FindHandler> { Some(PageFind::new()) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(PageDisplay::new()) }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(content_requests::PageMenu::new()) }
         fn on_process_message_received(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>, _source: ProcessId, _m: Option<&mut ProcessMessage>) -> i32 {
             0
         }
@@ -1684,13 +1685,17 @@ h.shadowRoot.replaceChildren(...s.map((c,i)=>{{const d=document.createElement('d
 fn view(url: &str, mut client: Client, style: RuntimeStyle, toolbar: ChromeToolbarType) -> BrowserView {
     if url == START {
         let bg = current_start_bg();
-        let settings = BrowserSettings { background_color: bg, ..Default::default() };
+        // The page base stays white: CEF fixes it at creation, and a start
+        // tab later shows web pages that rely on the white default. The
+        // start page paints its own art; the view colour covers resizes.
+        let settings = BrowserSettings { background_color: 0xffff_ffff, ..Default::default() };
         let view = browser_view_create(Some(&mut client), Some(&url.into()), Some(&settings),
             None, None, Some(&mut ViewStyle::new(style, toolbar))).expect("create browser view");
         view.set_background_color(bg);
         view
     } else {
-        browser_view_create(Some(&mut client), Some(&url.into()), Some(&BrowserSettings::default()),
+        let settings = BrowserSettings { background_color: 0xffff_ffff, ..Default::default() };
+        browser_view_create(Some(&mut client), Some(&url.into()), Some(&settings),
             None, None, Some(&mut ViewStyle::new(style, toolbar))).expect("create browser view")
     }
 }
@@ -5896,6 +5901,40 @@ fn local_file_url(input: &str, relative: bool) -> Option<Url> {
     Url::from_file_path(path).ok()
 }
 
+// Browsers Chromium creates on its own (an extension's chrome.tabs.create,
+// e.g. a welcome page; Chrome's own new-window paths) would open a stock
+// Chromium window: move their first page into a Browsella tab instead.
+wrap_client! {
+    struct ForeignClient;
+    impl Client {
+        fn request_handler(&self) -> Option<RequestHandler> { Some(ForeignNavigation::new()) }
+    }
+}
+
+wrap_request_handler! {
+    struct ForeignNavigation;
+    impl RequestHandler {
+        fn on_before_browse(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, r: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
+            let (Some(browser), Some(request)) = (b, r) else { return 0 };
+            if !f.is_some_and(|f| f.is_main() != 0) { return 0; }
+            let url = CefString::from(&request.url()).to_string();
+            // DevTools and view-source windows also get this client: leave them.
+            if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("chrome-extension://")) { return 0; }
+            defer(Pending::OpenPopupTab { url, foreground: true, current: false, opener: -1 });
+            post_task(ThreadId::UI, Some(&mut CloseForeign::new(browser.clone())));
+            drain_pending();
+            1
+        }
+    }
+}
+
+wrap_task! {
+    struct CloseForeign { browser: Browser }
+    impl Task {
+        fn execute(&self) { if let Some(host) = self.browser.host() { host.close_browser(1); } }
+    }
+}
+
 wrap_browser_process_handler! {
     struct Startup { root: PathBuf, style: RuntimeStyle, frameless: bool, toolbar: ChromeToolbarType, urls: Vec<String>, session_path: Option<PathBuf>, private: bool, loaded_extensions: std::collections::BTreeSet<String>, app_name: Option<String>, restored_session: Option<Session> }
     impl BrowserProcessHandler {
@@ -5914,6 +5953,7 @@ wrap_browser_process_handler! {
             defer(Pending::DesktopLaunch(desktop_urls(args)));
             1 // handled, suppress the default Chromium window
         }
+        fn default_client(&self) -> Option<Client> { Some(ForeignClient::new()) }
         fn on_before_child_process_launch(&self, command_line: Option<&mut CommandLine>) {
             network_blocker::child_process_launch(command_line);
         }

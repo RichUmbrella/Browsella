@@ -151,6 +151,22 @@ wrap_request_handler! {
             }
             0
         }
+
+        // Middle-click, Ctrl+click and Shift+click arrive here, not in
+        // on_before_popup. Unhandled, Alloy tabs navigated in place and the
+        // Chrome-style first tab opened a stock Chromium window.
+        fn on_open_urlfrom_tab(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+                               target_url: Option<&CefString>, target_disposition: WindowOpenDisposition,
+                               user_gesture: i32) -> i32 {
+            if target_disposition == WindowOpenDisposition::CURRENT_TAB { return 0; }
+            if let (Some(app), Some(url)) = (super::APP_IDENTITY.get(), target_url) {
+                let url = url.to_string();
+                if super::app_leaves_scope(&app.scope, "", &url, user_gesture != 0, false) && super::open_in_browser(&url) {
+                    return 1;
+                }
+            }
+            super::open_popup_as_tab(browser.map_or(-1, |b| b.identifier()), target_url, target_disposition)
+        }
     }
 }
 
@@ -826,5 +842,123 @@ wrap_load_handler! {
                 frame.execute_java_script(Some(&CefString::from(script.as_str())), Some(&origin), 0);
             }
         }
+    }
+}
+
+// Browsella's page context menu; every entry is run here.
+const CTX_OPEN_TAB: i32 = sys::cef_menu_id_t::MENU_ID_USER_FIRST as i32;
+const CTX_COPY_LINK: i32 = CTX_OPEN_TAB + 2;
+const CTX_SAVE_IMAGE: i32 = CTX_OPEN_TAB + 3;
+const CTX_INSPECT: i32 = CTX_OPEN_TAB + 4;
+const CTX_COPY_IMAGE_LINK: i32 = CTX_OPEN_TAB + 5;
+// CEF leaves its own ids disabled once the model is rebuilt.
+const CTX_RELOAD: i32 = CTX_OPEN_TAB + 6;
+const CTX_VIEW_SOURCE: i32 = CTX_OPEN_TAB + 7;
+// The Chrome-style first tab does not know CEF's MENU_ID_* ids either.
+const CTX_BACK: i32 = CTX_OPEN_TAB + 8;
+const CTX_FORWARD: i32 = CTX_OPEN_TAB + 9;
+const CTX_CUT: i32 = CTX_OPEN_TAB + 10;
+const CTX_COPY: i32 = CTX_OPEN_TAB + 11;
+const CTX_PASTE: i32 = CTX_OPEN_TAB + 12;
+
+fn http_url(url: &str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
+
+wrap_context_menu_handler! {
+    pub struct PageMenu;
+    impl ContextMenuHandler {
+        fn on_before_context_menu(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
+                                  params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
+            let (Some(params), Some(model)) = (params, model) else { return };
+            model.clear();
+            let item = |id: i32, label: &str| { model.add_item(id, Some(&label.into())); };
+            let link = CefString::from(&params.link_url()).to_string();
+            let image = CefString::from(&params.source_url()).to_string();
+            let is_image = params.has_image_contents() != 0 && (http_url(&image) || image.starts_with("data:image/"));
+            let edit = params.edit_state_flags().as_ref().0;
+            let has_selection = !CefString::from(&params.selection_text()).to_string().is_empty();
+            if http_url(&link) {
+                item(CTX_OPEN_TAB, "Open link in new tab");
+                item(CTX_COPY_LINK, "Copy link");
+                model.add_separator();
+            }
+            if is_image {
+                item(CTX_SAVE_IMAGE, "Save image as…");
+                if http_url(&image) { item(CTX_COPY_IMAGE_LINK, "Copy image address"); }
+                model.add_separator();
+            }
+            if params.is_editable() != 0 {
+                item(CTX_CUT, "Cut");
+                item(CTX_COPY, "Copy");
+                item(CTX_PASTE, "Paste");
+                model.set_enabled(CTX_CUT, (edit & 4 != 0) as i32);
+                model.set_enabled(CTX_COPY, (edit & 8 != 0) as i32);
+                model.set_enabled(CTX_PASTE, (edit & 16 != 0) as i32);
+                model.add_separator();
+            } else if has_selection {
+                item(CTX_COPY, "Copy");
+                model.add_separator();
+            }
+            item(CTX_BACK, "Back");
+            item(CTX_FORWARD, "Forward");
+            item(CTX_RELOAD, "Reload");
+            if let Some(b) = browser {
+                model.set_enabled(CTX_BACK, b.can_go_back());
+                model.set_enabled(CTX_FORWARD, b.can_go_forward());
+            }
+            model.add_separator();
+            item(CTX_VIEW_SOURCE, "View page source");
+            item(CTX_INSPECT, "Inspect");
+        }
+
+        fn on_context_menu_command(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
+                                   params: Option<&mut ContextMenuParams>, command_id: i32, _flags: EventFlags) -> i32 {
+            let Some(params) = params else { return 0 };
+            let link = CefString::from(&params.link_url()).to_string();
+            let image = CefString::from(&params.source_url()).to_string();
+            let opener = browser.as_ref().map_or(-1, |b| b.identifier());
+            match command_id {
+                CTX_OPEN_TAB => { super::open_popup_as_tab(opener, Some(&link.as_str().into()), WindowOpenDisposition::NEW_BACKGROUND_TAB); }
+                CTX_COPY_LINK | CTX_COPY_IMAGE_LINK => {
+                    let text = if command_id == CTX_COPY_LINK { link } else { image };
+                    if let Some(frame) = frame { copy_text(frame, &text); }
+                }
+                CTX_BACK => { if let Some(b) = browser { b.go_back(); } }
+                CTX_FORWARD => { if let Some(b) = browser { b.go_forward(); } }
+                CTX_CUT => { if let Some(f) = frame { f.cut(); } }
+                CTX_COPY => { if let Some(f) = frame { f.copy(); } }
+                CTX_PASTE => { if let Some(f) = frame { f.paste(); } }
+                CTX_RELOAD => { if let Some(b) = browser { b.reload(); } }
+                CTX_VIEW_SOURCE => { if let Some(f) = browser.and_then(|b| b.main_frame()) { f.view_source(); } }
+                CTX_SAVE_IMAGE => { if let Some(host) = browser.and_then(|b| b.host()) { host.start_download(Some(&image.as_str().into())); } }
+                CTX_INSPECT => {
+                    if let Some(host) = browser.and_then(|b| b.host()) {
+                        let at = Point { x: params.xcoord(), y: params.ycoord() };
+                        host.show_dev_tools(None, None, None, Some(&at));
+                    }
+                }
+                _ => return 0,
+            }
+            1
+        }
+    }
+}
+
+// shortcut: CEF has no clipboard API. Put the text in a hidden, closed-shadow
+// textarea in the page, select it, and run the frame's Copy command; the page
+// gets its focus back. Swap for a native clipboard call if CEF grows one.
+fn copy_text(frame: &mut Frame, text: &str) {
+    let Ok(quoted) = serde_json::to_string(text) else { return };
+    let script = format!("(()=>{{const a=document.activeElement,h=document.createElement('div');\
+h.style.cssText='all:initial;position:fixed;left:-9999px;top:0';const t=document.createElement('textarea');\
+t.value={quoted};h.attachShadow({{mode:'closed'}}).append(t);document.documentElement.append(h);t.focus();t.select();\
+setTimeout(()=>{{h.remove();if(a&&a.focus)a.focus()}},400)}})()");
+    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+    post_delayed_task(ThreadId::UI, Some(&mut FrameCopy::new(frame.clone())), 120);
+}
+
+wrap_task! {
+    struct FrameCopy { frame: Frame }
+    impl Task {
+        fn execute(&self) { self.frame.copy(); }
     }
 }
