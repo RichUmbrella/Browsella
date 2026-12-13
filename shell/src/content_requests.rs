@@ -188,6 +188,7 @@ wrap_life_span_handler! {
                     return 1;
                 }
             }
+            if target_disposition == WindowOpenDisposition::NEW_POPUP { super::size_popup(_popup_features, _window_info); }
             super::open_popup_as_tab(_browser.map_or(-1, |b| b.identifier()), target_url, target_disposition)
         }
     }

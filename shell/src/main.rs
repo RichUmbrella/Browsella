@@ -311,6 +311,51 @@ thread_local! {
 /// popup windows (for example an extension onboarding page) otherwise keep
 /// the process alive after the main window closes. Always returns 1
 /// (cancel); only http/https and registered-extension URLs become tabs.
+/// A real popup (window.open with size features) opens at the size the page asked for.
+fn size_popup(features: Option<&PopupFeatures>, window_info: Option<&mut WindowInfo>) {
+    let _ = window_info;
+    let Some(f) = features else { return };
+    // CEF hosts popups in Views and ignores WindowInfo bounds: remember the
+    // size for on_popup_browser_view_created, which makes the window.
+    let size = (f.width_set != 0 || f.height_set != 0)
+        .then(|| (if f.width_set != 0 { f.width.clamp(200, 4000) } else { 800 }, if f.height_set != 0 { f.height.clamp(150, 4000) } else { 600 }));
+    POPUP_SIZE.with(|cell| cell.set(size));
+}
+
+thread_local! { static POPUP_SIZE: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) }; }
+
+wrap_window_delegate! {
+    struct PopupWindow { popup: BrowserView, width: i32, height: i32 }
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size { Size { width: self.width, height: self.height } }
+    }
+    impl PanelDelegate {}
+    impl WindowDelegate {
+        fn can_resize(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        fn can_close(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        fn can_minimize(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        fn can_maximize(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        fn on_window_created(&self, window: Option<&mut Window>) {
+            let Some(window) = window else { return };
+            if let Some(mut icon) = window_icon_image() { window.set_window_icon(Some(&mut icon)); }
+            window.set_to_fill_layout();
+            let mut popup = self.popup.clone();
+            window.add_child_view(Some(&mut View::from(&popup)));
+            window.set_title(Some(&"Browsella".into()));
+            // Centre on the browser window at the size the page asked for.
+            let parent = SHELL.with_borrow(|slot| slot.as_ref().map(|sh| sh.window.bounds()));
+            let (w, h) = (self.width, self.height);
+            match parent {
+                Some(p) if p.width > 0 && p.height > 0 =>
+                    window.set_bounds(Some(&Rect { x: p.x + (p.width - w) / 2, y: p.y + (p.height - h) / 2, width: w, height: h })),
+                _ => window.center_window(Some(&Size { width: w, height: h })),
+            }
+            window.show();
+            popup.request_focus();
+        }
+    }
+}
+
 fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: WindowOpenDisposition) -> i32 {
     let (current, foreground) = if disposition == WindowOpenDisposition::CURRENT_TAB {
         (true, true)
@@ -894,6 +939,7 @@ wrap_life_span_handler! {
                            _settings: Option<&mut BrowserSettings>,
                            _extra_info: Option<&mut Option<DictionaryValue>>,
                            _no_javascript_access: Option<&mut i32>) -> i32 {
+            if target_disposition == WindowOpenDisposition::NEW_POPUP { size_popup(_popup_features, _window_info); }
             open_popup_as_tab(_browser.map_or(-1, |b| b.identifier()), target_url, target_disposition)
         }
     }
@@ -1459,6 +1505,13 @@ wrap_browser_view_delegate! {
     impl BrowserViewDelegate {
         fn browser_runtime_style(&self) -> RuntimeStyle { self.style }
         fn chrome_toolbar_type(&self, _unused: Option<&mut BrowserView>) -> ChromeToolbarType { self.toolbar }
+        fn on_popup_browser_view_created(&self, _view: Option<&mut BrowserView>, popup: Option<&mut BrowserView>, is_devtools: i32) -> i32 {
+            // Sized window.open popups get our own window at that size;
+            // anything else keeps CEF's default window.
+            let (Some(popup), 0, Some((width, height))) = (popup, is_devtools, POPUP_SIZE.with(|cell| cell.take())) else { return 0 };
+            window_create_top_level(Some(&mut PopupWindow::new(popup.clone(), width, height)));
+            1
+        }
     }
 }
 
@@ -3090,6 +3143,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             self.window.set_accelerator(command, acc.key, acc.shift as i32, acc.ctrl as i32, acc.alt as i32, 1);
         }
         for (command, key, shift) in ZOOM_ACCELS { self.window.set_accelerator(command, key, shift as i32, 1, 0, 1); }
+        // Ctrl+1..8: that tab; Ctrl+9: the last tab (as in Chrome).
+        for n in 0..9 { self.window.set_accelerator(40 + n, 0x31 + n, 0, 1, 0, 1); }
     }
 
     /// True when an ext popup is open but keyboard focus has moved to a
@@ -5661,6 +5716,17 @@ wrap_window_delegate! {
                         }
                     }
                 });
+                return 1;
+            }
+            if (40..=48).contains(&command) {
+                SHELL.with_borrow_mut(|slot| {
+                    let Some(shell) = slot.as_mut() else { return };
+                    let last = shell.tabs.len().saturating_sub(1);
+                    let index = if command == 48 { last } else { (command - 40) as usize };
+                    let Some(id) = shell.tabs.get(index).and_then(|t| t.browser()).map(|b| b.identifier()) else { return };
+                    let _ = shell.dispatch(Command::Activate { id });
+                });
+                drain_pending();
                 return 1;
             }
             if (30..=36).contains(&command) {

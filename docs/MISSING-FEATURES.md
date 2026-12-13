@@ -9,14 +9,11 @@ means no code for it was found, not that it was tested and failed.
 |---|---|
 | DRM video (Widevine) | Netflix, Disney+, Spotify web and similar won't play. CEF's prebuilt builds ship no Widevine CDM. |
 | H.264/AAC in the release build | Some videos (e.g. X/Twitter embeds) need them. Only local codec builds have them (scripts/apply-codec-cef.sh). |
-| Right-click menu on pages | No custom page context menu handler; whatever CEF shows by default is all there is (no "Open link in new tab" tuned to Browsella tabs, "Search for…", etc.). |
-| Ctrl+1…Ctrl+9 tab switching | Not implemented. |
-| Searchable history page | History is a popover list; there is no full-page history with search by text or date. |
-| Bookmark folders and a bookmark manager | Bookmarks are a flat list (with import). |
+| Right-click menu on pages | No Browsella context-menu handler; the engine's default menu is used. Not checked on screen (input can't be driven in the test display). |
+| Bookmark folders | Bookmarks have a full page but are one flat list (no folders). |
 | Saving new passwords | Passwords can be imported and listed, but sites don't get a "Save password?" prompt or autofill. |
 | Address and card autofill | Turned off (privacy settings) with no Browsella replacement. |
 | Normal (non-private) second window | Only private windows and web-app windows open separately; no "New window" for the same profile. |
-| Pop-up window sizes | Real pop-ups now open (0.2.13) but use a default size, not the size the page asks for. |
 
 ## Missing: Chrome extras
 
@@ -39,10 +36,10 @@ means no code for it was found, not that it was tested and failed.
 Tabs with pinning, muting, freezing, split view, sidebar layout; private
 windows; web apps (install as app); extensions with Chrome Web Store
 installs; content blocking; downloads with pause/resume; bookmarks (flat);
-history popover; reader view; find in page; per-site zoom; site
+history page with search and day groups; bookmarks page; reader view; find in page; per-site zoom; site
 permissions; print; session restore; import from other browsers; themes and
-interface scale; local HTML files; real window.open pop-ups; optional
-auto-update.
+interface scale; local HTML files; real window.open pop-ups at the requested size;
+Ctrl+1…9 tab switching; optional auto-update.
 
 ## Partly verified only
 
