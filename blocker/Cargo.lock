@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "browsella-blocker"
-version = "0.2.2"
+version = "0.2.7"
 dependencies = [
  "adblock",
 ]
