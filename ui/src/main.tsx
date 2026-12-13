@@ -657,8 +657,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       if (!kind?.startsWith('tabmenu:')) { setTabMenuId(null); setTabMenuPos(null); }
     };
     addEventListener('browsella-popover-kind', sync as EventListener);
-    return () => removeEventListener('browsella-popover-kind', sync as EventListener);
-  }, [native, isSurface]);
+    // The shell nudges the suggestions card per keystroke: refresh now.
+    const omni = () => bridge.dispatch({type: 'state'});
+    if (isSurface) addEventListener('browsella-omni', omni);
+    return () => { removeEventListener('browsella-popover-kind', sync as EventListener); removeEventListener('browsella-omni', omni); };
+  }, [native, isSurface, bridge]);
   // The shell persists shortcuts synchronously and survives a crash, so its
   // session copy wins over a possibly-stale localStorage on startup.
   useEffect(() => {

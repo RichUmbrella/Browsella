@@ -3315,6 +3315,9 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 self.omni_query = query;
                 self.omni_open = open;
                 self.omni_index = index;
+                // The suggestions card polls state every 250ms: without a nudge
+                // it trailed the typing and its rows jumped (the flicker).
+                self.popover_event("omni");
             }
             Command::SuggestionRun { index } => {
                 if let Some(frame) = self.chrome.browser().and_then(|browser| browser.main_frame()) {

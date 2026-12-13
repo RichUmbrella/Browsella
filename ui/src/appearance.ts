@@ -89,7 +89,7 @@ export const DEFAULT_GLASS: GlassValues = {
 
 export const DEFAULT_UI: UiValues = {
   sidebarWidth: 244, tabRoundness: 10, buttonRoundness: 8, spacing: 100,
-  omniboxHeight: 36, animationSpeed: 100, density: 100, uiScale: 120,
+  omniboxHeight: 36, animationSpeed: 100, density: 100, uiScale: 110,
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -202,6 +202,12 @@ export function loadAppearance(): Appearance {
       localStorage.setItem('omnibox-36', '1');
       localStorage.removeItem('omnibox-24');
       appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 36}};
+      saveAppearance(appearance);
+    }
+    // 120 was the first default Interface scale; the default is now 110.
+    if (appearance.ui.uiScale === 120 && !localStorage.getItem('ui-scale-110')) {
+      localStorage.setItem('ui-scale-110', '1');
+      appearance = {...appearance, ui: {...appearance.ui, uiScale: 110}};
       saveAppearance(appearance);
     }
     return appearance;
