@@ -2455,7 +2455,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let (x, y, w, h) = unpack_rect(key);
         let handle = self.window.window_handle();
         let scale = window_shape::scale_for(handle, self.window.size().width);
-        let r = 32.min(w).min(h);
+        let r = 34.min(w).min(h);
         let size = (r as f64 * scale).round().max(1.0) as i32;
         for (dx, dy) in [(0, 0), (w - r, 0), (0, h - r), (w - r, h - r)] {
             let cx = ((x + dx) as f64 * scale).round() as i32;
@@ -2479,8 +2479,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let handle = self.window.window_handle();
         let scale = window_shape::scale_for(handle, self.window.size().width);
         // Must cover the card radius in DIP: 22px More/suggestions radius ×
-        // UI_SCALE 1.2 (ui/src/main.tsx) = 26.4 DIP.
-        let r = 32.min(w).min(h);
+        // the largest Interface scale, 1.5 (ui/src/appearance.ts) = 33 DIP.
+        let r = 34.min(w).min(h);
         let size = (r as f64 * scale).round().max(1.0) as i32;
         let mut layers = Vec::new();
         for (dx, dy, pos) in [(0,0,"left top"), (w-r,0,"right top"), (0,h-r,"left bottom"), (w-r,h-r,"right bottom")] {
@@ -3280,7 +3280,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             Command::SetAppearanceVars { vars } => {
                 let ok_key = |k: &str| (k.starts_with("--k-") || k.starts_with("--r-") || k.starts_with("--sp-")
                     || k.starts_with("--dur") || k.starts_with("--ease-")
-                    || ["--tab-radius", "--btn-radius", "--sidebar-w", "--omnibox-h", "--radius-scale",
+                    || ["--ui-scale", "--tab-radius", "--btn-radius", "--sidebar-w", "--omnibox-h", "--radius-scale",
                         "--space-scale", "--density-scale", "--anim-scale",
                         "--accent", "--accent-soft", "--focus-edge", "--caret"].contains(&k)) && k.len() <= 40;
                 let ok_val = |v: &str| !v.is_empty() && v.len() <= 80 && !v.bytes().any(|b| b";{}<>".contains(&b));

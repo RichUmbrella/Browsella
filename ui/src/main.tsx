@@ -130,7 +130,30 @@ function chromeWebStoreId(input: string): string | null {
   } catch { return null; }
 }
 
-const UI_SCALE = 1.2;
+// Interface zoom (Settings > Interface scale); the html zoom reads --ui-scale.
+let UI_SCALE = loadAppearance().ui.uiScale / 100;
+
+// Width breakpoints in style.css are written for a 1.2 interface scale and
+// media queries see the unzoomed window: rescale them to the current scale.
+const breakpoints = new WeakMap<CSSMediaRule, string>();
+function scaleBreakpoints(scale: number) {
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      // @layer / @supports / nested @media blocks hold more rules.
+      if ('cssRules' in rule) visit((rule as CSSGroupingRule).cssRules);
+      if (!(rule instanceof CSSMediaRule)) continue;
+      const original = breakpoints.get(rule) ?? rule.media.mediaText;
+      // The minifier writes (max-width: 768px) as (width<=768px).
+      if (!/width\s*[:<>]=?\s*[\d.]+px/.test(original)) continue;
+      breakpoints.set(rule, original);
+      const next = original.replace(/(width\s*[:<>]=?\s*)([\d.]+)px/g, (_, key: string, px: string) => `${key}${Math.round(Number(px) / 1.2 * scale)}px`);
+      if (next !== rule.media.mediaText) rule.media.mediaText = next;
+    }
+  };
+  for (const sheet of Array.from(document.styleSheets)) {
+    try { visit(sheet.cssRules); } catch { /* cross-origin sheet */ }
+  }
+}
 
 function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean; surface: 'chrome' | 'popover'}) {
   const isSurface = surface === 'popover';
@@ -380,8 +403,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // Every appearance control writes CSS custom properties and is persisted.
   useLayoutEffect(() => {
     if (isSurface) return;
+    const scale = appearance.ui.uiScale / 100;
     applyAppearance(document.documentElement, appearance, reduced);
     saveAppearance(appearance);
+    // Size effects read UI_SCALE on resize: rerun them at the new scale.
+    if (scale !== UI_SCALE) { UI_SCALE = scale; scaleBreakpoints(scale); window.dispatchEvent(new Event('resize')); }
   }, [appearance, reduced, isSurface]);
   useEffect(() => {
     if (isSurface) return;
@@ -392,7 +418,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   useEffect(() => {
     if (!native || isSurface) return;
     const cs = getComputedStyle(document.documentElement);
-    const fixed = ['--tab-radius', '--btn-radius', '--sidebar-w', '--omnibox-h', '--radius-scale', '--space-scale', '--density-scale', '--anim-scale', '--accent', '--accent-soft', '--focus-edge', '--caret'];
+    const fixed = ['--ui-scale', '--tab-radius', '--btn-radius', '--sidebar-w', '--omnibox-h', '--radius-scale', '--space-scale', '--density-scale', '--anim-scale', '--accent', '--accent-soft', '--focus-edge', '--caret'];
     const vars: Record<string, string> = {};
     for (const name of [...cs]) {
       if (name.startsWith('--k-') || name.startsWith('--r-') || name.startsWith('--sp-') || name.startsWith('--dur') || name.startsWith('--ease-') || fixed.includes(name)) {
@@ -2794,7 +2820,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
 // 32px controls instead of the 28/26px design units. CSS zoom keeps every
 // getBoundingClientRect() in device-independent px, which is what the shell
 // lays out with; only CSS-derived lengths sent to it are scaled (see fit).
-document.documentElement.style.zoom = String(UI_SCALE);
+document.documentElement.style.setProperty('zoom', 'var(--ui-scale)');
+scaleBreakpoints(UI_SCALE);
 document.documentElement.style.setProperty('--ui-scale', String(UI_SCALE));
 const surface: 'chrome' | 'popover' = document.documentElement.dataset.surface === 'popover' ? 'popover' : 'chrome';
 const native = typeof window.cefQuery === 'function'

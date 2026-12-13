@@ -10,7 +10,7 @@ export type GlassSetting =
 
 export type UiSetting =
   | 'sidebarWidth' | 'tabRoundness' | 'buttonRoundness' | 'spacing'
-  | 'omniboxHeight' | 'animationSpeed' | 'density';
+  | 'omniboxHeight' | 'animationSpeed' | 'density' | 'uiScale';
 
 export interface GlassValues {
   transparency: number;
@@ -35,6 +35,7 @@ export interface UiValues {
   omniboxHeight: number;
   animationSpeed: number;
   density: number;
+  uiScale: number;
 }
 
 export interface Appearance {
@@ -70,6 +71,7 @@ export const GLASS_CONTROLS: readonly ControlSpec<GlassSetting>[] = [
 ];
 
 export const UI_CONTROLS: readonly ControlSpec<UiSetting>[] = [
+  { id: 'uiScale', label: 'Interface scale', hint: 'Size of the whole interface: tabs, toolbar, menus and settings. Pages keep their own zoom.', min: 80, max: 150, step: 5, unit: '%' },
   { id: 'sidebarWidth', label: 'Sidebar width', hint: 'The tab sidebar is a real column: page content is inset by this width.', min: 200, max: 330, step: 2, unit: 'px' },
   { id: 'tabRoundness', label: 'Tab roundness', min: 2, max: 18, step: 1, unit: 'px' },
   { id: 'buttonRoundness', label: 'Button roundness', min: 2, max: 16, step: 1, unit: 'px' },
@@ -87,7 +89,7 @@ export const DEFAULT_GLASS: GlassValues = {
 
 export const DEFAULT_UI: UiValues = {
   sidebarWidth: 244, tabRoundness: 10, buttonRoundness: 8, spacing: 100,
-  omniboxHeight: 32, animationSpeed: 100, density: 100,
+  omniboxHeight: 32, animationSpeed: 100, density: 100, uiScale: 120,
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -194,6 +196,12 @@ export function loadAppearance(): Appearance {
     if (!raw) return DEFAULT_APPEARANCE;
     let appearance = normalizeAppearance(JSON.parse(raw));
     // 36 was the old default: move saved defaults to the compact 32 once.
+    // 0.2.6 briefly moved it to 24: put that back too.
+    if (localStorage.getItem('omnibox-24') && appearance.ui.omniboxHeight < 32) {
+      localStorage.removeItem('omnibox-24');
+      appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 32}};
+      saveAppearance(appearance);
+    }
     if (appearance.ui.omniboxHeight === 36 && !localStorage.getItem('omnibox-32')) {
       localStorage.setItem('omnibox-32', '1');
       appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 32}};
@@ -244,6 +252,7 @@ export function applyAppearance(root: HTMLElement, appearance: Appearance, reduc
   set('--anim-scale', reduced ? '0.001' : round(100 / ui.animationSpeed).toString());
   set('--sidebar-w', `${ui.sidebarWidth}px`);
   set('--density-scale', round(ui.density / 100).toString());
+  set('--ui-scale', round(ui.uiScale / 100).toString());
   // Glass design v3 (docs/GLASS-DESIGN.md "Saved control" formulas). Deltas
   // are added to each surface's context value in style.css and clamped there.
   set('--g-alpha-d', round(-(glass.transparency - 42) * 0.004 + (glass.tint - 35) * 0.0015).toString());
