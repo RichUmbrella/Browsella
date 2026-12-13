@@ -1994,3 +1994,19 @@ html body .chrome-popover [data-autofocus]:focus-visible { outline: none; }
 html body .tab-row .tab { height: 28px; font-weight: 500; border-radius: 8px; }
 html body .tab-row .tab .tab-title { font-size: 12.5px; font-weight: 500; }
 html body .browser-toolbar .address-field { border-radius: 10px; font-size: 13.5px; }
+/* Suggestions card as real Glisse glass: the shell captures the page behind
+   it (--under-photo, half resolution, --under-w x --under-h DIP) into this
+   marked backdrop, and the card gets Glisse's own glass back instead of the
+   solid popover surface. Without a capture the solid surface stays. */
+html[data-surface="popover"] .popover-backdrop { display: none; }
+html[data-surface="popover"][data-under-photo] .popover-backdrop {
+  display: block; position: fixed; left: 0; top: 0; z-index: 0; pointer-events: none;
+  width: calc(var(--under-w, 0px) / var(--ui-scale, 1)); height: calc(var(--under-h, 0px) / var(--ui-scale, 1));
+  background: var(--under-photo, none) 0 0 / 100% 100% no-repeat;
+}
+html[data-surface="popover"][data-under-photo] body .omnibox-suggestions.lg-glass {
+  background-color: var(--lg-glass) !important; background-image: var(--lg-rim, none) !important; background-size: 100% 100% !important;
+  -webkit-backdrop-filter: blur(var(--lg-blur, 3px)) var(--lg-filter, var(--lg-finish)) !important;
+  backdrop-filter: blur(var(--lg-blur, 3px)) var(--lg-filter, var(--lg-finish)) !important;
+  box-shadow: inset 0 0 0 .5px var(--lg-edge) !important;
+}

@@ -2446,6 +2446,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <span className="suggestion-detail" title={item.detail}>{item.detail}</span>
         </button>)}
       </Glass>}
+      {/* Pixels behind the card, from the shell: the glass's backdrop. */}
+      {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <div className="popover-backdrop" data-glisse-backdrop="" aria-hidden="true" />}
       {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <Glass id="popover-suggestions" className={`chrome-popover omnibox-suggestions omnibox-suggestions-card${cardClosing(suggestionsPopover) ? ' closing' : ''}`} variant="regular" role="listbox" aria-label="Omnibox suggestions" style={{position: 'fixed'}}>
         {suggestions.map((item, idx) => <button key={item.key} id={`suggestion-${idx}`} type="button" role="option" aria-selected={idx === omniIdx}
           data-kind={item.kind} title={item.title}

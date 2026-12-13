@@ -2440,6 +2440,43 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let script = format!("document.documentElement.style.setProperty('--under-crops', '{}');document.documentElement.style.setProperty('--under', '{flat}');",
             if crops.is_empty() { "none".to_owned() } else { crops });
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+        self.sample_under_photo(&frame, x, y, w);
+    }
+
+    /// The suggestions card is Glisse glass, but it lives in its own overlay
+    /// view and cannot see the page. Give it the real pixels behind it (taken
+    /// while it is hidden) as a marked backdrop to frost and bend. Taller than
+    /// the card so added rows stay covered; half resolution, as glass blurs it.
+    fn sample_under_photo(&self, frame: &Frame, x: i32, y: i32, w: i32) {
+        let clear = "document.documentElement.removeAttribute('data-under-photo');";
+        if self.popover_kind.as_deref() != Some("suggestions") {
+            frame.execute_java_script(Some(&clear.into()), None, 0);
+            return;
+        }
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, self.window.size().width);
+        let h = (self.window.size().height - y).clamp(1, 420);
+        let px = |v: i32| (f64::from(v) * scale).round() as i32;
+        let (pw, ph) = (px(w), px(h));
+        let photo = window_shape::rect_rgba(handle, px(x), px(y), pw, ph).and_then(|pixels| {
+            let (hw, hh) = (pw / 2, ph / 2);
+            if hw <= 0 || hh <= 0 { return None; }
+            let mut half = Vec::with_capacity((hw * hh * 4) as usize);
+            for row in 0..hh {
+                let start = ((row * 2 * pw) * 4) as usize;
+                for col in 0..hw {
+                    let i = start + (col * 2 * 4) as usize;
+                    half.extend_from_slice(&pixels[i..i + 4]);
+                }
+            }
+            bitmap_png(&half, hw, hh)
+        });
+        let script = match photo {
+            Some(png) => format!("const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
+                r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');"),
+            None => clear.to_owned(),
+        };
+        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
     }
 
     /// Remember the card's on-screen pixels before it is hidden, if it is
