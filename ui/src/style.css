@@ -123,6 +123,7 @@ html:not([data-surface="popover"]) { background: transparent; }
 .tab[data-selected=true]>button:first-child{font-weight:600}
 .tab:not([data-selected=true]):hover{background:color-mix(in srgb, currentColor 8%, transparent)}
 .tab:not([data-selected=true])>button:first-child{color:var(--lg-muted)}
+html[data-theme=light] .tab:not([data-selected=true])>button:first-child{color:rgb(60 60 67 / .86)}
 .tab:hover .tab-pin, .tab-pin.pinned { opacity: 1; }
 .tab:hover .tab-close, .tab[data-selected="true"] .tab-close, .tab:focus-within .tab-close { opacity: 1; }
 @media (hover: none) { .tab-close { opacity: .75; } .tab:hover .tab-close, .tab:focus-within .tab-close { opacity: 1; } }
