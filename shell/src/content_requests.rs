@@ -726,6 +726,7 @@ wrap_load_handler! {
             // A theme command can arrive while the start document is loading.
             if page_url.starts_with(super::START) {
                 super::apply_start_theme(frame);
+                if let Some(host) = browser.host() { super::apply_start_zoom(frame, host.zoom_level()); }
                 post_task(ThreadId::UI, Some(&mut super::OpenStartupLink::new(false)));
             }
             // Imported logins for this origin: an in-page account picker that

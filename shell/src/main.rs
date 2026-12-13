@@ -951,6 +951,13 @@ wrap_display_handler! {
             }
             0
         }
+        fn on_fullscreen_mode_change(&self, browser: Option<&mut Browser>, fullscreen: i32) {
+            let Some(id) = browser.map(|b| b.identifier()) else { return };
+            // Re-entered from our own exit_fullscreen call: state is already set.
+            SHELL.with(|cell| if let Ok(mut slot) = cell.try_borrow_mut() {
+                if let Some(shell) = slot.as_mut() { shell.set_page_fullscreen(id, fullscreen != 0); }
+            });
+        }
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let (Some(browser), Some(title)) = (browser, title) {
                 let title = title.to_string().chars().take(200).collect();
@@ -1773,6 +1780,9 @@ struct Shell {
     /// that CEF drops. present() opens the gate and runs the first real
     /// show_active/layout; every later path is unchanged.
     presented: std::cell::Cell<bool>,
+    /// Browser id of the tab whose page is in HTML fullscreen (video), and
+    /// whether the window was already fullscreen before it.
+    page_fullscreen: std::cell::Cell<Option<(i32, bool)>>,
     // A cold desktop launch must survive the Chrome view's panel → overlay move.
     startup_link: Option<(BrowserView, String)>,
     /// Last inset/size applied by layout_views; relayout (which replaces the
@@ -1931,6 +1941,7 @@ impl Shell {
     }
 
     fn show_active(&self) {
+        self.end_page_fullscreen_if_inactive();
         if self.ext_shown.get() { self.ext_corner_rect.set(None); }
         let active_id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -2055,12 +2066,16 @@ impl Shell {
         // rect (right of the sidebar inset, below the header inset). A
         // full-page chrome surface (Settings/History/Extensions/...) reports
         // the full window height as its header, covering the tabs entirely.
-        let covered = header_h >= win_h;
+        // A page in HTML fullscreen (video) covers the whole window.
+        let full = self.page_fullscreen.get().map(|(id, _)| id);
+        let page_full = full.is_some() && self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier()) == full;
+        let (header_h, sidebar_w) = if page_full { (0, 0) } else { (header_h, sidebar_w) };
+        let covered = !page_full && header_h >= win_h;
         let cw = (win_w - sidebar_w).max(1);
         let ch = win_h.saturating_sub(header_h).max(1);
         let tab_id = |tab: &BrowserView| tab.browser().map(|b| b.identifier());
         let active_id = self.tabs.get(self.active).and_then(|t| tab_id(t));
-        let split_on = self.split_id.is_some() && self.split_id != active_id;
+        let split_on = !page_full && self.split_id.is_some() && self.split_id != active_id;
         let mut visible_idx: Vec<usize> = Vec::new();
         if !covered {
             for (i, tab) in self.tabs.iter().enumerate() {
@@ -2535,6 +2550,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     }
 
     fn open_ext_popup(&mut self, dir: &str, x: Option<i32>, y: Option<i32>) -> Option<()> {
+        if self.page_fullscreen.get().is_some() { return None; }
         // A popup whose browser already went away must not eat the next click
         // as a toggle: clean it up and open a fresh one instead.
         let alive = self.ext_popup.as_ref().is_some_and(|view| view.browser().is_some());
@@ -2741,6 +2757,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     /// The main chrome view renders no popovers in native mode; it only sends
     /// the kind and mirrors the pressed state we echo back.
     fn set_popover(&mut self, kind: Option<String>) -> Option<()> {
+        // Nothing opens over a fullscreen video.
+        if kind.is_some() && self.page_fullscreen.get().is_some() { return None; }
         if self.popover_kind.as_deref() != kind.as_deref() {
             self.capture_popover_ghost();
             self.popover_gen.set(self.popover_gen.get() + 1);
@@ -2934,6 +2952,40 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         focused.is_same(Some(&mut ext_view)) == 0
     }
 
+    /// Page video fullscreen follows the page: the window enters fullscreen
+    /// with it and leaves it again on exit (unless it was fullscreen before).
+    fn set_page_fullscreen(&mut self, id: i32, on: bool) {
+        match (on, self.page_fullscreen.get()) {
+            (true, None) => {
+                self.close_ext_popup();
+                let _ = self.set_popover(None);
+                self.page_fullscreen.set(Some((id, self.window.is_fullscreen() != 0)));
+                self.window.set_fullscreen(1);
+                self.window.set_accelerator(4, 0x1B, 0, 0, 0, 1);
+            }
+            (false, Some((current, was_full))) if current == id => {
+                self.page_fullscreen.set(None);
+                if !was_full { self.window.set_fullscreen(0); }
+                self.window.remove_accelerator(4);
+            }
+            _ => return,
+        }
+        self.layout_views();
+    }
+
+    /// Leaving the fullscreen tab (switch/close) ends its page fullscreen.
+    fn end_page_fullscreen_if_inactive(&self) {
+        let Some((id, was_full)) = self.page_fullscreen.get() else { return };
+        let active = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
+        if active == Some(id) { return; }
+        self.page_fullscreen.set(None);
+        if !was_full { self.window.set_fullscreen(0); }
+        self.window.remove_accelerator(4);
+        if let Some(host) = self.tabs.iter().filter_map(|t| t.browser()).find(|b| b.identifier() == id).and_then(|b| b.host()) {
+            host.exit_fullscreen(1);
+        }
+    }
+
     fn tab_focused(&self) -> bool {
         let Some(focused) = self.window.focused_view() else { return false };
         self.tabs.iter().any(|t| { let mut v = View::from(t); focused.is_same(Some(&mut v)) != 0 })
@@ -3009,7 +3061,11 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 post_task(ThreadId::UI, Some(&mut PerformWindowAction::new(self.window.clone(), action)));
             }
             Command::SetZoom { percent } if (25..=500).contains(&percent) => {
-                active.host()?.set_zoom_level((f64::from(percent) / 100.0).log(1.2));
+                let level = (f64::from(percent) / 100.0).log(1.2);
+                active.host()?.set_zoom_level(level);
+                if let Some(frame) = active.main_frame().filter(|f| CefString::from(&f.url()).to_string().starts_with(START)) {
+                    apply_start_zoom(&frame, level);
+                }
                 if !self.private {
                     let url = CefString::from(&active.main_frame()?.url()).to_string();
                     if let Some(origin) = web_url(&url).map(|u| u.origin().ascii_serialization()) {
@@ -3770,6 +3826,13 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         }).collect();
         self.save_session(false);
         let zoom = 100.0 * 1.2_f64.powf(active.host()?.zoom_level());
+        // Ctrl+wheel zoom changes the level natively: keep the start
+        // background's counter-zoom in step (state polls see every change).
+        thread_local! { static START_ZOOM: std::cell::Cell<(i32, i64)> = const { std::cell::Cell::new((-1, 100)) }; }
+        if let Some(frame) = active.main_frame().filter(|f| CefString::from(&f.url()).to_string().starts_with(START)) {
+            let key = (active.identifier(), zoom.round() as i64);
+            if START_ZOOM.with(|c| c.replace(key)) != key { apply_start_zoom(&frame, active.host()?.zoom_level()); }
+        }
         let matches = MATCHES.with_borrow(|results| results.get(&active.identifier()).copied());
         // Extension meta (manifest + locales + icon bytes) is cached across
         // state builds — re-reading it per poll was the top idle cost.
@@ -4533,6 +4596,15 @@ fn is_plasma() -> bool {
 /// Browsers store host-only cookies without a leading dot. Giving those a Domain
 /// attribute turned them into domain cookies, and `__Host-` cookies (which must
 /// have no Domain) were rejected: GitHub then refused every form post.
+/// The start background is laid out in px to line up with the chrome's copy of
+/// the photo; it counter-zooms by the page zoom so it still fills the page.
+fn apply_start_zoom(frame: &Frame, level: f64) {
+    let factor = 1.2f64.powf(level);
+    if !factor.is_finite() || factor <= 0.0 { return; }
+    let script = format!("document.documentElement.style.setProperty('--page-zoom','{factor:.4}')");
+    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+}
+
 fn imported_cookie_domain(host: &str) -> &str {
     if host.starts_with('.') { host } else { "" }
 }
@@ -5201,7 +5273,7 @@ wrap_window_delegate! {
                 site_permissions: restored.map_or_else(std::collections::BTreeMap::new, |session| session.site_permissions.clone()),
                 restore_tabs: restored.is_some_and(|session| session.restore_tabs),
                 tabs_dirty: std::cell::Cell::new(false),
-                chrome_focus: false, presented: std::cell::Cell::new(false), startup_link: None,
+                chrome_focus: false, presented: std::cell::Cell::new(false), page_fullscreen: std::cell::Cell::new(None), startup_link: None,
                 downloads_dir,
                 pinned: std::collections::BTreeSet::new(), mru: Vec::new(), closed_tabs: Vec::new(),
                 extensions: {
@@ -5334,7 +5406,18 @@ wrap_window_delegate! {
             }
             if command == 4 {
                 SHELL.with_borrow_mut(|slot| {
-                    if let Some(shell) = slot { shell.close_ext_popup(); }
+                    if let Some(shell) = slot {
+                        // Escape also leaves page (video) fullscreen; CEF's
+                        // Alloy pages do not handle it themselves.
+                        if let Some((id, _)) = shell.page_fullscreen.get() {
+                            if let Some(host) = shell.tabs.iter().filter_map(|t| t.browser()).find(|b| b.identifier() == id).and_then(|b| b.host()) {
+                                host.exit_fullscreen(1);
+                            }
+                            shell.set_page_fullscreen(id, false);
+                        } else {
+                            shell.close_ext_popup();
+                        }
+                    }
                 });
                 return 1;
             }

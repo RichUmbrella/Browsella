@@ -1638,7 +1638,7 @@ html body .browser-toolbar .more-button { flex: none; margin-left: -10px; --lg-r
 .pinned-strip .ext-icon { width: 16px; height: 16px; object-fit: contain; }
 .omnibox-form { flex: 1 1 auto; min-width: 160px; display: flex; margin: 0; }
 html body .browser-toolbar .address-field.lg-input {
-  flex: 1 1 auto; max-width: none; min-width: 160px; padding: 0 16px; gap: 10px;
+  height: var(--omnibox-h); flex: 1 1 auto; max-width: none; min-width: 160px; padding: 0 16px; gap: 10px;
   font-size: 14px; line-height: 20px; font-weight: 550; caret-color: var(--surface-focus);
   --lg-glass: rgb(var(--face) / clamp(.58, calc(var(--a-root) + var(--a-bump) + var(--g-alpha-d, 0)), .94));
   --lg-blur: clamp(0px, calc(11px + var(--g-blur-d, 0px)), 24px);
