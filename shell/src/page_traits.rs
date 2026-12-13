@@ -34,6 +34,8 @@ struct State {
     /// browser id -> (page url, page metadata) from the probe.
     metas: BTreeMap<i32, (String, crate::web_app::PageMeta)>,
     observers: BTreeMap<i32, Registration>,
+    /// (browser, message) of pending document.title reads.
+    title_reads: std::collections::BTreeSet<(i32, i32)>,
 }
 
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
@@ -63,6 +65,28 @@ pub fn probe(browser: &Browser) {
     // Chromium's own manifest fetch+parse (same parser Chrome's install uses).
     let manifest = host.execute_dev_tools_method(0, Some(&"Page.getAppManifest".into()), None);
     if manifest != 0 { STATE.with_borrow_mut(|s| { s.probes.insert((id, manifest), (url, true)); }); }
+}
+
+/// Chromium reports the navigation entry's title, which goes stale after a
+/// same-document Back/Forward (the page's document.title did not change
+/// back). Read the document's own title and let it win when it differs.
+pub fn refresh_title(browser: &Browser) {
+    let url = current_url(browser);
+    if !url.starts_with("http://") && !url.starts_with("https://") { return; }
+    let id = browser.identifier();
+    let Some(host) = browser.host() else { return; };
+    STATE.with_borrow_mut(|s| {
+        if !s.observers.contains_key(&id) {
+            if let Some(registration) = host.add_dev_tools_message_observer(Some(&mut TraitObserver::new())) {
+                s.observers.insert(id, registration);
+            }
+        }
+    });
+    let Some(mut params) = dictionary_value_create() else { return; };
+    params.set_string(Some(&"expression".into()), Some(&"document.title".into()));
+    params.set_bool(Some(&"returnByValue".into()), 1);
+    let message = host.execute_dev_tools_method(0, Some(&"Runtime.evaluate".into()), Some(&mut params));
+    if message != 0 { STATE.with_borrow_mut(|s| { s.title_reads.insert((id, message)); }); }
 }
 
 /// Installable per Chrome's criteria as far as the manifest goes: it parsed,
@@ -136,6 +160,14 @@ wrap_dev_tools_message_observer! {
         fn on_dev_tools_method_result(&self, browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
             let Some(browser) = browser else { return; };
             let id = browser.identifier();
+            if STATE.with_borrow_mut(|s| s.title_reads.remove(&(id, message_id))) {
+                let title = (success != 0).then(|| result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())).flatten()
+                    .and_then(|v| v.pointer("/result/value")?.as_str().map(|t| t.chars().take(200).collect::<String>()));
+                if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
+                    crate::TITLES.with_borrow_mut(|titles| { titles.insert(id, title); });
+                }
+                return;
+            }
             let Some((url, is_manifest)) = STATE.with_borrow_mut(|s| s.probes.remove(&(id, message_id))) else { return; };
             if is_manifest {
                 let verdict = if success != 0 { result.and_then(manifest_ok) } else { None };

@@ -261,7 +261,7 @@ static POPOVER_BROWSER: AtomicI32 = AtomicI32::new(-1);
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
     static MATCHES: RefCell<BTreeMap<i32, (i32, i32)>> = const { RefCell::new(BTreeMap::new()) };
-    static TITLES: RefCell<BTreeMap<i32,String>> = const { RefCell::new(BTreeMap::new()) };
+    pub(crate) static TITLES: RefCell<BTreeMap<i32,String>> = const { RefCell::new(BTreeMap::new()) };
     static LOAD_FAILED: RefCell<std::collections::BTreeSet<i32>> = const { RefCell::new(std::collections::BTreeSet::new()) };
     static FAVICONS: RefCell<BTreeMap<i32, String>> = const { RefCell::new(BTreeMap::new()) };
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
@@ -1097,6 +1097,7 @@ wrap_display_handler! {
             if let (Some(browser), Some(title)) = (browser, title) {
                 let title = title.to_string().chars().take(200).collect();
                 TITLES.with_borrow_mut(|titles| { titles.insert(browser.identifier(), title); });
+                page_traits::refresh_title(browser);
             }
         }
     }
