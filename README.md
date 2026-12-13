@@ -13,6 +13,9 @@ the same height.
 | ![Address bar suggestions](docs/screenshots/05-suggestions.jpg) | ![Reader view](docs/screenshots/06-reader.jpg) |
 | ![Settings, Themes](docs/screenshots/07-settings.jpg) | ![Light theme with History](docs/screenshots/08-light-history.jpg) |
 
+To install a release as a desktop app (menu launcher, icon, taskbar, default
+browser), follow [docs/INSTALL.md](docs/INSTALL.md). To build from source:
+
 ```sh
 scripts/build-cef.sh
 build/browsella/browsella --ozone-platform=x11 https://example.org
