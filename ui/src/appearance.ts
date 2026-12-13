@@ -74,7 +74,7 @@ export const UI_CONTROLS: readonly ControlSpec<UiSetting>[] = [
   { id: 'tabRoundness', label: 'Tab roundness', min: 2, max: 18, step: 1, unit: 'px' },
   { id: 'buttonRoundness', label: 'Button roundness', min: 2, max: 16, step: 1, unit: 'px' },
   { id: 'spacing', label: 'Interface spacing', min: 80, max: 130, step: 1, unit: '%' },
-  { id: 'omniboxHeight', label: 'Omnibox height', min: 22, max: 44, step: 1, unit: 'px' },
+  { id: 'omniboxHeight', label: 'Omnibox height', min: 30, max: 44, step: 1, unit: 'px' },
   { id: 'animationSpeed', label: 'Animation speed', hint: '100% is the tuned default; lower is slower, higher is snappier.', min: 40, max: 180, step: 5, unit: '%' },
   { id: 'density', label: 'Interface density', min: 80, max: 125, step: 1, unit: '%' },
 ];
@@ -87,7 +87,7 @@ export const DEFAULT_GLASS: GlassValues = {
 
 export const DEFAULT_UI: UiValues = {
   sidebarWidth: 244, tabRoundness: 10, buttonRoundness: 8, spacing: 100,
-  omniboxHeight: 24, animationSpeed: 100, density: 100,
+  omniboxHeight: 32, animationSpeed: 100, density: 100,
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -193,10 +193,10 @@ export function loadAppearance(): Appearance {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_APPEARANCE;
     let appearance = normalizeAppearance(JSON.parse(raw));
-    // 36 and 32 were older defaults: move them to the compact 24 once.
-    if ([28, 32, 36].includes(appearance.ui.omniboxHeight) && !localStorage.getItem('omnibox-24')) {
-      localStorage.setItem('omnibox-24', '1');
-      appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 24}};
+    // 36 was the old default: move saved defaults to the compact 32 once.
+    if (appearance.ui.omniboxHeight === 36 && !localStorage.getItem('omnibox-32')) {
+      localStorage.setItem('omnibox-32', '1');
+      appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 32}};
       saveAppearance(appearance);
     }
     return appearance;

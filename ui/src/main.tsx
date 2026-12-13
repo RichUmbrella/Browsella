@@ -130,9 +130,7 @@ function chromeWebStoreId(input: string): string | null {
   } catch { return null; }
 }
 
-// 1: the desktop already scales the window (KDE 120%); 1.2 on top made
-// the whole interface about 1.44x its design size.
-const UI_SCALE = 1;
+const UI_SCALE = 1.2;
 
 function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean; surface: 'chrome' | 'popover'}) {
   const isSurface = surface === 'popover';
