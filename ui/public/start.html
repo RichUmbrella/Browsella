@@ -70,7 +70,7 @@ html { zoom: 1.2; }
     --edge: rgba(255,255,255,.16); --accent: #8fc8ff;
     --shadow: rgba(0,0,0,.45); --tile: rgba(12,18,32,.34);
   }
-  .start-bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; zoom: calc(1 / var(--page-zoom, 1)); }
+  .start-bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; zoom: calc(1 / var(--css-zoom, var(--page-zoom, 1))); }
   .start-bg-image { position: absolute; inset: -32px; background-repeat: no-repeat; transform: translateZ(0); }
   .start-bg-dim { position: absolute; inset: 0; background: #05070d; }
   body::after {

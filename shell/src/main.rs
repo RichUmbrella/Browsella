@@ -90,6 +90,28 @@ static START_BG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 /// published by the chrome view; applied live to start tabs and injected
 /// on load, so the photo layer does not re-raster on sidebar toggles.
 static START_GEOMETRY: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// Device scale (x1000) of the window, for the start page's zoom rules.
+static START_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// CSS that sets the start background's counter-zoom from the page's
+/// resolution (device scale x page zoom) in the same frame as the zoom;
+/// a shell-side --page-zoom update lands a few frames later (the jump).
+fn start_zoom_rules(scale: f64) -> String {
+    if scale <= 0.0 { return String::new(); }
+    let mut levels: Vec<u32> = (3..=50).map(|n| n * 10).collect();
+    levels.extend([25, 33, 67, 75, 125, 175, 250]);
+    levels.sort_unstable();
+    levels.dedup();
+    let mut css = String::from("<style>");
+    for (i, level) in levels.iter().enumerate() {
+        let lo = if i == 0 { 0.0 } else { f64::from(levels[i - 1] + level) / 200.0 };
+        let hi = levels.get(i + 1).map_or(99.0, |next| f64::from(level + next) / 200.0);
+        css.push_str(&format!("@media (min-resolution:{:.4}dppx) and (max-resolution:{:.4}dppx){{.start-bg{{--css-zoom:{}}}}}",
+            lo * scale, hi * scale, f64::from(*level) / 100.0));
+    }
+    css.push_str("</style>");
+    css
+}
 static START_SHORTCUTS: Mutex<Vec<session::Bookmark>> = Mutex::new(Vec::new());
 /// Last rendered start page (key -> bytes): re-rendering re-read template +
 /// rebuilt markup + wrote a temp file on every start load/reload sweep.
@@ -139,7 +161,8 @@ fn start_stream(root: &std::path::Path) -> Option<StreamReader> {
         .map(|(size, position)| (size, position))
         .unwrap_or_else(|| (appearance.size.clone(), appearance.position.clone()));
     let favicon_sig = HOST_FAVICONS.lock().map(|m| (m.len(), m.values().map(|v| v.len()).sum::<usize>())).unwrap_or_default();
-    let cache_key = serde_json::to_string(&(theme, &appearance, &geom_size, &geom_position, &sites, &pinned, favicon_sig)).unwrap_or_default();
+    let scale_milli = START_SCALE.load(Ordering::Relaxed);
+    let cache_key = serde_json::to_string(&(theme, &appearance, &geom_size, &geom_position, &sites, &pinned, favicon_sig, scale_milli)).unwrap_or_default();
     if let Ok(slot) = START_CACHE.lock() {
         if let Some((key, bytes)) = slot.as_ref() {
             if *key == cache_key {
@@ -186,7 +209,8 @@ fn start_stream(root: &std::path::Path) -> Option<StreamReader> {
     // to the page's origin, so the glass there blurs exactly what the page shows.
     let background = if appearance.background != "transparent" || image != "none" {
         format!(
-            "<div class=\"start-bg{art}\" aria-hidden=\"true\"><div class=\"start-bg-image\" style=\"background-color:{colour};background-image:{image};background-size:{size};background-position:{position};filter:{filter}\"></div><div class=\"start-bg-dim\" style=\"opacity:{dim}\"></div></div>",
+            "{rules}<div class=\"start-bg{art}\" aria-hidden=\"true\"><div class=\"start-bg-image\" style=\"background-color:{colour};background-image:{image};background-size:{size};background-position:{position};filter:{filter}\"></div><div class=\"start-bg-dim\" style=\"opacity:{dim}\"></div></div>",
+            rules = start_zoom_rules(f64::from(scale_milli) / 1000.0),
             art = if image == "none" { "" } else { " has-image" },
             colour = escape_html(&appearance.background),
             // Quotes in url("...") would end the attribute if left raw.
@@ -2020,6 +2044,7 @@ impl Shell {
     fn present(&self) {
         if self.presented.replace(true) { return; }
         let _ = post_delayed_task(ThreadId::UI, Some(&mut FreezeTick::new()), FREEZE_TICK_MS);
+        let _ = post_delayed_task(ThreadId::UI, Some(&mut ZoomWatch::new()), 120);
         self.show_active();
         if self.startup_link.is_some() {
             // The local document and the first chrome Resize can arrive in
@@ -3854,6 +3879,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 "failedUrl": content_requests::failed_url(browser.identifier())}))
         }).collect();
         self.save_session(false);
+        let scale = (window_shape::scale_for(self.window.window_handle(), self.window.size().width) * 1000.0).round() as u32;
+        if START_SCALE.swap(scale, Ordering::Relaxed) != scale { self.reload_start_tabs(); }
         let zoom = 100.0 * 1.2_f64.powf(active.host()?.zoom_level());
         // Ctrl+wheel zoom changes the level natively: keep the start
         // background's counter-zoom in step (state polls see every change).
@@ -5061,6 +5088,27 @@ wrap_task! {
                 }
             });
             let _ = post_delayed_task(ThreadId::UI, Some(&mut FreezeTick::new()), FREEZE_TICK_MS);
+        }
+    }
+}
+
+wrap_task! {
+    // Ctrl+wheel zoom changes a page's level natively with no callback:
+    // watch the active tab so the zoom badge and start background follow.
+    struct ZoomWatch;
+    impl Task {
+        fn execute(&self) {
+            thread_local! { static LAST: std::cell::Cell<(i32, i64)> = const { std::cell::Cell::new((-1, 0)) }; }
+            SHELL.with(|cell| {
+                let Ok(slot) = cell.try_borrow() else { return; };
+                let Some(shell) = slot.as_ref() else { return; };
+                let Some(browser) = shell.tabs.get(shell.active).and_then(|t| t.browser()) else { return; };
+                let Some(host) = browser.host() else { return; };
+                let key = (browser.identifier(), (host.zoom_level() * 1000.0).round() as i64);
+                // The chrome refreshes its state on this event.
+                if LAST.with(|c| c.replace(key)) != key { let _ = shell.chrome_event("extension-progress"); }
+            });
+            let _ = post_delayed_task(ThreadId::UI, Some(&mut ZoomWatch::new()), 120);
         }
     }
 }

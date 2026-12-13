@@ -1986,7 +1986,7 @@ html body .chrome-popover [data-autofocus]:focus-visible { outline: none; }
 /* Compact header: toolbar groups and buttons match the address field height. */
 html body .browser-toolbar .lg-toolbar { height: var(--omnibox-h); min-height: 0; }
 html body .browser-toolbar .lg-toolbar .lg-button, html body .browser-toolbar > .lg-button { height: calc(var(--omnibox-h) - 4px); width: calc(var(--omnibox-h) - 4px); }
-html body .browser-toolbar > .more-button { height: var(--omnibox-h); width: var(--omnibox-h); }
+html body .browser-toolbar > .more-button.lg-glass { height: var(--omnibox-h); width: var(--omnibox-h); }
 /* Popover consistency: Extensions actions wrap instead of clipping; Site info
    uses the same small uppercase section labels as Extensions, and its notes
    line up with the title. */
@@ -1994,3 +1994,18 @@ html body .browser-toolbar > .more-button { height: var(--omnibox-h); width: var
 #popover-extensions .extensions-head .actions { flex-wrap: wrap; }
 #popover-siteinfo .setting > span:first-child { font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; opacity: .75; }
 #popover-siteinfo .settings-note { padding-inline: 0; margin-inline: 0; }
+/* Professional top bar: lighter type, smaller icons, quiet controls that
+   only show a fill on hover or when selected. */
+html body .tab-row .tab { height: 28px; font-weight: 500; border-radius: 8px; }
+html body .tab-row .tab .tab-title { font-size: 12.5px; font-weight: 500; }
+html body .tab-row .tab.lg-glass[data-selected="false"] { background: transparent; box-shadow: none; border-color: transparent; }
+html body .tab-row .tab.lg-glass[data-selected="false"]:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+html body .tab-row > .lg-button.lg-glass { height: 26px; width: 26px; background: transparent; box-shadow: none; }
+html body .tab-row > .lg-button.lg-glass:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+html body .browser-toolbar svg, html body .tab-row > .lg-button svg { width: 16px; height: 16px; stroke-width: 1.75; }
+html body .browser-toolbar .address-field { border-radius: 10px; font-size: 13.5px; }
+html body .browser-toolbar > .more-button.lg-glass { background: transparent; box-shadow: none; border-color: transparent; border-radius: 8px; }
+html body .browser-toolbar > .more-button.lg-glass:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+html body .browser .zoom-pill { height: 22px; padding: 0 8px; font-size: 11.5px; font-weight: 500; line-height: 1;
+  background: color-mix(in srgb, currentColor 10%, transparent); box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+html body .browser .zoom-pill:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
