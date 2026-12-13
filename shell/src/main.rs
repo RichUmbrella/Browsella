@@ -328,6 +328,10 @@ fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: W
     if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("chrome-extension://") {
         return 1;
     }
+    // Scripted popups (window.open with size features: sign-in, payment)
+    // need a real window so the page keeps its handle (window.opener,
+    // postMessage, popup.closed). Let CEF create it.
+    if disposition == WindowOpenDisposition::NEW_POPUP && !url.starts_with("chrome-extension://") { return 0; }
     // CEF can report one window.open twice (popup creation plus its first
     // navigation); collapse same-URL reports arriving together.
     let duplicate = LAST_POPUP.with_borrow(|last| {
