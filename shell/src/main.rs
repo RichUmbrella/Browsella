@@ -2108,6 +2108,12 @@ impl Shell {
             // update (GetAccessibleTabLabel -> tab_strip_view) then segfaults.
             view.set_visible(0);
             if let Some(overlay) = tab_overlay { overlay.set_visible(0); }
+            // Free the page (memory, timers, media) while the view lives on.
+            // Only without the native toolbar: there, about:blank segfaulted
+            // its LocationBarView.
+            if view.chrome_toolbar().is_none() {
+                if let Some(frame) = browser.main_frame() { frame.load_url(Some(&"about:blank".into())); }
+            }
             drop(view);
         } else {
             // Tear the view down only once CEF reports the browser closed
