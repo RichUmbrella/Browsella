@@ -158,8 +158,8 @@ html[data-theme=night] .omnibox input::selection{background:color-mix(in srgb, v
 .settings-note code { background: color-mix(in srgb, currentColor 14%, transparent); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
 .settings-section .setting-form { display: flex; gap: 6px; flex: 1; min-width: 0; align-items: center; }
 .settings-section input.dir-input { flex: 1; min-width: 0; min-height: 32px; padding: 6px 10px; font-size: 14px; border-radius: var(--r-control); border: 1px solid var(--glass-edge); background: var(--field); color: inherit; }
-/* Width breakpoints are design px × UI_SCALE (1.2): media queries see the unzoomed window. */
-@media (max-width: 768px) {
+/* Width breakpoints are design px (UI_SCALE is 1). */
+@media (max-width: 640px) {
   .settings-section .setting-form { flex-direction: column; align-items: stretch; }
   .settings-section .setting-form .dir-input { width: 100%; }
   .custom-engine-form { flex-direction: column; align-items: stretch; }
@@ -615,7 +615,7 @@ html[data-theme=night] .window-controls .window-close:hover{color:#141114}
   --k-reflection: .28; --k-specular: .23; --k-border-light: .69;
   --k-border-alpha: .36; --k-shadow: .45; --k-glow: .25; --k-depth: .45;
   --radius-scale: 1.4; --tab-radius: 10px; --btn-radius: 8px;
-  --space-scale: 1; --omnibox-h: 32px; --anim-scale: 1; --sidebar-w: 244px; --density-scale: 1;
+  --space-scale: 1; --omnibox-h: 24px; --anim-scale: 1; --sidebar-w: 244px; --density-scale: 1;
   --glass-fill: color-mix(in srgb, var(--surface) calc(100% - var(--k-tint)), var(--accent));
   --glass-fill-a: color-mix(in srgb, var(--glass-fill) calc(var(--k-alpha) * 100%), transparent);
   --glass-fill-deep: color-mix(in srgb, var(--glass-fill) calc(var(--k-alpha) * 86%), transparent);
@@ -1078,7 +1078,7 @@ html[data-theme] .browser.native[data-wallpaper="true"] { background: transparen
 .bg-upload { position: relative; overflow: hidden; display: inline-flex; }
 .bg-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 
-@media (max-width: 864px) {
+@media (max-width: 720px) {
   .settings-layout { grid-template-columns: 1fr; gap: var(--sp-3); }
   .settings-nav { top: 0; z-index: 2; flex-direction: row; overflow-x: auto; background: var(--page); }
   .settings-nav button { white-space: nowrap; }
@@ -1622,7 +1622,7 @@ html body :is(.window-controls button, .site-shield, .more-popover button, .zen-
   border-radius: 12px; background: #35476A; color: #F3F6FF; font: 600 12px/16px inherit; }
 html body .private-pill { color: #F3F6FF; }
 .private-pill svg { width: 14px; height: 14px; }
-@media (max-width: 504px) { .private-pill svg { display: none; } }
+@media (max-width: 420px) { .private-pill svg { display: none; } }
 
 /* --- 1b. Navigation row: nav group, address, pins, capsule, More ---------- */
 .browser-toolbar { display: flex; align-items: center; gap: 24px; height: 60px; padding: 0 24px; box-sizing: border-box; min-width: 0; position: relative; z-index: 1; }
@@ -1655,13 +1655,13 @@ html body .address-field .site-shield svg { width: 16px; height: 16px; stroke-wi
 html body .address-field .site-shield.http { color: var(--lg-destructive); }
 html body .address-field .lg-input-trailing { display: flex; align-items: center; gap: 4px; margin-right: -10px; }
 html body .address-field .zoom-pill { min-width: 56px; font: 500 12px/16px inherit; font-variant-numeric: tabular-nums; }
-@media (max-width: 912px) {
+@media (max-width: 760px) {
   .browser-toolbar { padding: 0 16px; gap: 12px; }
   html body .browser-toolbar .more-button { margin-left: 0; }
   .pinned-strip { margin: 0; }
   html body .title-row { padding-left: 16px; }
 }
-@media (max-width: 672px) { .pinned-strip { display: none; } }
+@media (max-width: 560px) { .pinned-strip { display: none; } }
 
 /* --- 1c. Tabs: quiet rows, one neutral lift on the selected tab ---------- */
 html body .tab.lg-glass:not([data-selected="true"]) { background-color: transparent; background-image: none; box-shadow: none; border-color: transparent;
@@ -1733,7 +1733,7 @@ html body .sidebar-add:hover { background: color-mix(in srgb, var(--lg-foregroun
 html body .sidebar-add:focus-visible { outline: 2px solid var(--surface-focus); outline-offset: 2px; }
 /* Narrow: the shortcut capsule folds into More (its Library group keeps
    Bookmarks, Downloads and Extensions with their status). */
-@media (max-width: 720px) { html body .browser.native .shortcuts-group { display: none; } }
+@media (max-width: 600px) { html body .browser.native .shortcuts-group { display: none; } }
 html body .browser.native[data-wallpaper="true"] .sidebar > .wall-veil.wall-veil { position: absolute; inset: 0; z-index: 0; }
 /* Sampled corner patches must cover the card's largest corner (22px). */
 
@@ -1743,7 +1743,7 @@ html body .browser-toolbar .lg-button:is([aria-pressed="true"], [aria-expanded="
   --lg-glass: var(--lift); background-color: var(--lg-glass); background-image: var(--lg-rim, none); color: var(--lg-foreground);
 }
 /* --- 5b. Narrow: 52px icon rail, named tooltips on the tab buttons ------ */
-@media (max-width: 912px) {
+@media (max-width: 760px) {
   html body .browser .sidebar { width: 52px; min-width: 52px; max-width: 52px; padding: 4px; }
   html body .sidebar :is(.tab-label, .tab-close, .tab-pin, .sidebar-label, .sidebar-count) { display: none; }
   html body .sidebar .sidebar-head { justify-content: center; padding: 4px 0; }
@@ -1794,15 +1794,15 @@ html[data-theme] body[data-theme] { --accent: var(--lg-fill); --focus-edge: var(
    between the window top and the address field's top edge, in every layout
    and size. Band = gap + 28px tab + gap; the nav row starts at the band's
    bottom with no top padding, so tab->address equals window->tab. ------ */
-html body { --band-gap: 4px; --nav-bottom: 6px; }
-@media (max-width: 912px) { html body { --band-gap: 3px; --nav-bottom: 5px; } }
+html body { --band-gap: 2px; --nav-bottom: 3px; }
+@media (max-width: 760px) { html body { --band-gap: 2px; --nav-bottom: 3px; } }
 html body .browser.native:not([data-zen="true"]) .title-row {
-  min-height: calc(28px + 2 * var(--band-gap)); height: calc(28px + 2 * var(--band-gap)); align-items: center; box-sizing: border-box;
+  min-height: calc(22px + 2 * var(--band-gap)); height: calc(22px + 2 * var(--band-gap)); align-items: center; box-sizing: border-box;
 }
 html body .browser-toolbar { height: auto; min-height: 0; padding-top: 0; padding-bottom: var(--nav-bottom); align-items: center; }
 /* Horizontal tabs: spec 28px surfaces, 88-208px, 36px pinned. */
 html body .tab-row { height: 28px; padding: 0; gap: 4px; align-self: center; background: transparent; }
-html body .tab-row .tab { height: 28px; flex: 1 1 208px; min-width: 88px; max-width: 208px; }
+html body .tab-row .tab { height: 22px; flex: 1 1 208px; min-width: 88px; max-width: 208px; }
 html body .tab-row .tab[data-pinned="true"] { flex: none; min-width: 36px; width: 36px; }
 html body .tab-row .lg-button { width: 28px; height: 28px; }
 /* Separate layout: the window controls float in the same band at the
@@ -1814,11 +1814,11 @@ html body .browser[data-layout="separate"] .title-row {
 }
 html body .browser[data-layout="separate"] .title-row > .window-drag { flex: none; width: 24px; }
 html body .browser[data-layout="separate"] .chrome > .tab-row {
-  height: calc(28px + 2 * var(--band-gap)); padding: 0 calc(12px + 3 * 28px + 2 * 4px + 24px + 12px) 0 24px; box-sizing: border-box;
+  height: calc(22px + 2 * var(--band-gap)); padding: 0 calc(12px + 3 * 28px + 2 * 4px + 24px + 12px) 0 24px; box-sizing: border-box;
   border-radius: 0; app-region: drag; -webkit-app-region: drag;
 }
 html body .browser[data-layout="separate"] .chrome > .tab-row > * { app-region: no-drag; -webkit-app-region: no-drag; }
-@media (max-width: 912px) {
+@media (max-width: 760px) {
   html body .browser[data-layout="separate"] .chrome > .tab-row { padding-left: 16px; }
   html body .title-row { padding-left: 16px; }
 }
@@ -1853,7 +1853,7 @@ html body .tab[draggable="true"] { -webkit-user-drag: element; }
    bar's line. */
 html body .browser.native .sidebar { padding-top: 0; row-gap: 0; }
 html body .browser.native .sidebar > .sidebar-head {
-  height: calc(28px + 2 * var(--band-gap)); min-height: 0; margin: 0; padding-block: 0; box-sizing: border-box; align-items: center;
+  height: calc(22px + 2 * var(--band-gap)); min-height: 0; margin: 0; padding-block: 0; box-sizing: border-box; align-items: center;
 }
 html body .browser.native .sidebar > .vertical.tabs { margin-top: 1px; padding-top: 0; }
 html body .browser.native .sidebar .vertical.tabs .tab { height: 40px; min-height: 40px; }
@@ -1965,11 +1965,11 @@ html body .browser.native:not([data-wallpaper="true"]) { background: var(--surfa
 .settings-section.default-browser-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; align-items: center; }
 .default-browser-card .default-browser { display: contents; }
 .default-browser-card .default-browser > button { grid-column: 2; grid-row: 1 / span 2; }
-@media (max-width: 520px) {
+@media (max-width: 433px) {
   .settings-section.default-browser-card { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
   .default-browser-card .default-browser > button { grid-column: 1; grid-row: auto; justify-self: start; }
 }
-@media (max-width: 864px) {
+@media (max-width: 720px) {
   .settings-page.v2 .settings-layout { grid-template-rows: auto minmax(0, 1fr); }
   .settings-page.v2 .settings-nav { max-height: none; min-width: 0; overflow: auto hidden; }
   .settings-page.v2 .settings-layout[data-empty="true"] { grid-template-rows: minmax(0, 1fr); }
@@ -1996,16 +1996,16 @@ html body .browser-toolbar > .more-button.lg-glass { height: var(--omnibox-h); w
 #popover-siteinfo .settings-note { padding-inline: 0; margin-inline: 0; }
 /* Professional top bar: lighter type, smaller icons, quiet controls that
    only show a fill on hover or when selected. */
-html body .tab-row .tab { height: 28px; font-weight: 500; border-radius: 8px; }
-html body .tab-row .tab .tab-title { font-size: 12.5px; font-weight: 500; }
+html body .tab-row .tab { height: 22px; font-weight: 500; border-radius: 8px; }
+html body .tab-row .tab .tab-title { font-size: 12px; font-weight: 500; }
 html body .tab-row .tab.lg-glass[data-selected="false"] { background: transparent; box-shadow: none; border-color: transparent; }
 html body .tab-row .tab.lg-glass[data-selected="false"]:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
-html body .tab-row > .lg-button.lg-glass { height: 26px; width: 26px; background: transparent; box-shadow: none; }
+html body .tab-row > .lg-button.lg-glass { height: 20px; width: 20px; background: transparent; box-shadow: none; }
 html body .tab-row > .lg-button.lg-glass:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-html body .browser-toolbar svg, html body .tab-row > .lg-button svg { width: 16px; height: 16px; stroke-width: 1.75; }
-html body .browser-toolbar .address-field { border-radius: 10px; font-size: 13.5px; }
+html body .browser-toolbar svg, html body .tab-row > .lg-button svg { width: 15px; height: 15px; stroke-width: 1.75; }
+html body .browser-toolbar .address-field { border-radius: 7px; font-size: 12.5px; }
 html body .browser-toolbar > .more-button.lg-glass { background: transparent; box-shadow: none; border-color: transparent; border-radius: 8px; }
 html body .browser-toolbar > .more-button.lg-glass:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-html body .browser .zoom-pill { height: 22px; padding: 0 8px; font-size: 11.5px; font-weight: 500; line-height: 1;
+html body .browser .zoom-pill { height: 18px; padding: 0 6px; font-size: 11px; font-weight: 500; line-height: 1;
   background: color-mix(in srgb, currentColor 10%, transparent); box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
 html body .browser .zoom-pill:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
