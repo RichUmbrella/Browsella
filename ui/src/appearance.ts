@@ -89,7 +89,7 @@ export const DEFAULT_GLASS: GlassValues = {
 
 export const DEFAULT_UI: UiValues = {
   sidebarWidth: 244, tabRoundness: 10, buttonRoundness: 8, spacing: 100,
-  omniboxHeight: 32, animationSpeed: 100, density: 100, uiScale: 120,
+  omniboxHeight: 36, animationSpeed: 100, density: 100, uiScale: 120,
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -195,16 +195,13 @@ export function loadAppearance(): Appearance {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_APPEARANCE;
     let appearance = normalizeAppearance(JSON.parse(raw));
-    // 36 was the old default: move saved defaults to the compact 32 once.
-    // 0.2.6 briefly moved it to 24: put that back too.
-    if (localStorage.getItem('omnibox-24') && appearance.ui.omniboxHeight < 32) {
+    // Earlier builds moved the address bar to 32 (or 24). It now matches the
+    // 36px Glisse toolbar groups: move those old defaults to 36 once.
+    if (appearance.ui.omniboxHeight < 36 && (appearance.ui.omniboxHeight === 32 || localStorage.getItem('omnibox-24'))
+      && !localStorage.getItem('omnibox-36')) {
+      localStorage.setItem('omnibox-36', '1');
       localStorage.removeItem('omnibox-24');
-      appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 32}};
-      saveAppearance(appearance);
-    }
-    if (appearance.ui.omniboxHeight === 36 && !localStorage.getItem('omnibox-32')) {
-      localStorage.setItem('omnibox-32', '1');
-      appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 32}};
+      appearance = {...appearance, ui: {...appearance.ui, omniboxHeight: 36}};
       saveAppearance(appearance);
     }
     return appearance;
