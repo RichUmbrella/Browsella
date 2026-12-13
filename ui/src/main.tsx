@@ -8,7 +8,7 @@ import type { BrowserBridge, PopoverKind, Tab } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
 import { createMockBridge } from './mock';
-import { BANG_DATA, DEFAULT_ENGINE, ENGINES, allEngines, isValidEngineUrl, loadCustomEngines, resolveBang, saveCustomEngines, searchUrl } from './bangs';
+import { BANG_DATA, DEFAULT_ENGINE, ENGINES, allEngines, isValidEngineUrl, loadCustomEngines, looksLikeUrl, resolveBang, saveCustomEngines, searchUrl } from './bangs';
 import type { Engine } from './bangs';
 import { SHORTCUTS, comboFromEvent, defaultBindings, formatCombo, loadBindings, matchesBinding, normalizeBindings, sameBindings, saveBindings } from './shortcuts';
 import type { Bindings, ShortcutAction } from './shortcuts';
@@ -1039,7 +1039,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     try { return new URL(tab.url).hostname.replace(/^www\./, '').charAt(0).toUpperCase() || null; } catch { return tabLabel(tab).charAt(0).toUpperCase(); }
   }
   function tabs(inSidebar = false) {
-    return <nav className={inSidebar ? 'vertical tabs' : 'tabs'} aria-label="Tabs" onKeyDown={event => {
+    return <nav className={inSidebar ? 'vertical tabs' : 'tabs'} aria-label="Tabs"
+      // The strip hides its scrollbar, so a vertical wheel scrolls it sideways.
+      onWheel={inSidebar ? undefined : event => { if (!event.ctrlKey && !event.deltaX) event.currentTarget.scrollLeft += event.deltaY; }}
+      onKeyDown={event => {
       // Arrow keys move between tabs (Up/Down in the sidebar, Left/Right in the strip).
       const step = ({ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1} as Record<string, number>)[event.key];
       if (!step || (inSidebar ? event.key.startsWith('ArrowL') || event.key.startsWith('ArrowR') : event.key === 'ArrowUp' || event.key === 'ArrowDown')) return;
@@ -1339,7 +1342,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       const label = tabLabel(tab);
       const ms = matchScore(label, tab.url);
       if (ms >= 0) consider(tab.url, ms + 30, { key: `tab:${tab.id}`, kind: 'tab', label, detail: `Switch to tab · ${tab.url}`,
-        run: () => { setOmniOpen(false); bridge.dispatch({type: 'activate', id: tab.id}); } });
+        run: () => { setOmniOpen(false); bridge.dispatch({type: 'activate', id: tab.id}); address.current?.blur(); } });
     }
     for (const bm of browser.bookmarks ?? []) {
       const ms = matchScore(bm.title || bm.url, bm.url);
@@ -1362,7 +1365,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     // An unknown "!word query" is searched as typed, like any other text.
     if (!trimmedOmni.startsWith('!') || (!items.length && !resolveBang(trimmedOmni, customEngines) && /\s/.test(trimmedOmni))) {
       const query = omniQ.trim();
-      const looksUrl = /^[^\s]+\.[^\s]+$/.test(query) || /^[a-z][a-z0-9+.-]{1,31}:/i.test(query);
+      const looksUrl = looksLikeUrl(query);
       if (!looksUrl) {
         const engineLabel = allEngines(customEngines).find(e => e.id === engine)?.label ?? 'the selected engine';
         const target = searchUrl(query, engine, customEngines);
@@ -1854,6 +1857,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <Switch aria-labelledby="restore-tabs" checked={!!browser.restoreTabs}
             onCheckedChange={next => bridge.dispatch({type: 'setRestoreTabs', enabled: next})} /></span></div>
         <p className="settings-note">Off (default): every launch opens a fresh start page. On: web tabs from the last session reopen.</p>
+        <div className="setting"><span id="auto-update">Install updates automatically</span>
+          <span className="setting-switch"><span className="setting-state">{browser.autoUpdate ? 'On' : 'Off'}</span>
+          <Switch aria-labelledby="auto-update" checked={!!browser.autoUpdate}
+            onCheckedChange={next => bridge.dispatch({type: 'setAutoUpdate', enabled: next})} /></span></div>
+        <p className="settings-note">Off (default). On: once a day Browsella checks GitHub for a new release, downloads and verifies it, and the next launch runs it. Codec builds keep their codecs when the CEF version is unchanged.</p>
         <div className="setting"><span id="reduce-glass">Reduce glass</span>
           <span className="setting-switch"><span className="setting-state">{reduced ? 'On' : 'Off'}</span>
           <Switch aria-labelledby="reduce-glass" checked={reduced} onCheckedChange={value => {
@@ -2171,7 +2179,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             }
             let target = band ?? input;
             if (!band) {
-              const looksUrl = /^[^\s]+\.[^\s]+$/.test(input) || /^[a-z][a-z0-9+.-]{1,31}:/i.test(input);
+              const looksUrl = looksLikeUrl(input);
               target = looksUrl ? input : searchUrl(input, engine, customEngines);
             }
             setOmniOpen(false);

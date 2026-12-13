@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { looksLikeUrl } from '../src/bangs';
 
 test('local tab state and navigation work without external requests', async ({page}) => {
   const external: string[] = [];
@@ -283,4 +284,11 @@ test('opening a full page closes omnibox suggestions', async ({page}) => {
   await page.keyboard.press('Control+h');
   await expect(page.getByRole('heading', {name: 'History'})).toBeVisible();
   await expect(page.locator('.omnibox-suggestions')).toHaveCount(0);
+});
+
+test('address bar tells URLs from searches like the shell does', () => {
+  for (const input of ['example.com', 'example.com/path', 'localhost', 'localhost:3000', '192.168.1.1', 'https://a.b/', 'browsella://start/', 'file:///home/me/page.html', '/home/me/page.html', '~/page.html'])
+    expect(looksLikeUrl(input), input).toBe(true);
+  for (const input of ['todo: buy milk', 'about:blank', 'hello', 'chrome://settings', 'two words.com'])
+    expect(looksLikeUrl(input), input).toBe(false);
 });

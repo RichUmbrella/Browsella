@@ -24,6 +24,8 @@ trap 'rm -rf -- "$stage"' EXIT
 app="$stage/Browsella.AppDir"
 mkdir -p "$app/opt/browsella" "$app/usr/share/applications" "$app/usr/share/metainfo"
 cp -a "$runtime/." "$app/opt/browsella/"
+# The updater keeps a codec CEF only across releases with the same CEF version.
+python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$repo/shell/cef-pin.json" > "$app/opt/browsella/CEF_VERSION"
 rm -f "$app/opt/browsella/chrome-sandbox"
 install -m 0755 "$repo/packaging/appimage/AppRun" "$app/AppRun"
 install -m 0644 "$repo/packaging/appimage/browsella.desktop" "$app/browsella.desktop"

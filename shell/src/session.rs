@@ -165,10 +165,16 @@ pub struct Session {
     /// Opt-in tab session restore (default off: fresh start page).
     #[serde(default)]
     pub restore_tabs: bool,
+    /// Opt-in: install new releases from GitHub in the background.
+    #[serde(default)]
+    pub auto_update: bool,
     #[serde(default)]
     pub saved_tab_urls: Vec<String>,
     #[serde(default)]
     pub saved_active_tab: usize,
+    /// Indices into `saved_tab_urls` of pinned tabs (absent in older files).
+    #[serde(default)]
+    pub saved_pinned_tabs: Vec<usize>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone)]
@@ -286,6 +292,8 @@ impl Session {
         session.saved_tab_urls.retain(|url| url.len() <= 8192 && super::web_url(url).is_some());
         session.saved_tab_urls.truncate(32);
         session.saved_active_tab = session.saved_active_tab.min(session.saved_tab_urls.len().saturating_sub(1));
+        let tab_count = session.saved_tab_urls.len();
+        session.saved_pinned_tabs.retain(|i| *i < tab_count);
         for app in &mut session.web_apps {
             app.name = app.name.trim().chars().take(80).collect();
         }

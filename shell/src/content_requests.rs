@@ -188,7 +188,7 @@ wrap_life_span_handler! {
                     return 1;
                 }
             }
-            super::open_popup_as_tab(target_url, target_disposition)
+            super::open_popup_as_tab(_browser.map_or(-1, |b| b.identifier()), target_url, target_disposition)
         }
     }
 }
@@ -738,6 +738,10 @@ wrap_load_handler! {
             // Probe <origin>/favicon.ico off-thread (CEF reports empty icon
             // URL lists here); sites with only a custom <link> icon are missed.
             let page_url = CefString::from(&frame.url()).to_string();
+            // Text documents (text/plain, JSON) follow the dark preference
+            // with light text over the tab's white surface: give them the
+            // scheme's own canvas colour.
+            frame.execute_java_script(Some(&"if(!/html|xml/.test(document.contentType)&&document.body&&document.body.firstElementChild&&document.body.firstElementChild.tagName==='PRE')document.documentElement.style.background='Canvas'".into()), None, 0);
             // A theme command can arrive while the start document is loading.
             if page_url.starts_with(super::START) {
                 super::apply_start_theme(frame);

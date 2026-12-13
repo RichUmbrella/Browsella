@@ -550,7 +550,7 @@ html[data-theme="night"] .private-pill { color: #c0bbfa; }
     linear-gradient(180deg, color-mix(in srgb, var(--surface) 90%, #fff), var(--surface) 58%);
   backdrop-filter: blur(16px) saturate(1.5); -webkit-backdrop-filter: blur(16px) saturate(1.5);
   box-shadow: var(--shadow-popover), inset 0 0 0 1px var(--glass-edge); }
-.chrome-popover > .settings-note { margin: 10px 8px 6px; text-wrap: balance; }
+.chrome-popover > .settings-note { margin: 10px 0 6px; text-wrap: balance; }
 .chrome-popover > * { animation: popover-content-in var(--dur) ease-out .02s both; }
 .browser.native .chrome-popover { max-height: 360px; }
 /* Native popovers live in their own window view (browsella://popover/) that is
@@ -1742,11 +1742,13 @@ html body .browser.native[data-wallpaper="true"] .sidebar > .wall-veil.wall-veil
 html body .browser-toolbar .lg-button:is([aria-pressed="true"], [aria-expanded="true"]) {
   --lg-glass: var(--lift); background-color: var(--lg-glass); background-image: var(--lg-rim, none); color: var(--lg-foreground);
 }
-/* --- 5b. Narrow: 52px icon rail, named tooltips on the tab buttons ------ */
-@media (max-width: 912px) {
+/* --- 5b. Narrow: 52px icon rail, named tooltips on the tab buttons ------
+   1048px (at 1.2 scale): below it the full sidebar pushed More off the toolbar. */
+@media (max-width: 1048px) {
   html body .browser .sidebar { width: 52px; min-width: 52px; max-width: 52px; padding: 4px; }
   html body .sidebar :is(.tab-label, .tab-close, .tab-pin, .sidebar-label, .sidebar-count) { display: none; }
   html body .sidebar .sidebar-head { justify-content: center; padding: 4px 0; }
+  html body .sidebar .sidebar-head .sidebar-add { margin-left: 0; }
   html body .sidebar .tab { justify-content: center; padding: 0; min-height: 44px; }
   html body .sidebar .tab > button { justify-content: center; padding: 0; width: 100%; }
 }
@@ -2009,4 +2011,17 @@ html[data-surface="popover"][data-under-photo] body .omnibox-suggestions.lg-glas
   -webkit-backdrop-filter: blur(var(--lg-blur, 3px)) var(--lg-filter, var(--lg-finish)) !important;
   backdrop-filter: blur(var(--lg-blur, 3px)) var(--lg-filter, var(--lg-finish)) !important;
   box-shadow: inset 0 0 0 .5px var(--lg-edge) !important;
+}
+/* Dark themes fill with a light accent; Glisse's white label was unreadable
+   on it. Pick black or white from the fill's own lightness. */
+html body .lg-button[data-variant="filled"] { color: oklch(from var(--lg-button-fill) clamp(0, (.66 - l) * 100, 1) 0 0); }
+/* A narrow window overflows the tab strip: a scrollbar with arrow buttons
+   showed under the tabs. The strip scrolls by wheel and follows the active tab. */
+html body .tab-row > .tabs { scrollbar-width: none; }
+/* Inactive tabs: the close button (hidden until hover) no longer reserves
+   its 28px, so titles use the whole tab; on hover the title fades out under it. */
+html body .tab-row .tab:not([data-selected="true"]):not([data-pinned="true"]) > .tab-close { margin-left: -28px; position: relative; }
+html body .tab-row .tab:not([data-selected="true"]):not([data-pinned="true"]):is(:hover, :focus-within) > button[data-tab-id] {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent calc(100% - 14px));
+  mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent calc(100% - 14px));
 }

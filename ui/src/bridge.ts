@@ -92,6 +92,7 @@ export interface BrowserState {
   passwords?: readonly {origin: string; username: string; password: string}[];
   sitePermissions?: {notifications: string | null; location: string | null};
   restoreTabs?: boolean;
+  autoUpdate?: boolean;
 }
 
 export type BrowserCommand =
@@ -116,6 +117,7 @@ export type BrowserCommand =
   | { type: 'getPasswords' }
   | { type: 'setSitePermission'; kind: 'notifications' | 'location'; decision: 'allow' | 'deny' | null }
   | { type: 'setRestoreTabs'; enabled: boolean }
+  | { type: 'setAutoUpdate'; enabled: boolean }
   | { type: 'navigate'; input: string }
   | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number }
   | { type: 'popover'; kind: PopoverKind | null }

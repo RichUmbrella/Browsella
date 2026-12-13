@@ -82,3 +82,12 @@ export function resolveBang(input: string, custom: readonly Engine[] = []): stri
   if (!query) return null;
   return bang.url.replace('%s', encodeURIComponent(query));
 }
+
+/** True when the shell will open the input as a page (http/https, the start
+ *  page, a local file, or a bare host such as example.com or localhost:3000); anything else,
+ *  "todo: buy milk" or "about:blank" included, is searched. */
+export function looksLikeUrl(input: string): boolean {
+  if (/^(file:\/\/\/|~?\/)\S/i.test(input)) return true; // local files: file:///…, /path, ~/path
+  return !/\s/.test(input) && (/^https?:\/\/./i.test(input) || /^browsella:\/\/start\/?$/i.test(input)
+    || (!/^[a-z][a-z0-9+.-]*:\/\//i.test(input) && /^([^:/]+(\.[^:/]+|:\d+)|localhost([/?#]|$))/i.test(input)));
+}
