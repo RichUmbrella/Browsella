@@ -358,6 +358,14 @@ wrap_window_delegate! {
     }
 }
 
+/// Largest DIP length whose device size, round(dip * scale) as CEF sizes
+/// views, does not pass `px` device pixels.
+fn popover_dip(px: i32, scale: f64) -> i32 {
+    let mut dip = (px as f64 / scale).ceil() as i32;
+    while dip > 1 && ((dip as f64) * scale).round() as i32 > px { dip -= 1; }
+    dip.max(1)
+}
+
 fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: WindowOpenDisposition) -> i32 {
     let (current, foreground) = if disposition == WindowOpenDisposition::CURRENT_TAB {
         (true, true)
@@ -2386,14 +2394,10 @@ impl Shell {
                     x = px.clamp(0, (win_w - width).max(0));
                     y = py.clamp(1, (win_h - height).max(1));
                 }
-                // Bounds are 1px smaller than the reported card size in
-                // each dimension: CEF gives this overlay a viewport 1px
-                // wider than its bounds (measured innerWidth = bounds+1),
-                // which left a 1px view-background strip visible as a grey
-                // line under/right of the card. The card (fixed width, or
-                // 100% for suggestions) then fills the viewport exactly.
-                let bw = (width.min(win_w).max(1) - 1).max(1);
-                let bh = (height.min(win_h.saturating_sub(y)).max(1) - 1).max(1);
+                // popover_size is already fitted to the card's device pixels
+                // (see Command::PopoverSize); suggestions use the omnibox width.
+                let bw = width.min(win_w).max(1);
+                let bh = height.min(win_h.saturating_sub(y)).max(1);
                 let key = rect_key(x, y, bw, bh);
                 if self.popover_rect.get() != key {
                     let was_shown = self.popover_shown.get();
@@ -3419,6 +3423,13 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             Command::Resize { .. } => return None,
             Command::Popover { kind } => { self.set_popover(kind)?; }
             Command::PopoverSize { width, height } => {
+                // The card's edges arrive in device pixels. CEF sizes a view
+                // to round(DIP * scale) pixels: take the largest DIP size that
+                // stays on the card, so its rim is neither cut nor followed by
+                // a strip of view background.
+                let scale = self.window.display().map_or(1.0, |d| d.device_scale_factor() as f64).max(0.5);
+                let to_dip = |px: i32| popover_dip(px, scale);
+                let (width, height) = (to_dip(width), to_dip(height));
                 let window = self.window.size();
                 let size = (width.clamp(160, window.width.max(160)), height.clamp(48, window.height.max(48)));
                 let changed = size != self.popover_size;
@@ -6205,6 +6216,21 @@ fn sweep_private_profiles(root: &std::path::Path, alive: impl Fn(u32) -> bool) -
 #[cfg(test)]
 mod import_decrypt_tests {
     use super::*;
+
+    #[test]
+    fn popover_view_ends_on_the_cards_last_pixel() {
+        // Measured at 1.2: card edges 385.00 / 165.74 / 486.02 CSS px.
+        assert_eq!(popover_dip(462, 1.2), 385);
+        assert_eq!(popover_dip(198, 1.2), 165);
+        assert_eq!(popover_dip(583, 1.2), 486);
+        for scale in [1.0, 1.1, 1.2, 1.25, 1.5, 2.0] {
+            for px in 50..900 {
+                let dip = popover_dip(px, scale);
+                assert!(((dip as f64) * scale).round() as i32 <= px);
+                assert!((((dip + 1) as f64) * scale).round() as i32 > px);
+            }
+        }
+    }
 
     #[test]
     fn unrecorded_extension_folders_are_unknown() {

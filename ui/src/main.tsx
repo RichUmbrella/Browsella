@@ -624,9 +624,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // docs/NOTES-A.md), and sizing the view to rect.width/height alone
       // clipped the card entirely below the view. Once the surface CSS
       // places the card at (0,0), right/bottom equal width/height again.
-      // Floor (not ceil/round): rounding up left a 1px view-background
-      // strip visible as a grey line under/right of the card.
-      bridge.dispatch({type: 'popoverSize', width: Math.floor(rect.right), height: Math.floor(rect.bottom)});
+      // Device pixels, floored: the shell picks the view size that ends on
+      // the card's last whole pixel (rounding up showed a 1px view-background
+      // line; a DIP floor cut the rim off at fractional scales).
+      const dpr = devicePixelRatio || 1;
+      bridge.dispatch({type: 'popoverSize', width: Math.floor(rect.right * dpr + 0.01), height: Math.floor(rect.bottom * dpr + 0.01)});
     };
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(report);
