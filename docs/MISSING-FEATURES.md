@@ -7,7 +7,7 @@ means no code for it was found, not that it was tested and failed.
 
 | Feature | Notes |
 |---|---|
-| DRM video (Widevine) | Netflix, Disney+, Spotify web and similar won't play. CEF's prebuilt builds ship no Widevine CDM. |
+| DRM video (Widevine) out of the box | Netflix, Disney+, Spotify web and similar need Google's Widevine module, which Browsella doesn't ship or download. The engine loads it once added by hand: see INSTALL.md. |
 | H.264/AAC in the release build | Some videos (e.g. X/Twitter embeds) need them. Only local codec builds have them (scripts/apply-codec-cef.sh). |
 | Screen sharing | `getDisplayMedia` is refused: there is no picker to choose a window or screen. Camera and microphone work. |
 | Reading the clipboard from a page | `navigator.clipboard.readText()` is refused without asking. Ctrl+V and writing to the clipboard work. |

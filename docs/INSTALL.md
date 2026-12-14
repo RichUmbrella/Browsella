@@ -153,6 +153,21 @@ To update by hand:
 
 Your profile in `~/.config/browsella/` is kept across updates.
 
+## Netflix and other protected video (Widevine)
+
+These sites need Google's Widevine module, which Browsella doesn't include.
+If another Chromium-based app on your PC has it (look for
+`WidevineCdm/<version>/_platform_specific/linux_x64/libwidevinecdm.so`), copy
+that `<version>` folder and tell Browsella where it is:
+
+```bash
+src="/path/to/WidevineCdm/VERSION"; d=~/.config/browsella/WidevineCdm; mkdir -p "$d" && cp -a "$src" "$d/" && printf '{"Path":"%s"}' "$d/$(basename "$src")" > "$d/latest-component-updated-widevine-cdm"
+```
+
+Then restart Browsella. Many of these sites also need H.264, so use the codec
+build below. Browsella doesn't update the module: repeat this with a newer
+copy if a site stops playing.
+
 ## If the AppImage won't start
 
 - **"FUSE" errors:** install FUSE 3. On Fedora that's
