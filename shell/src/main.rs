@@ -488,7 +488,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
         Pending::Ask(kind) => {
             // Refused (fullscreen, or already replaced): the page must not wait for it.
             if asks::kind().as_ref() == Some(&kind) {
-                // Clicking into the page doesn't always tell us the address bar lost the keyboard; closing the card would return it there.
+                // The click that asked is too recent for `PageKeepsFocus`.
                 if shell.tab_focused() { shell.chrome_focus = false; }
                 if shell.set_popover(Some(kind)).is_none() { asks::cancel(); }
                 // The fill offer leaves the keyboard in the page: someone may be typing there already.
@@ -1268,6 +1268,20 @@ wrap_focus_handler! {
         fn on_got_focus(&self, browser: Option<&mut Browser>) {
             let Some(id) = browser.map(|b| b.identifier()) else { return };
             if asks::SPLIT_TAB.load(Ordering::Relaxed) == id { defer(Pending::HalfFocused(id)); }
+            post_delayed_task(ThreadId::UI, Some(&mut PageKeepsFocus::new()), 150);
+        }
+    }
+}
+
+wrap_task! {
+    // A click in the page took the keyboard from the address bar, which the toolbar doesn't always
+    // report. A relayout takes it only for a moment and gives it back, so look a little later.
+    struct PageKeepsFocus;
+    impl Task {
+        fn execute(&self) {
+            SHELL.with(|cell| if let Ok(mut slot) = cell.try_borrow_mut() { if let Some(shell) = slot.as_mut() {
+                if shell.chrome_focus && shell.window.is_active() != 0 && shell.tab_focused() { shell.chrome_focus = false; }
+            } });
         }
     }
 }
