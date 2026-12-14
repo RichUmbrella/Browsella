@@ -38,7 +38,7 @@ export function AskCard({ask, closing, bridge, focus}: {
   </Glass>;
   if (ask.type === 'savePassword') return <Glass className={`chrome-popover page-dialog save-password${card}`} variant="regular" role="dialog"
     aria-labelledby="save-password-title" style={{position: 'fixed'}}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); answer(false); } }}>
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
     <div ref={body}>
       <form onSubmit={event => { event.preventDefault(); answer(true, 1); }}>
         <strong id="save-password-title"><KeyRound aria-hidden="true" /> Save password for {ask.site}?</strong>
@@ -57,7 +57,7 @@ export function AskCard({ask, closing, bridge, focus}: {
   </Glass>;
   if (ask.type === 'hung') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
     aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); answer(false); } }}>
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
     <div ref={body}>
       {/* Waiting is the safe answer, so it has the focus and Enter. */}
       <form onSubmit={event => { event.preventDefault(); answer(false); }}>

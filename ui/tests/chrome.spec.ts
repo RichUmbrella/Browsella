@@ -373,17 +373,50 @@ test('Settings → Passwords lists names, reveals one password on request, edits
   const section = page.getByRole('region', {name: 'Passwords'});
   await expect(section.getByText('reader@fieldnotes.example')).toBeVisible();
   await expect(section.getByText('tide-pool-42')).toHaveCount(0);
-  await section.getByRole('button', {name: /^Show password/}).click();
+  await section.getByRole('button', {name: 'Show password for reader@fieldnotes.example at fieldnotes.example'}).click();
   await expect(section.getByText('tide-pool-42')).toBeVisible();
   await section.getByRole('button', {name: /^Hide password/}).click();
   await expect(section.getByText('tide-pool-42')).toHaveCount(0);
-  await section.getByRole('button', {name: 'Edit'}).click();
-  await section.getByRole('textbox', {name: 'Username'}).fill('tidewatcher');
+  // A second login with the same username on the site is refused, and the form stays.
+  await section.getByRole('button', {name: 'Edit login for reader@fieldnotes.example at fieldnotes.example'}).click();
+  const username = section.getByRole('textbox', {name: 'Username'});
+  await expect(username).toBeFocused();
+  await username.fill('guest');
+  await section.getByRole('button', {name: 'Save'}).click();
+  await expect(section.getByRole('alert')).toHaveText('This site already has a login with that username.');
+  await expect(username).toHaveAttribute('aria-invalid', 'true');
+  await username.fill('tidewatcher');
   await section.getByRole('button', {name: 'Save'}).click();
   await expect(section.getByText('tidewatcher')).toBeVisible();
-  await section.getByRole('button', {name: 'Delete'}).click();
-  await section.getByRole('button', {name: 'Delete?'}).click();
+  await expect(section.getByRole('button', {name: 'Edit login for tidewatcher at fieldnotes.example'})).toBeFocused();
+  for (const name of ['tidewatcher', 'guest']) {
+    await section.getByRole('button', {name: `Delete login for ${name} at fieldnotes.example`}).click();
+    await section.getByRole('button', {name: `Confirm: delete login for ${name} at fieldnotes.example`}).click();
+  }
   await expect(section.getByText('No saved passwords yet.')).toBeVisible();
+});
+
+test('site information: a cleared permission row stays until the card closes', async ({page}) => {
+  await page.goto('/?perms');
+  const search = page.getByRole('combobox', {name: 'Smart Search'});
+  await search.fill('https://one.example/'); await search.press('Enter');
+  await page.getByRole('button', {name: 'Site information'}).click();
+  const rows = page.locator('.setting').filter({has: page.getByRole('button', {name: 'Allow'})});
+  const count = await rows.count();
+  expect(count).toBeGreaterThan(0);
+  // Clipboard is listed only while it holds a decision (seeded by ?perms).
+  const clipboard = rows.filter({hasText: 'Clipboard'});
+  await expect(clipboard.getByRole('button', {name: 'Allow'})).toHaveAttribute('aria-pressed', 'true');
+  await clipboard.getByRole('button', {name: 'Ask'}).click();
+  await expect(clipboard.getByRole('button', {name: 'Ask'})).toHaveAttribute('aria-pressed', 'true');
+  await expect(rows).toHaveCount(count);
+});
+
+test('closing Settings gives the keyboard back to the Settings button', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  await page.getByRole('button', {name: /Back to browser/}).first().click();
+  await expect(page.getByRole('button', {name: 'Settings', exact: true})).toBeFocused();
 });
 
 test('bookmarks: filing into a folder and renaming keep their place; moving reorders', async ({page}) => {
@@ -425,6 +458,12 @@ test('colour fields stay in the page: sliders and hex code set the accent', asyn
   await page.screenshot({path: test.info().outputPath('colour.png')});
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
+  // Tabbing past the hex code closes the panel and comes back to the swatch.
+  await swatch.press('Enter');
+  await panel.getByRole('textbox', {name: /hex code/}).focus();
+  await page.keyboard.press('Tab');
+  await expect(panel).toHaveCount(0);
+  await expect(swatch).toBeFocused();
 });
 
 test('sidebar: drag its edge to resize, collapse to icons and back', async ({page}) => {
@@ -436,6 +475,9 @@ test('sidebar: drag its edge to resize, collapse to icons and back', async ({pag
   const edge = sidebar.getByRole('separator', {name: 'Sidebar width'});
   const before = (await sidebar.boundingBox())!.width;
   const at = (await edge.boundingBox())!;
+  // On the sidebar's own edge, not the window's.
+  const box = (await sidebar.boundingBox())!;
+  expect(Math.abs(at.x + at.width - (box.x + box.width))).toBeLessThan(2);
   await page.mouse.move(at.x + at.width / 2, at.y + 200);
   await page.mouse.down();
   await page.mouse.move(at.x + 60, at.y + 200, {steps: 5});
@@ -542,4 +584,14 @@ test('performance-saving mode drops the glass and leaves the Reduce glass choice
   await page.goto('/?saver');
   await expect(page.locator('.browser')).toHaveAttribute('data-reduced', 'true');
   expect(await page.evaluate(() => localStorage.getItem('reduce-glass'))).not.toBe('true');
+});
+
+test('a narrow window keeps the address bar wide and switches beside their labels', async ({page}) => {
+  await page.setViewportSize({width: 560, height: 900});
+  await page.goto('/');
+  expect((await page.getByRole('combobox', {name: 'Smart Search'}).boundingBox())!.width).toBeGreaterThan(300);
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  const row = page.locator('.setting').filter({has: page.getByRole('switch', {name: 'Reduce glass'})});
+  const [label, toggle] = [(await row.locator('span').first().boundingBox())!, (await row.getByRole('switch').boundingBox())!];
+  expect(Math.abs(label.y + label.height / 2 - (toggle.y + toggle.height / 2))).toBeLessThan(12);
 });

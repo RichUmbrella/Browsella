@@ -124,11 +124,14 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
         }}
         onContextMenu={event => { event.preventDefault(); onMenu(tab, event.currentTarget.getBoundingClientRect()); }}>
         {/* No title in the app: Chromium draws tooltips as windows of their own; the hover card says it instead. */}
-        <button aria-current={tab.id === activeId ? 'page' : undefined} data-tab-id={tab.id} title={native ? undefined : `${tabLabel(tab)} — ${tab.url}${tab.crashed ? ' — stopped working' : tab.failedUrl ? ' — failed to load' : ''}${tab.frozen ? ' — frozen to save resources' : ''}`}
+        <button aria-current={tab.id === activeId ? 'page' : undefined} aria-busy={tab.loading || undefined} data-tab-id={tab.id}
+ title={native ? undefined : `${tabLabel(tab)} — ${tab.url}${tab.crashed ? ' — stopped working' : tab.failedUrl ? ' — failed to load' : ''}${tab.frozen ? ' — frozen to save resources' : ''}`}
           onClick={() => { closeMenu(); navigate(() => bridge.dispatch({type: 'activate', id: tab.id})); }}>
           {tab.loading ? <span className="tab-spinner" aria-hidden="true" />
             : tab.failedUrl || tab.crashed ? <span className="tab-failed" aria-hidden="true">!</span>
             : tab.favicon ? <img className="tab-favicon" src={tab.favicon} alt="" /> : <span className="tab-slot tab-letter" aria-hidden="true">{tabInitial(tab)}</span>}<span className="tab-label">{tabLabel(tab)}</span>
+          {/* Read out the state the icon and hover card show. */}
+          {(tab.crashed || tab.failedUrl || tab.frozen) && <span className="visually-hidden">{tab.crashed ? ', stopped working' : tab.failedUrl ? ', failed to load' : ', frozen'}</span>}
         </button>
         {tab.muted && <button type="button" className="tab-pin muted" aria-label={`Unmute ${tabLabel(tab)}`}
           title={`Unmute ${tabLabel(tab)}`} onClick={() => bridge.dispatch({type: 'setMuted', id: tab.id, muted: false})}>

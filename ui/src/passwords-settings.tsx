@@ -21,49 +21,70 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [draft, setDraft] = useState({username: '', password: ''});
+  // The form goes away with the focus in it: hand the keyboard back to the row's Edit button.
+  const endEdit = (id: string) => {
+    setEditing(null); setClash(false);
+    // The row may come back under a new key once the shell answers: look for it for a few frames.
+    let tries = 10;
+    const find = () => { const button = document.querySelector<HTMLElement>(`[data-edit="${CSS.escape(id)}"]`); if (button) button.focus(); else if (--tries) requestAnimationFrame(find); };
+    requestAnimationFrame(find);
+  };
   // Trying the keyring again: it can wait on an unlock prompt, so ask for the result until it changes.
-  const [reopening, setReopening] = useState(false);
+  // The store value when trying again began: any change to it is the answer.
+  const [reopening, setReopening] = useState<string | null>(null);
   const [startingOver, setStartingOver] = useState(false);
   const locked = browser.passwordStore === 'keyring-locked';
   useEffect(() => {
-    if (!reopening || browser.passwordStore === 'keyring') { setReopening(false); return; }
+    if (reopening === null) return;
+    if (browser.passwordStore !== reopening) { setReopening(null); return; }
     const ask = setInterval(() => bridge.dispatch({type: 'getPasswords'}), 1000);
-    const stop = setTimeout(() => setReopening(false), 120_000);
+    const stop = setTimeout(() => setReopening(null), 120_000);
     return () => { clearInterval(ask); clearTimeout(stop); };
   }, [reopening, browser.passwordStore, bridge]);
-  const reopen = (fresh: boolean) => { setStartingOver(false); setReopening(true); bridge.dispatch({type: 'reopenVault', fresh}); };
+  const reopen = (fresh: boolean) => { setStartingOver(false); setReopening(browser.passwordStore ?? 'unavailable'); bridge.dispatch({type: 'reopenVault', fresh}); };
   const key = (login: Login) => `${login.origin}\n${login.username}`;
-  const reveal = async (login: Login) => bridge.revealPassword(login.origin, login.username);
+  const [unreadable, setUnreadable] = useState(false);
+  const [clash, setClash] = useState(false);
+  const reveal = async (login: Login) => {
+    const password = await bridge.revealPassword(login.origin, login.username);
+    setUnreadable(password === null);
+    return password;
+  };
   const logins = browser.passwords ?? [];
   return <section className="settings-section" aria-label="Passwords">
     <h2>Passwords</h2>
     <p className="settings-note">{STORE_NOTE[browser.passwordStore ?? 'unavailable']} After you sign in, Browsella offers to save the password; on a site with a saved login, the key in the address bar fills it in.</p>
     {(locked || browser.passwordStore === 'no-keyring') && <>
-      <div className="setting"><span role="status">{reopening ? 'Waiting for the keyring…' : 'Saved passwords aren’t available'}</span>
+      <div className="setting"><span role="status">{reopening !== null ? 'Waiting for the keyring…' : 'Saved passwords aren’t available'}</span>
         <span className="actions">
-          <Button size="sm" disabled={reopening} onClick={() => reopen(false)}>Try again</Button>
-          {locked && <Button size="sm" disabled={reopening} destructive={startingOver} onBlur={() => setStartingOver(false)}
+          <Button size="sm" disabled={reopening !== null} onClick={() => reopen(false)}>Try again</Button>
+          {locked && <Button size="sm" disabled={reopening !== null} destructive={startingOver} onBlur={() => setStartingOver(false)}
             onClick={() => startingOver ? reopen(true) : setStartingOver(true)}>{startingOver ? 'Start over?' : 'Start over'}</Button>}
         </span></div>
       {locked && <p className="settings-note">Start over only if your keyring was reset. Browsella tries the saved passwords once more, then begins an empty list. The old file stays in the profile folder as passwords.vault.bad.</p>}
     </>}
-    {!logins.length && <p className="settings-note">No saved passwords yet.</p>}
+    {browser.passwordStore === 'keyring' && browser.passwords !== undefined && !logins.length && <p className="settings-note">No saved passwords yet.</p>}
+    {unreadable && <p className="settings-note" role="alert">Couldn’t read that password from the keyring.</p>}
     {logins.length > 0 && <ul className="password-list">
       {logins.map(login => {
         const id = key(login);
         if (editing === id) return <li key={id} className="password-row editing">
           <form className="password-edit" onSubmit={event => {
             event.preventDefault();
+            // The shell refuses a second login with the same username on a site: say so and keep the form.
+            if (draft.username !== login.username && logins.some(other => other.origin === login.origin && other.username === draft.username)) { setClash(true); return; }
             bridge.dispatch({type: 'editPassword', origin: login.origin, username: login.username,
               newUsername: draft.username, ...(draft.password ? {password: draft.password} : {})});
-            setEditing(null); setShown(({[id]: _, ...rest}) => rest);
+            endEdit(key({origin: login.origin, username: draft.username})); setShown(({[id]: _, ...rest}) => rest);
           }}>
             <span className="page-row-title">{host(login.origin)}</span>
-            <Input size="sm" aria-label="Username" value={draft.username} onValueChange={username => setDraft(d => ({...d, username}))} autoComplete="off" />
+            <Input size="sm" aria-label="Username" autoFocus value={draft.username} aria-invalid={clash || undefined} aria-describedby={clash ? 'password-clash' : undefined}
+              onValueChange={username => { setClash(false); setDraft(d => ({...d, username})); }} autoComplete="off" />
             <Input size="sm" aria-label="Password" type="password" value={draft.password} onValueChange={password => setDraft(d => ({...d, password}))} autoComplete="new-password" />
+            {clash && <span id="password-clash" className="settings-note" role="alert">This site already has a login with that username.</span>}
             <span className="password-actions">
-              <Button size="sm" type="button" onClick={() => setEditing(null)}>Cancel</Button>
-              <Button size="sm" type="submit" variant="filled" disabled={!draft.password}>Save</Button>
+              <Button size="sm" type="button" onClick={() => endEdit(id)}>Cancel</Button>
+              <Button size="sm" type="submit" variant="filled">Save</Button>
             </span>
           </form>
         </li>;
@@ -86,8 +107,8 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
               }}>{visible === undefined ? <Eye aria-hidden="true" /> : <EyeOff aria-hidden="true" />}</button>
             <button type="button" className="dl-copy" aria-label={`Copy password for ${login.username || 'no username'} at ${host(login.origin)}`} title="Copy password"
               onClick={async () => { const password = await reveal(login); if (password !== null) copy(password); }}><Copy aria-hidden="true" /></button>
-            <Button size="sm" onClick={async () => { setDraft({username: login.username, password: (await reveal(login)) ?? ''}); setEditing(id); setDeleting(null); }}>Edit</Button>
-            <Button size="sm" destructive={deleting === id}
+            <Button size="sm" aria-label={`Edit login for ${login.username || 'no username'} at ${host(login.origin)}`} data-edit={id} onClick={async () => { setDraft({username: login.username, password: (await reveal(login)) ?? ''}); setEditing(id); setDeleting(null); }}>Edit</Button>
+            <Button size="sm" aria-label={`${deleting === id ? 'Confirm: delete' : 'Delete'} login for ${login.username || 'no username'} at ${host(login.origin)}`} destructive={deleting === id}
               onClick={() => { if (deleting === id) { bridge.dispatch({type: 'deletePassword', origin: login.origin, username: login.username}); setDeleting(null); } else setDeleting(id); }}
               onBlur={() => setDeleting(value => value === id ? null : value)}>{deleting === id ? 'Delete?' : 'Delete'}</Button>
           </span>
@@ -98,7 +119,7 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
       <h3 className="password-never-title">Never saved for</h3>
       {browser.neverSave!.map(origin => <div key={origin} className="setting">
         <span>{host(origin)}</span>
-        <Button size="sm" aria-label={`Offer to save passwords on ${host(origin)} again`} onClick={() => bridge.dispatch({type: 'forgetNeverSave', origin})}>Remove</Button>
+        <Button size="sm" aria-label={`Remove ${host(origin)}`} title="Offer to save passwords here again" onClick={() => bridge.dispatch({type: 'forgetNeverSave', origin})}>Remove</Button>
       </div>)}
     </>}
   </section>;
