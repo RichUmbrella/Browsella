@@ -157,7 +157,12 @@ pub(crate) enum Pending {
     InstallExtension(String),
     CloseExtPopup(i32),
     ResizeExtPopup(i32, i32, i32),
+    ExtPopupStarted(i32),
     ExtPopupLoaded(i32),
+    /// Nobody clicked the button that was hovered.
+    CoolExtPopup(u64),
+    /// The sizes reported while the pop-up's page started have settled.
+    SizeExtPopup(i32),
     /// A `window.open` popup whose native window was cancelled; open as a tab.
     /// A pop-up window an extension asked for: a card in this window instead.
     OpenPopupCard(String),
@@ -884,16 +889,26 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             if shell.popover_kind.is_none() && shell.ext_popup.is_none() && shell.set_popover(Some("downloads".into())).is_some() { shell.popover_quiet.set(true); }
         }
         Pending::ExtPopupLoaded(browser_id) => {
-            // Frame (re)loaded: corner vars set pre-navigation are gone and
-            // patches were just injected: take the photo and lay out again.
-            if shell.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier()) == Some(browser_id) {
-                shell.ext_photo.set(None);
-                shell.ext_bounds_key.set(-1);
-                shell.layout_views();
-                shell.sample_ext_photo();
-                // Normally its first size report settles it sooner.
-                shell.settle_ext(400);
+            if shell.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier()) != Some(browser_id) { return; }
+            if shell.ext_loading.get() {
+                // It opened at its last size: give the page a moment to fill in before following it.
+                post_delayed_task(ThreadId::UI, Some(&mut SizeExtPopup::new(browser_id)), 300);
             }
+            // Normally its first size report has shown it already.
+            if !shell.ext_shown.get() { shell.settle_ext(if shell.ext_photo_current() { 16 } else { 40 }); }
+        }
+        Pending::CoolExtPopup(generation) => if generation == shell.ext_warm_gen { shell.cool_ext_popup(); },
+        Pending::SizeExtPopup(browser_id) => {
+            if shell.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier()) != Some(browser_id) { return; }
+            shell.ext_loading.set(false);
+            shell.size_ext_popup();
+        }
+        Pending::ExtPopupStarted(browser_id) => {
+            // A new page: what the last one was given (corner photo, card size) is gone.
+            if shell.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier()) != Some(browser_id) { return; }
+            shell.ext_photo.set(None);
+            shell.ext_bounds_key.set(-1);
+            shell.ext_loading.set(shell.ext_size_known.get());
         }
         Pending::ResizeExtPopup(browser_id, width, height) => {
             // Ignore degenerate measurements (e.g. reported while the popup
@@ -905,18 +920,16 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             // Under the page until its size stops changing, but not for long.
             if !shell.ext_shown.get() {
                 let late = shell.ext_opened_at.get().is_some_and(|t| t.elapsed().as_millis() > 600);
-                shell.settle_ext(if late { 0 } else { 70 });
+                if !shell.ext_photo_current() {
+                    shell.ext_bounds_key.set(-1);
+                    shell.layout_views();
+                    shell.sample_ext_photo();
+                }
+                // Opened before, its size is known. Otherwise wait until it stops growing.
+                shell.settle_ext(if late || shell.ext_size_known.get() { 16 } else { 40 });
             }
-            // Store the preferred size. Only layout clamps it to the current
-            // window so widening the window restores the full popup.
-            let width = width.clamp(25, 800);
-            let height = height.clamp(25, 600);
-            // Content measurement feeds the view size and vice versa: ignore
-            // sub-pixel jitter so the popup cannot creep or oscillate.
-            if width.abs_diff(shell.ext_popup_width) <= 2 && height.abs_diff(shell.ext_popup_height) <= 2 { return; }
-            shell.ext_popup_width = width;
-            shell.ext_popup_height = height;
-            shell.layout_views();
+            shell.ext_reported.set(Some((width, height)));
+            if !shell.ext_loading.get() { shell.size_ext_popup(); }
         }
         Pending::OpenPopupCard(url) => {
             if let Some(id) = url.strip_prefix("chrome-extension://").and_then(|rest| rest.split('/').next()) {
@@ -1400,34 +1413,44 @@ wrap_load_handler! {
     }
 }
 
+wrap_task! {
+    struct CoolExtPopup { generation: u64 }
+    impl Task {
+        fn execute(&self) { defer(Pending::CoolExtPopup(self.generation)); }
+    }
+}
+
+/// The file a hovered extension's process starts with: no code of the extension's runs.
+const EXT_WARM_PAGE: &str = "/manifest.json";
+fn is_warm_page(frame: &Frame) -> bool { CefString::from(&frame.url()).to_string().ends_with(EXT_WARM_PAGE) }
+
+wrap_task! {
+    struct SizeExtPopup { id: i32 }
+    impl Task {
+        fn execute(&self) { defer(Pending::SizeExtPopup(self.id)); }
+    }
+}
+
 wrap_load_handler! {
     struct ExtPopupLoad;
     impl LoadHandler {
-        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
-            let Some(frame) = frame.filter(|f| f.is_main() != 0) else { return };
+        fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+            let Some(frame) = frame.filter(|f| f.is_main() != 0 && !is_warm_page(f)) else { return };
             frame.execute_java_script(Some(&include_str!("extension_windows.js").into()), None, 0);
+            // As soon as there is a body, not after the page's own start-up (a password manager's takes 250 ms).
+            let prefix = serde_json::to_string(EXT_POPUP_HEIGHT_PREFIX).unwrap_or_else(|_| "\"\"".to_string());
+            let script = include_str!("extension_popup.js")
+                .replace("__PREFERRED_WIDTH__", &EXT_POPUP_WIDTH.to_string())
+                .replace("__REPORT_PREFIX__", &prefix);
+            let vars = SHELL.with(|slot| slot.try_borrow().ok().and_then(|s| s.as_ref().map(|shell| json!(shell.appearance_vars)))).unwrap_or_else(|| json!({}));
+            let script = format!("{{const start = () => {{ for (const [name, value] of Object.entries({vars})) document.documentElement.style.setProperty(name, value);\n{script}\n}};\
+                if (document.readyState === 'loading') document.addEventListener('readystatechange', start, {{once: true}}); else start();}}");
+            frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+            if let Some(browser) = browser { defer(Pending::ExtPopupStarted(browser.identifier())); }
         }
         fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _http_status_code: i32) {
-            if !frame.as_ref().is_some_and(|f| f.is_main() != 0) { return; }
-            if let Some(b) = browser.as_ref() { defer(Pending::ExtPopupLoaded(b.identifier())); }
-            if let Some(frame) = frame {
-                let prefix = serde_json::to_string(EXT_POPUP_HEIGHT_PREFIX).unwrap_or_else(|_| "\"\"".to_string());
-                let script = include_str!("extension_popup.js")
-                    .replace("__PREFERRED_WIDTH__", &EXT_POPUP_WIDTH.to_string())
-                    .replace("__REPORT_PREFIX__", &prefix);
-                frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
-                let vars: Vec<(String, String)> = SHELL.with(|slot| slot.try_borrow().ok()
-                    .and_then(|s| s.as_ref().map(|sh| sh.appearance_vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
-                    .unwrap_or_default());
-                if !vars.is_empty() {
-                    let mut vs = String::new();
-                    for (k, v) in &vars {
-                        vs.push_str(&format!("document.documentElement.style.setProperty({}, {});",
-                            serde_json::to_string(k).unwrap_or_default(), serde_json::to_string(v).unwrap_or_default()));
-                    }
-                    frame.execute_java_script(Some(&CefString::from(vs.as_str())), None, 0);
-                }
-            }
+            if !frame.is_some_and(|f| f.is_main() != 0 && !is_warm_page(f)) { return; }
+            if let Some(b) = browser { defer(Pending::ExtPopupLoaded(b.identifier())); }
         }
     }
 }
@@ -1717,6 +1740,8 @@ enum Command {
     SetExtensionEnabled { dir: String, enabled: bool },
     OpenExtensionOptions { dir: String },
     OpenExtensionPopup { dir: String, #[serde(default, skip_serializing_if = "Option::is_none")] x: Option<i32>, #[serde(default, skip_serializing_if = "Option::is_none")] y: Option<i32> },
+    /// The pointer is on the extension's button: start its process, so that its pop-up opens at once.
+    WarmExtensionPopup { dir: String },
     CloseExtensionPopup,
     CancelExtensionInstall,
     DismissExtensionInstall,
@@ -2288,6 +2313,9 @@ struct Shell {
     /// (browser id, overlay, view) for popups whose browser is closing;
     /// destroyed once that browser reports closed (see close_ext_popup).
     retired_ext_popups: Vec<(i32, OverlayController, BrowserView)>,
+    /// A hidden view in an extension's process, for the pop-up that may be clicked next.
+    ext_warm: Option<(String, OverlayController, BrowserView)>,
+    ext_warm_gen: u64,
     ext_popup_x: i32,
     ext_popup_y: Option<i32>,
     /// Last bounds for which ext-popup corner colors were sampled.
@@ -2308,6 +2336,16 @@ struct Shell {
     /// A ResizeExtPopup content report has arrived for the current popup
     /// (its page exists and has measured itself); never show before it.
     ext_shown: std::cell::Cell<bool>,
+    /// Taken at the click, for its page once that has loaded.
+    ext_early_photo: std::cell::Cell<Option<(i32, i32, i32, String)>>,
+    ext_closed_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// Its page is starting: sizes it reports are noted, not followed yet.
+    ext_loading: std::cell::Cell<bool>,
+    ext_reported: std::cell::Cell<Option<(i32, i32)>>,
+    /// It opened at the size it had last time (`ext_sizes`, by address without the query).
+    ext_size_known: std::cell::Cell<bool>,
+    ext_size_key: String,
+    ext_sizes: std::collections::HashMap<String, (i32, i32)>,
     /// Generation for ext settle tasks (see SettleExt).
     ext_gen: std::cell::Cell<u64>,
     ext_popup_height: i32,
@@ -3260,6 +3298,9 @@ impl Shell {
             Command::OpenExtensionPopup { dir, x, y } => {
                 self.open_ext_popup(dir.trim(), x, y)?;
             }
+            Command::WarmExtensionPopup { dir } => {
+                self.warm_ext_popup(dir.trim())?;
+            }
             Command::CloseExtensionPopup => {
                 self.close_ext_popup();
             }
@@ -4159,8 +4200,8 @@ wrap_window_delegate! {
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
                 popover_x: None, popover_w: None, popover_y: None, omni_query: String::new(), omni_open: false, omni_index: -1,
                 ext_popup: None, ext_popup_overlay: None, ext_popup_dir: None, ext_unfocused: None, ext_popup_x: 0, ext_popup_y: None, ext_photo: std::cell::Cell::new(None), ext_bounds_key: std::cell::Cell::new(-1),
-                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), popover_quiet: std::cell::Cell::new(false), focused_for: std::cell::Cell::new(None), ext_had_focus: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
-                retired_ext_popups: Vec::new(),
+                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), popover_quiet: std::cell::Cell::new(false), focused_for: std::cell::Cell::new(None), ext_had_focus: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_early_photo: std::cell::Cell::new(None), ext_closed_at: std::cell::Cell::new(None), ext_loading: std::cell::Cell::new(false), ext_reported: std::cell::Cell::new(None), ext_size_known: std::cell::Cell::new(false), ext_size_key: String::new(), ext_sizes: std::collections::HashMap::new(), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
+                retired_ext_popups: Vec::new(), ext_warm: None, ext_warm_gen: 0,
                 content_panel, content_layout,
                 tabs: Vec::new(), tab_overlays: Vec::new(), active, split_id: None, split_left: None, private: self.private, style: self.style,
                 frameless: self.frameless, session_path: self.session_path.clone(), saved_session: restored.cloned(),

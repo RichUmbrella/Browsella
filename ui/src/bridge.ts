@@ -197,6 +197,7 @@ export type BrowserCommand =
   | { type: 'approveExtensionInstall'; dir: string; restart?: boolean }
   | { type: 'pinExtension'; dir: string; pinned: boolean }
   | { type: 'setExtensionEnabled'; dir: string; enabled: boolean }
+  | { type: 'warmExtensionPopup'; dir: string }
   | { type: 'openExtensionPopup'; dir: string; x?: number; y?: number }
   | { type: 'closeExtensionPopup' | 'cancelExtensionInstall' | 'dismissExtensionInstall' | 'restart' }
   | { type: 'removeWebApp'; slug: string }

@@ -56,11 +56,14 @@ pub(super) fn rect_key(x: i32, y: i32, w: i32, h: i32) -> i64 {
     ((x as i64 & 0xffff) << 48) | ((y as i64 & 0xffff) << 32) | ((w as i64 & 0xffff) << 16) | (h as i64 & 0xffff)
 }
 
-pub(super) fn bitmap_png(pixels: &[u8], w: i32, h: i32) -> Option<String> {
+pub(super) fn bitmap_png(pixels: &[u8], w: i32, h: i32) -> Option<String> { bitmap_data(pixels, w, h, false) }
+
+/// `fast`: JPEG at full quality. PNG takes 130 ms for a large photographic picture.
+pub(super) fn bitmap_data(pixels: &[u8], w: i32, h: i32, fast: bool) -> Option<String> {
     let image = image_create()?;
     if image.add_bitmap(1.0, w, h, ColorType::RGBA_8888, AlphaType::OPAQUE, Some(pixels)) == 0 { return None; }
     let (mut width, mut height) = (0, 0);
-    let png = image.as_png(1.0, 0, Some(&mut width), Some(&mut height))?;
+    let png = if fast { image.as_jpeg(1.0, 100, Some(&mut width), Some(&mut height)) } else { image.as_png(1.0, 0, Some(&mut width), Some(&mut height)) }?;
     let mut bytes = vec![0; png.size()];
     if png.data(Some(&mut bytes), 0) != bytes.len() { return None; }
     Some(CefString::from(&base64_encode(Some(&bytes))).to_string())

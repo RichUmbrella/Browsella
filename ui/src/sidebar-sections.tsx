@@ -63,7 +63,7 @@ export function SidebarSections({sections, browser, bridge, open, openAll}: {
     downloads: () => (browser.downloads ?? []).slice(0, 5).map(d => row(d.id, d.name, dlStateLabel(d),
       () => d.state === 'complete' && d.hasPath ? bridge.dispatch({type: 'openDownload', id: d.id}) : openAll('downloads'))),
     extensions: () => (browser.extensions ?? []).filter(e => e.enabled && e.loaded && (e.popup || e.options)).map(e =>
-      <li key={e.dir}><button type="button" title={e.name} onClick={event => {
+      <li key={e.dir}><button type="button" title={e.name} onPointerEnter={() => { if (e.popup) bridge.dispatch({type: 'warmExtensionPopup', dir: e.dir}); }} onClick={event => {
         const rect = event.currentTarget.getBoundingClientRect();
         bridge.dispatch(e.popup ? {type: 'openExtensionPopup', dir: e.dir, x: Math.round(rect.left + rect.width / 2)} : {type: 'openExtensionOptions', dir: e.dir});
       }}>{e.icon ? <img src={e.icon} alt="" /> : <Puzzle aria-hidden="true" />}<span>{e.name}</span></button></li>),

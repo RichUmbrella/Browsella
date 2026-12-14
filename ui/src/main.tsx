@@ -2264,7 +2264,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           </form>
         {native && pinnedExtensions.length > 0 && <div className="pinned-strip" role="group" aria-label="Pinned extensions">
           {pinnedExtensions.slice(0, 3).map(ext =>
-            <span key={ext.dir} className="ext-toggle-slot" data-ext-popup-toggle="true">
+            <span key={ext.dir} className="ext-toggle-slot" data-ext-popup-toggle="true"
+              onPointerEnter={() => { if (ext.popup && ext.loaded && ext.enabled) bridge.dispatch({type: 'warmExtensionPopup', dir: ext.dir}); }}>
               <Button size="md" variant="glass" aria-label={ext.name} title={`${ext.name}${ext.version ? ` v${ext.version}` : ''}`}
                 aria-pressed={(browser.extPopupDir ?? extPopupDir) === ext.dir && !!browser.extPopupOpen}
                 icon={ext.icon ? <img src={ext.icon} alt="" className="ext-icon" onError={event => { event.currentTarget.style.display = 'none'; }} /> : <Puzzle />}

@@ -115,17 +115,32 @@ impl Shell {
         post_delayed_task(ThreadId::UI, Some(&mut SettleExt::new(self.ext_gen.get())), delay);
     }
 
+    /// Gives the extension pop-up the size its page last asked for.
+    pub(super) fn size_ext_popup(&mut self) {
+        let Some((width, height)) = self.ext_reported.get() else { return };
+        // Store the preferred size. Only layout clamps it to the current
+        // window so widening the window restores the full popup.
+        let (width, height) = (width.clamp(25, 800), height.clamp(25, 600));
+        self.ext_sizes.insert(self.ext_size_key.clone(), (width, height));
+        // Content measurement feeds the view size and vice versa: ignore
+        // sub-pixel jitter so the popup cannot creep or oscillate.
+        if width.abs_diff(self.ext_popup_width) <= 2 && height.abs_diff(self.ext_popup_height) <= 2 { return; }
+        self.ext_popup_width = width;
+        self.ext_popup_height = height;
+        self.layout_views();
+    }
+
     pub(super) fn ext_photo_current(&self) -> bool {
         let size = self.window.size();
         self.ext_photo.get().is_some_and(|(_, w, h)| (w, h) == (size.width, size.height))
     }
 
     /// The page pixels anywhere the popup can reach, for outside its rounded
-    /// corners at any size. Not while a closing card is still on screen.
-    pub(super) fn sample_ext_photo(&self) {
+    /// corners at any size: (x, window size, CSS layer). Not while a closing card is still on screen.
+    fn ext_photo_layer(&self) -> Option<(i32, i32, i32, String)> {
         let waited = self.ext_opened_at.get().is_some_and(|t| t.elapsed().as_millis() > 500);
-        if !waited && (self.popover_up.get() || self.composite_shows_ghost()) { return; }
-        let Some(frame) = self.ext_popup.as_ref().and_then(|v| v.browser()).and_then(|b| b.main_frame()) else { return };
+        let closing = self.ext_closed_at.get().is_some_and(|t| t.elapsed().as_millis() < 60);
+        if !waited && (closing || self.popover_up.get() || self.composite_shows_ghost()) { return None; }
         let size = self.window.size();
         let y = self.ext_popup_y.unwrap_or(TOOLBAR_BOTTOM.load(Ordering::Relaxed)).clamp(1, (size.height - 1).max(1));
         let w = 800.min(size.width);
@@ -135,12 +150,20 @@ impl Shell {
         let handle = self.window.window_handle();
         let scale = window_shape::scale_for(handle, size.width);
         let px = |v: i32| (f64::from(v) * scale).round() as i32;
-        let photo = window_shape::rect_rgba(handle, px(x), px(y), px(w), px(h)).and_then(|pixels| bitmap_png(&pixels, px(w), px(h)));
+        let photo = window_shape::rect_rgba(handle, px(x), px(y), px(w), px(h)).and_then(|pixels| bitmap_data(&pixels, px(w), px(h), true));
+        let layer = photo.map_or(String::new(), |jpeg| format!("url(data:image/jpeg;base64,{jpeg}) var(--browsella-x, 0px) 0 / {}px {}px no-repeat fixed, ", f64::from(px(w)) / scale, f64::from(px(h)) / scale));
+        Some((x, size.width, size.height, layer))
+    }
+
+    pub(super) fn sample_ext_photo(&self) {
+        let Some(frame) = self.ext_popup.as_ref().and_then(|v| v.browser()).and_then(|b| b.main_frame()) else { return };
+        let size = self.window.size();
+        let early = self.ext_early_photo.take().filter(|(_, w, h, _)| (*w, *h) == (size.width, size.height));
+        let Some((x, width, height, layer)) = early.or_else(|| self.ext_photo_layer()) else { return };
         let flat = format!("#{:06x}", window_bg_color() & 0xffffff);
-        let layer = photo.map_or(String::new(), |png| format!("url(data:image/png;base64,{png}) var(--browsella-x, 0px) 0 / {}px {}px no-repeat fixed, ", f64::from(px(w)) / scale, f64::from(px(h)) / scale));
         let script = format!("{{const s=document.documentElement.style;s.setProperty('--browsella-under','{flat}');s.setProperty('--browsella-x','{}px');s.setProperty('background','{layer}color-mix(in srgb, var(--accent, transparent) 30%, {flat})','important');}}", x - unpack_rect(self.ext_bounds_key.get().max(0)).0);
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-        self.ext_photo.set(Some((x, size.width, size.height)));
+        self.ext_photo.set(Some((x, width, height)));
     }
 
     pub(super) fn close_ext_popup(&mut self) {
@@ -152,6 +175,8 @@ impl Shell {
         if let Some(overlay) = &self.ext_popup_overlay {
             overlay.set_visible(0);
         }
+        if self.ext_shown.get() { self.ext_closed_at.set(Some(std::time::Instant::now())); }
+        self.ext_early_photo.set(None);
         let view = self.ext_popup.take();
         let overlay = self.ext_popup_overlay.take();
         self.ext_popup_dir = None;
@@ -205,6 +230,33 @@ impl Shell {
         self.retired_ext_popups = keep;
     }
 
+    fn ext_usable(&self, dir: &str) -> bool {
+        self.loaded_extensions.contains(dir) && !self.disabled_extensions.iter().chain(&self.unapproved_extensions).any(|d| d == dir)
+    }
+
+    pub(super) fn warm_ext_popup(&mut self, dir: &str) -> Option<()> {
+        if !self.ext_usable(dir) || self.ext_popup_dir.as_deref() == Some(dir) { return Some(()); }
+        if self.ext_warm.as_ref().is_none_or(|(warm, ..)| warm != dir) {
+            self.cool_ext_popup();
+            let view = chrome_view(&format!("chrome-extension://{}{EXT_WARM_PAGE}", extensions::read_extension_meta(dir).id), ExtensionPopupClient::new());
+            view.set_visible(0);
+            let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, 1)?;
+            overlay.set_visible(0);
+            self.ext_warm = Some((dir.to_owned(), overlay, view));
+        }
+        self.ext_warm_gen += 1;
+        post_delayed_task(ThreadId::UI, Some(&mut CoolExtPopup::new(self.ext_warm_gen)), 10_000);
+        Some(())
+    }
+
+    pub(super) fn cool_ext_popup(&mut self) {
+        let Some((_, overlay, view)) = self.ext_warm.take() else { return };
+        let browser = view.browser();
+        if let Some(host) = browser.as_ref().and_then(|b| b.host()) { host.close_browser(1); }
+        // Destroyed once its browser has closed, as in close_ext_popup.
+        self.retired_ext_popups.push((browser.map_or(-1, |b| b.identifier()), overlay, view));
+    }
+
     pub(super) fn open_ext_popup(&mut self, dir: &str, x: Option<i32>, y: Option<i32>) -> Option<()> {
         if self.page_fullscreen.get().is_some() { return None; }
         // A popup whose browser already went away must not eat the next click
@@ -214,11 +266,7 @@ impl Shell {
             self.close_ext_popup();
             return Some(());
         }
-        if self.disabled_extensions.iter().any(|d| d == dir)
-            || self.unapproved_extensions.iter().any(|d| d == dir)
-            || !self.loaded_extensions.contains(dir) {
-            return None;
-        }
+        if !self.ext_usable(dir) { return None; }
         // Pressing its button moves focus, which can close the popup before the
         // click arrives: that click meant close, not open again.
         if self.ext_unfocused.take().is_some_and(|(last, at)| last == dir && at.elapsed().as_millis() < 400) { return Some(()); }
@@ -235,9 +283,19 @@ impl Shell {
         // Transparent-background view (like the popover) so extension pages
         // with rounded/transparent edges composite over the page instead of
         // painting an opaque square behind them.
-        let view = chrome_view(url, ExtensionPopupClient::new());
-        view.set_visible(0);
-        let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, 1)?;
+        let warm = self.ext_warm.take_if(|(warm, _, view)| warm == dir && view.browser().is_some());
+        let (view, overlay) = match warm {
+            Some((_, overlay, view)) => {
+                if let Some(frame) = view.browser().and_then(|b| b.main_frame()) { frame.load_url(Some(&url.into())); }
+                (view, overlay)
+            }
+            None => {
+                let view = chrome_view(url, ExtensionPopupClient::new());
+                view.set_visible(0);
+                let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, 1)?;
+                (view, overlay)
+            }
+        };
         self.ext_popup_x = x.unwrap_or(self.window.size().width - 120);
         self.ext_anchor_right.set(x.map(|cx| self.window.size().width - cx));
         self.ext_opened_at.set(Some(std::time::Instant::now()));
@@ -245,11 +303,18 @@ impl Shell {
         self.ext_shown.set(false);
         self.ext_gen.set(self.ext_gen.get() + 1);
         self.ext_popup_y = y;
-        self.ext_popup_height = EXT_POPUP_HEIGHT;
-        self.ext_popup_width = EXT_POPUP_WIDTH;
+        self.ext_size_key = url.split(['?', '#']).next().unwrap_or(url).to_owned();
+        let known = self.ext_sizes.get(&self.ext_size_key).copied();
+        self.ext_size_known.set(known.is_some());
+        self.ext_loading.set(known.is_some());
+        self.ext_reported.set(None);
+        (self.ext_popup_width, self.ext_popup_height) = known.unwrap_or((EXT_POPUP_WIDTH, EXT_POPUP_HEIGHT));
         self.ext_popup = Some(view);
         self.ext_popup_overlay = Some(overlay);
         self.ext_popup_dir = Some(dir.to_owned());
+        // Photographed before it is on screen: an undrawn page would show it through.
+        let photo = self.ext_photo_layer();
+        self.ext_early_photo.set(photo);
         // Underneath the page until SettleExt raises it.
         self.layout_views();
         if let (Some(view), Some(overlay)) = (&self.ext_popup, &self.ext_popup_overlay) {
