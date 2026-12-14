@@ -246,6 +246,7 @@ export function createMockBridge(): BrowserBridge {
     async articleSource() {
       return currentUrl() === articleUrl ? article : null;
     },
+    async tabPreview() { return null; },
     async revealPassword(origin, username) {
       return logins.find(l => l.origin === origin && l.username === username)?.password ?? null;
     },

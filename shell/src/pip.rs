@@ -81,7 +81,7 @@ wrap_task! {
         fn execute(&self) {
             let active = super::peek(|slot| slot.as_ref().and_then(|shell| shell.tabs.get(shell.active)?.browser()));
             match active {
-                Some(browser) => probe(&browser),
+                Some(browser) => { probe(&browser); super::tab_preview::tick(&browser); }
                 None => if PLAYING_TAB.replace(None).is_some() { super::changed(); },
             }
             let _ = post_delayed_task(ThreadId::UI, Some(&mut PipWatch::new()), PROBE_MS);

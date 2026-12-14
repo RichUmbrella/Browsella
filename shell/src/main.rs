@@ -9,6 +9,7 @@ mod tabs;
 mod groups;
 mod vault;
 mod pip;
+mod tab_preview;
 
 /// Unit tests make no direct call into libcef, so --as-needed would drop it and the cef crate's
 /// calls would not link. This reference keeps it.
@@ -59,6 +60,9 @@ const EXT_POPUP_WIDTH: i32 = 472;
 const EXT_POPUP_HEIGHT: i32 = 550;
 const EXT_POPUP_HEIGHT_PREFIX: &str = "__BROWSELLA_EXT_POPUP_HEIGHT__";
 const WEBSTORE_PREFIX: &str = "__BROWSELLA_WEBSTORE_INSTALL__";
+/// Popovers that never take the keyboard: suggestions (the address bar keeps typing) and tab hover cards.
+fn passive_popover(kind: &str) -> bool { kind == "suggestions" || kind.starts_with("tabpreview:") }
+
 const POPOVER_KINDS: [&str; 7] = ["more", "extensions", "bookmarks", "history", "downloads", "suggestions", "siteinfo"];
 static CHROME_HEIGHT: AtomicI32 = AtomicI32::new(112);
 /// Window close passes; can_close closes the browsers first (see there).
@@ -1277,6 +1281,10 @@ enum Command {
     OpenPage { page: String },
     OpenReader,
     PictureInPicture,
+    /// Takes a picture of the tab on screen for its hover card (the pointer is on the tab strip).
+    CaptureTab,
+    /// The hover card picture of tab `id`, as `{"image": data URL or null}`.
+    TabPreview { id: i32 },
     SetBlocking { enabled: bool },
     SetTabFreezing { minutes: u32 },
     ResolvePermission { id: String, allow: bool },
@@ -2035,7 +2043,7 @@ impl Shell {
     /// Hands the keyboard back to whichever of toolbar and page had it.
     fn refocus(&self) {
         // Cards hold the keyboard themselves, except suggestions: the address bar keeps it.
-        let card = self.popover_shown.get() && !self.popover_quiet.get() && self.popover_kind.as_deref() != Some("suggestions");
+        let card = self.popover_shown.get() && !self.popover_quiet.get() && !self.popover_kind.as_deref().is_some_and(passive_popover);
         if self.ext_popup.is_some() || card || self.window.is_active() == 0 { return; }
         // A full page (Settings, History) covers the tab.
         if HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height { return; }
@@ -2120,7 +2128,7 @@ impl Shell {
             else if self.popover_shown_at.get().is_some_and(|t| t.elapsed().as_secs() >= 6) { let _ = self.set_popover(None); }
         }
         if !matches!(command, Command::Popover { .. }) && self.popover_shown.get() && !self.popover_quiet.get()
-            && self.popover_kind.as_ref().is_some_and(|kind| !kind.starts_with("ask:") || asks::anchor(kind).is_some()) && self.tab_focused()
+            && self.popover_kind.as_ref().is_some_and(|kind| (!kind.starts_with("ask:") || asks::anchor(kind).is_some()) && !kind.starts_with("tabpreview:")) && self.tab_focused()
             && !self.popover_shown_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) {
             let _ = self.set_popover(None);
         }
@@ -2216,6 +2224,7 @@ impl Shell {
             Command::SetTabFreezing { minutes } => { tab_freezer::set_minutes(minutes).ok()?; }
             Command::OpenReader => { let _ = self.set_popover(None); reader_view::open(&active)?; }
             Command::PictureInPicture => pip::toggle(&active),
+            Command::CaptureTab => tab_preview::capture(&active),
             Command::StopFind => {
                 active.host()?.stop_finding(1);
                 MATCHES.with_borrow_mut(|results| results.remove(&active.identifier()));
@@ -2841,6 +2850,7 @@ impl Shell {
             Command::Lists => return Some(self.lists()),
             Command::GetPasswords => return Some(self.password_list()),
             Command::RevealPassword { origin, username } => return self.reveal_password(&origin, &username),
+            Command::TabPreview { id } => return Some(serde_json::json!({"image": tab_preview::picture(id)}).to_string()),
             Command::EditPassword { origin, username, new_username, password } => {
                 self.edit_password(&origin, &username, new_username, password)?;
                 return Some(self.password_list());
@@ -3250,8 +3260,9 @@ fn in_window(view: &View, x: i32, y: i32) -> Option<(i32, i32)> {
 }
 
 /// `tabmenu:<tab id>:<x>:<y>`: the tab context menu, drawn by the popover view at (x, y).
+/// Where a tab menu or tab hover card (`tabmenu:` / `tabpreview:<tab>:<x>:<y>`) opens.
 fn tab_menu_anchor(kind: &str) -> Option<(i32, i32)> {
-    let mut parts = kind.strip_prefix("tabmenu:")?.split(':');
+    let mut parts = kind.strip_prefix("tabmenu:").or_else(|| kind.strip_prefix("tabpreview:"))?.split(':');
     parts.next()?.parse::<i32>().ok()?;
     let x = parts.next()?.parse().ok()?;
     let y = parts.next()?.parse().ok()?;
@@ -4285,6 +4296,8 @@ mod import_decrypt_tests {
         assert_eq!(tab_menu_anchor("tabmenu:12:340"), None);
         assert_eq!(tab_menu_anchor("tabmenu:x:1:2"), None);
         assert_eq!(tab_menu_anchor("more"), None);
+        assert_eq!(tab_menu_anchor("tabpreview:3:10:20"), Some((10, 20)));
+        assert!(passive_popover("tabpreview:3:10:20") && passive_popover("suggestions") && !passive_popover("tabmenu:3:10:20"));
     }
 
     #[test]

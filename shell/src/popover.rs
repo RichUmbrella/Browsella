@@ -289,12 +289,12 @@ impl Shell {
                     // must never take keyboard focus: showing a focusable
                     // BrowserView steals it from the omnibox and the first
                     // keystrokes land in the popover view instead.
-                    View::from(&view).set_focusable(if name == "suggestions" { 0 } else { 1 });
+                    View::from(&view).set_focusable(if passive_popover(name) { 0 } else { 1 });
                     // Suggestions must never activate (can_activate=0): an
                     // activatable overlay steals host focus when shown,
                     // stopping omnibox typing after the first character.
                     // Other popovers keep activation for their inputs.
-                    let activatable = name != "suggestions";
+                    let activatable = !passive_popover(name);
                     let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM,
                         if activatable { 1 } else { 0 })?;
                     let (width, height) = self.popover_size;
@@ -312,7 +312,7 @@ impl Shell {
                     // reused activatable overlay steals omnibox host focus
                     // when switching to suggestions, so destroy+re-add the
                     // overlay controller with the right can_activate flag.
-                    let needed = name != "suggestions";
+                    let needed = !passive_popover(name);
                     if needed != self.popover_activatable {
                         if let Some(view) = self.popover.clone() {
                             let window = self.window.clone();
@@ -350,7 +350,7 @@ impl Shell {
                     }
                 }
                 if let Some(view) = &self.popover {
-                    View::from(view).set_focusable(if name == "suggestions" { 0 } else { 1 });
+                    View::from(view).set_focusable(if passive_popover(name) { 0 } else { 1 });
                 }
             }
         }

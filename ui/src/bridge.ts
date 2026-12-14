@@ -8,7 +8,7 @@ export type Ask = { id: number } & (
   | { type: 'menu'; items: readonly ({ id: number; label: string; enabled: boolean } | null)[] });
 
 export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo'
-  | `tabmenu:${number}:${number}:${number}` | `ask:${string}`;
+  | `tabmenu:${number}:${number}:${number}` | `tabpreview:${number}:${number}:${number}` | `ask:${string}`;
 export interface Tab {
   id: number;
   url: string;
@@ -165,6 +165,7 @@ export type BrowserCommand =
   | { type: 'deletePassword'; origin: string; username: string }
   | { type: 'forgetNeverSave'; origin: string }
   | { type: 'pictureInPicture' }
+  | { type: 'captureTab' }
   | { type: 'setAutoUpdate'; enabled: boolean }
   | { type: 'navigate'; input: string }
   | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number }
@@ -215,4 +216,6 @@ export interface BrowserBridge {
   articleSource(): Promise<string | null>;
   /** One saved password, asked for when the user clicks Reveal or Copy. */
   revealPassword(origin: string, username: string): Promise<string | null>;
+  /** The picture for tab `id`'s hover card, taken while it was last on screen. */
+  tabPreview(id: number): Promise<string | null>;
 }

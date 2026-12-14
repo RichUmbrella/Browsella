@@ -22,6 +22,7 @@ import { AskCard } from './ask';
 import { DownloadActions, dlStateLabel } from './download-row';
 import { LibraryPage } from './library-pages';
 import { Sidebar } from './sidebar';
+import { PREVIEW_DELAY_MS, TabPreviewCard } from './tab-preview';
 import { TabStrip, groupLabel, isStartUrl, tabLabel } from './tab-strip';
 import { PasswordsSection } from './passwords-settings';
 import 'glisse/styles.css';
@@ -217,12 +218,20 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   if (browser.ask) lastAsk.current = browser.ask;
   const ask = lastAsk.current && (surfaceAsk ?? lastAskKind.current)?.split(':')[1] === String(lastAsk.current.id) ? lastAsk.current : null;
   const [tabMenuPos, setTabMenuPos] = useState<{x: number; y: number} | null>(null);
+  // The tab hover card: drawn in the popover surface as `tabpreview:<tab id>:<x>:<y>`; it never takes the keyboard.
+  const [preview, setPreview] = useState<{id: number; x: number; y: number} | null>(null);
+  const previewRef = useRef(preview); previewRef.current = preview;
+  const previewTimer = useRef(0);
+  const surfacePreviewHash = () => isSurface && location.hash.startsWith('#tabpreview:') ? location.hash.slice(1) as PopoverKind : null;
+  const [surfacePreview, setSurfacePreview] = useState<PopoverKind | null>(surfacePreviewHash);
+  const previewKind: PopoverKind | null = isSurface ? surfacePreview
+    : native && preview ? `tabpreview:${preview.id}:${preview.x}:${preview.y}` : null;
   const tabMenuKind = tabMenuId === null ? null : isSurface ? surfaceTabMenu
     : native && tabMenuPos ? `tabmenu:${tabMenuId}:${Math.round(tabMenuPos.x)}:${Math.round(tabMenuPos.y)}` as const : null;
   const popoverKind: PopoverKind | null = tabMenuKind ?? surfaceAsk ??
     (showMore ? 'more' : showExtensions ? 'extensions' : showBookmarks ? 'bookmarks'
     : showHistory ? 'history' : showDownloads ? 'downloads' : showSiteInfo ? 'siteinfo'
-    : (isSurface ? showSuggestions : suggestionsOpen) ? 'suggestions' : null);
+    : (isSurface ? showSuggestions : suggestionsOpen) ? 'suggestions' : null) ?? previewKind;
   const morePopover = usePresence(showMore);
   // More's child lists replace the card's contents in place (spec section 1).
   const [moreSub, setMoreSub] = useState<null | 'page' | 'library'>(null);
@@ -276,7 +285,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   }, [isSurface, surfacePresence.present, bridge]);
   const lastSurfaceKind = useRef(popoverKind);
   if (popoverKind) lastSurfaceKind.current = popoverKind;
-  const cardShown = (kind: NonNullable<typeof popoverKind> | 'tabmenu' | 'ask', presence: {present: boolean}) =>
+  const cardShown = (kind: NonNullable<typeof popoverKind> | 'tabmenu' | 'tabpreview' | 'ask', presence: {present: boolean}) =>
     isSurface ? surfacePresence.present && (lastSurfaceKind.current === kind || !!lastSurfaceKind.current?.startsWith(`${kind}:`))
       : presence.present && !native;
   const cardClosing = (presence: {closing: boolean}) =>
@@ -629,6 +638,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       const menu = kind.startsWith('tabmenu:') ? kind as PopoverKind : null;
       setSurfaceTabMenu(menu);
       setSurfaceAsk(surfaceAskHash());
+      setSurfacePreview(surfacePreviewHash());
       if (kind.startsWith('ask:')) bridge.dispatch({type: 'state'});
       setTabMenuId(menu ? Number(menu.split(':')[1]) : null);
     };
@@ -683,6 +693,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       setShowDownloads(kind === 'downloads');
       setShowSiteInfo(kind === 'siteinfo');
       if (!kind?.startsWith('tabmenu:')) { setTabMenuId(null); setTabMenuPos(null); }
+      if (!kind?.startsWith('tabpreview:')) { clearTimeout(previewTimer.current); setPreview(null); }
     };
     addEventListener('browsella-popover-kind', sync as EventListener);
     // The shell nudges the suggestions card per keystroke: refresh now.
@@ -1071,7 +1082,17 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     } catch { return false; }
   });
 
+  function showPreview(tab: Tab | null, rect: DOMRect | undefined, inSidebar: boolean) {
+    clearTimeout(previewTimer.current);
+    if (!tab || !rect || tabMenuId !== null) { setPreview(null); return; }
+    const at = {id: tab.id, x: Math.round(inSidebar ? rect.right + 8 * UI_SCALE : Math.max(8, Math.min(rect.left, window.innerWidth - 300 * UI_SCALE))),
+      y: Math.round(inSidebar ? rect.top : rect.bottom + 6 * UI_SCALE)};
+    // Moving along the strip swaps the open card at once; the first one waits.
+    if (previewRef.current) setPreview(at);
+    else previewTimer.current = window.setTimeout(() => setPreview(at), PREVIEW_DELAY_MS);
+  }
   function openTabMenu(tab: Tab, rect: DOMRect, inSidebar: boolean) {
+    showPreview(null, undefined, inSidebar);
     if (tabMenuId === tab.id) { setTabMenuId(null); setTabMenuPos(null); return; }
     setTabMenuPos({x: inSidebar ? rect.right + 6 * UI_SCALE : Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - 206 * UI_SCALE))), y: inSidebar ? rect.top : rect.bottom + 6 * UI_SCALE});
     setTabMenuId(tab.id);
@@ -1079,7 +1100,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   }
   const tabs = (inSidebar = false) => <TabStrip inSidebar={inSidebar} tabs={orderedTabs} allTabs={browser.tabs} groups={browser.groups} activeId={active.id}
     splitId={browser.splitId} native={native} bridge={bridge} navigate={navigate} pinTab={pinTab}
-    onMenu={(tab, rect) => openTabMenu(tab, rect, inSidebar)} closeMenu={() => setTabMenuId(null)} />;
+    onMenu={(tab, rect) => openTabMenu(tab, rect, inSidebar)} closeMenu={() => setTabMenuId(null)}
+    onPreview={(tab, rect) => showPreview(tab, rect, inSidebar)} />;
 
   function setSettingsOpen(open: boolean) {
     setSettings(open);
@@ -2319,6 +2341,13 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         </>}
       </Glass>}
       {ask && cardShown('ask', {present: true}) && <AskCard key={ask.id} ask={ask} closing={surfacePresence.closing} bridge={bridge} focus={autoFocus} />}
+      {(() => {
+        const id = isSurface ? Number(surfacePreview?.split(':')[1]) : preview?.id;
+        const tab = browser.tabs.find(t => t.id === id);
+        if (!tab || zen || (isSurface ? !cardShown('tabpreview', {present: true}) : native)) return null;
+        return <TabPreviewCard tab={tab} active={tab.id === browser.activeId} bridge={bridge} surface={isSurface}
+          style={isSurface ? {position: 'fixed'} : {position: 'fixed', left: preview!.x / UI_SCALE, top: preview!.y / UI_SCALE}} />;
+      })()}
       {menuTab && !zen && (isSurface ? cardShown('tabmenu', {present: true}) : !native) &&
         <Glass className={`tab-menu${isSurface ? ' chrome-popover' : ''}`} variant="regular" role="menu" aria-label="Tab actions"
         style={isSurface ? {position: 'fixed'} : tabMenuPos ? {left: tabMenuPos.x / UI_SCALE, top: tabMenuPos.y / UI_SCALE} : undefined}

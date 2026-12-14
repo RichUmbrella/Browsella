@@ -231,6 +231,7 @@ impl Shell {
     pub(super) fn forget_tab(&mut self, id: i32) {
         tab_freezer::forget(id);
         pip::forget(id);
+        tab_preview::forget(id);
         close_popups_of(id);
         AWAITED.with_borrow_mut(|all| { all.remove(&id); });
         page_traits::forget(id);

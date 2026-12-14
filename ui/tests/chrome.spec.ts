@@ -436,3 +436,14 @@ test('sidebar: drag its edge to resize, collapse to icons and back', async ({pag
   await sidebar.getByRole('button', {name: 'Expand sidebar'}).click();
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeGreaterThan(before + 20);
 });
+
+test('tab hover card: full title and site after a pause on a tab', async ({page}) => {
+  await page.goto('/');
+  const tab = page.locator('.tab').filter({hasText: 'The tidal forest'});
+  await tab.hover();
+  const card = page.getByRole('tooltip');
+  await expect(card).toContainText('The tidal forest');
+  await expect(card).toContainText('fieldnotes.example');
+  await page.getByRole('combobox', {name: 'Smart Search'}).hover();
+  await expect(card).toHaveCount(0);
+});

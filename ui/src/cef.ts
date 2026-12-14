@@ -78,5 +78,9 @@ export function createCefBridge(): BrowserBridge {
       try { return (JSON.parse(await query({type: 'revealPassword', origin, username})) as {revealed?: {password: string}}).revealed?.password ?? null; }
       catch { return null; }
     },
+    async tabPreview(id) {
+      try { return (JSON.parse(await query({type: 'tabPreview', id})) as {image?: string | null}).image ?? null; }
+      catch { return null; }
+    },
   };
 }

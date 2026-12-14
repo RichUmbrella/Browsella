@@ -22,7 +22,7 @@ function tabInitial(tab: Tab) {
 export const groupLabel = (group: TabGroup) => group.name || 'Unnamed group';
 
 /** The tabs, as a strip or (inSidebar) a column. */
-export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeId, splitId, native, bridge, navigate, pinTab, onMenu, closeMenu}: {
+export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeId, splitId, native, bridge, navigate, pinTab, onMenu, closeMenu, onPreview}: {
   groups?: readonly TabGroup[];
   inSidebar?: boolean;
   /** Pinned tabs first; `allTabs` is the shell's own order, which moves use. */
@@ -30,6 +30,8 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
   activeId: number; splitId?: number | null; native: boolean; bridge: BrowserBridge;
   navigate: (action: () => void) => void; pinTab: (tab: Tab) => void;
   onMenu: (tab: Tab, rect: DOMRect) => void; closeMenu: () => void;
+  /** The pointer rests on `tab` (its hover card opens at `rect`), or left it. */
+  onPreview?: (tab: Tab | null, rect?: DOMRect) => void;
 }) {
   const dragTab = useRef<number | null>(null);
   const dragGroup = useRef<number | null>(null);
@@ -69,6 +71,9 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
   return <nav className={inSidebar ? 'vertical tabs' : 'tabs'} aria-label="Tabs"
     // The strip hides its scrollbar, so a vertical wheel scrolls it sideways.
     onWheel={inSidebar ? undefined : event => { if (!event.ctrlKey && !event.deltaX) event.currentTarget.scrollLeft += event.deltaY; }}
+    // About to leave the tab on screen: its hover card picture is taken now, while it still draws.
+    onPointerEnter={() => { if (native) bridge.dispatch({type: 'captureTab'}); }}
+    onPointerLeave={() => onPreview?.(null)}
     onKeyDown={event => {
     // Arrow keys move between tabs (Up/Down in the sidebar, Left/Right in the strip).
     const step = ({ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1} as Record<string, number>)[event.key];
@@ -89,6 +94,8 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
         data-split={tab.id === splitId ? 'true' : 'false'} data-frozen={tab.frozen ? 'true' : undefined}
         data-drop={dropTab === tab.id ? 'true' : undefined}
         draggable={native && allTabs.length > 1}
+        onPointerEnter={event => onPreview?.(tab, event.currentTarget.getBoundingClientRect())}
+        onPointerDown={() => onPreview?.(null)}
         onDragStart={event => { dragTab.current = tab.id; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/x-browsella-tab', String(tab.id)); }}
         onDragEnd={() => { dragTab.current = null; setDropTab(null); }}
         onDragOver={event => {
@@ -116,7 +123,8 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
           if (!tab.pinned) close(tab); // pinned tabs close only from their menu
         }}
         onContextMenu={event => { event.preventDefault(); onMenu(tab, event.currentTarget.getBoundingClientRect()); }}>
-        <button aria-current={tab.id === activeId ? 'page' : undefined} data-tab-id={tab.id} title={`${tabLabel(tab)} — ${tab.url}${tab.crashed ? ' — stopped working' : tab.failedUrl ? ' — failed to load' : ''}${tab.frozen ? ' — frozen to save resources' : ''}`}
+        {/* No title in the app: Chromium draws tooltips as windows of their own; the hover card says it instead. */}
+        <button aria-current={tab.id === activeId ? 'page' : undefined} data-tab-id={tab.id} title={native ? undefined : `${tabLabel(tab)} — ${tab.url}${tab.crashed ? ' — stopped working' : tab.failedUrl ? ' — failed to load' : ''}${tab.frozen ? ' — frozen to save resources' : ''}`}
           onClick={() => { closeMenu(); navigate(() => bridge.dispatch({type: 'activate', id: tab.id})); }}>
           {tab.loading ? <span className="tab-spinner" aria-hidden="true" />
             : tab.failedUrl || tab.crashed ? <span className="tab-failed" aria-hidden="true">!</span>
