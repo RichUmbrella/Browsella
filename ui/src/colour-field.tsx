@@ -56,7 +56,9 @@ export function ColourField({value, onChange, label}: {value: string; onChange: 
   // Below the swatch, or above it when that would leave the window.
   useLayoutEffect(() => {
     const box = panel.current?.getBoundingClientRect(), at = root.current?.getBoundingClientRect();
-    if (open?.top !== undefined && box && at && box.bottom > window.innerHeight) setOpen({bottom: (window.innerHeight - at.top + 6) / uiZoom(), right: open.right});
+    // Settings' floating search bar covers the bottom of the window.
+    const floor = Math.min(window.innerHeight, document.querySelector('.settings-search')?.getBoundingClientRect().top ?? Infinity);
+    if (open?.top !== undefined && box && at && box.bottom > floor) setOpen({bottom: (window.innerHeight - at.top + 6) / uiZoom(), right: open.right});
   }, [open]);
   // The panel sits at the end of the page: bring the keyboard there.
   useEffect(() => { if (open) panel.current?.querySelector<HTMLElement>('input, [role="slider"]')?.focus(); }, [!open]);
@@ -78,7 +80,9 @@ export function ColourField({value, onChange, label}: {value: string; onChange: 
     <button type="button" className="colour-swatch" style={{background: HEX.test(value) ? value : undefined}}
       aria-label={`${label}: ${value || 'not set'}`} aria-expanded={!!open} aria-haspopup="dialog" onClick={event => {
         const at = event.currentTarget.getBoundingClientRect();
-        setOpen(open ? null : {top: (at.bottom + 6) / uiZoom(), right: (window.innerWidth - at.right) / uiZoom()});
+        // Right-aligned to the swatch, but never past the window's left edge (264 = the panel's width with its margin).
+        const right = Math.max(8, Math.min(window.innerWidth - at.right, window.innerWidth - 264 * uiZoom()));
+        setOpen(open ? null : {top: (at.bottom + 6) / uiZoom(), right: right / uiZoom()});
       }} />
     {/* In the body: a Settings card's backdrop filter would clip it even when fixed. */}
     {open && createPortal(<Glass ref={panel} className="colour-panel" variant="regular" role="dialog" aria-label={label}

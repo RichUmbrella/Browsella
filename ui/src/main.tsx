@@ -1590,7 +1590,15 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const section = viewport?.querySelector<HTMLElement>(`.settings-content > section[aria-label="${label}"]:not([hidden])`);
     if (!viewport || !section) return;
     // Rects are zoomed (UI_SCALE), scrollTop is in CSS px.
-    viewport.scrollTop += (section.getBoundingClientRect().top - viewport.getBoundingClientRect().top) / UI_SCALE - 12;
+    const align = () => { viewport.scrollTop += (section.getBoundingClientRect().top - viewport.getBoundingClientRect().top) / UI_SCALE - 12; };
+    align();
+    // Sections above it are drawn at their real height only after the jump (content-visibility) and move it:
+    // follow it while they settle, unless the user scrolls first.
+    const sizes = new ResizeObserver(align);
+    viewport.querySelectorAll('.settings-content > section').forEach(each => sizes.observe(each));
+    const stop = () => { sizes.disconnect(); viewport.removeEventListener('wheel', stop); viewport.removeEventListener('pointerdown', stop); };
+    viewport.addEventListener('wheel', stop, {passive: true}); viewport.addEventListener('pointerdown', stop);
+    setTimeout(stop, 800);
     setSettingsNav(label);
   }
 

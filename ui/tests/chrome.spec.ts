@@ -645,3 +645,21 @@ test('Settings → Passwords: add a login by hand', async ({page}) => {
   await section.getByRole('button', {name: 'Show password for diver at tidecharts.example'}).click();
   await expect(section.getByText('kelp-forest-9')).toBeVisible();
 });
+
+test('Settings: a section picked from the top lands at the top, even past sections not drawn yet', async ({page}) => {
+  await page.setViewportSize({width: 900, height: 700});
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  const nav = page.getByRole('navigation', {name: 'Settings sections'});
+  for (const label of ['Tabs & Sidebar', 'Passwords', 'Search']) {
+    await page.locator('.settings-scroll > .lg-scroll-view').evaluate(viewport => { viewport.scrollTop = 0; });
+    await nav.getByRole('button', {name: label, exact: true}).click();
+    // Sections above settle to their real height shortly after the jump.
+    await page.waitForTimeout(900);
+    const offset = await page.locator('.settings-scroll > .lg-scroll-view').evaluate((viewport, name) =>
+      viewport.querySelector(`section[aria-label="${name}"] h2`)!.getBoundingClientRect().top - viewport.getBoundingClientRect().top, label);
+    expect(offset).toBeGreaterThanOrEqual(0);
+    expect(offset).toBeLessThan(80);
+    await expect(nav.getByRole('button', {name: label, exact: true})).toHaveAttribute('aria-current', /true|page/);
+  }
+});
