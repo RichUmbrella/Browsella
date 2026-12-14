@@ -528,7 +528,7 @@ def main() -> None:
     if args.preview:
         W, H = 960, 540
         # Never overwrite the bundled 4K set with previews.
-        OUT = Path("/tmp/opencode/browsella-bg-preview")
+        OUT = Path(__file__).resolve().parent.parent / "build/background-preview"
     names = [n for n in (args.only or SCENES) if n in SCENES]
     print(f"Painting {len(names)} backgrounds at {W}x{H}")
     for name in names:
