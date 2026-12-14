@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Glass, Input, Slider } from 'glisse';
+import { uiZoom } from './glass-select';
 
 type Hsl = [number, number, number];
 
@@ -46,13 +47,16 @@ export function ColourField({value, onChange, label}: {value: string; onChange: 
       if (!root.current?.contains(target) && !panel.current?.contains(target)) setOpen(null);
     };
     document.addEventListener('pointerdown', away);
-    document.addEventListener('scroll', away, true);
-    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('scroll', away, true); };
+    // Close on a scroll that moves the trigger, not on one that only settles.
+    const top = root.current?.getBoundingClientRect().top ?? 0;
+    const moved = () => { if (Math.abs((root.current?.getBoundingClientRect().top ?? 0) - top) > 2) setOpen(null); };
+    document.addEventListener('scroll', moved, true);
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('scroll', moved, true); };
   }, [open]);
   // Below the swatch, or above it when that would leave the window.
   useLayoutEffect(() => {
     const box = panel.current?.getBoundingClientRect(), at = root.current?.getBoundingClientRect();
-    if (open?.top !== undefined && box && at && box.bottom > window.innerHeight) setOpen({bottom: window.innerHeight - at.top + 6, right: open.right});
+    if (open?.top !== undefined && box && at && box.bottom > window.innerHeight) setOpen({bottom: (window.innerHeight - at.top + 6) / uiZoom(), right: open.right});
   }, [open]);
   const pick = (next: Hsl) => { setHsl(next); onChange(hslToHex(next)); };
   const channel = (at: 0 | 1 | 2, name: string, max: number) => <label className="colour-channel">{name}
@@ -65,7 +69,7 @@ export function ColourField({value, onChange, label}: {value: string; onChange: 
     <button type="button" className="colour-swatch" style={{background: HEX.test(value) ? value : undefined}}
       aria-label={`${label}: ${value || 'not set'}`} aria-expanded={!!open} aria-haspopup="dialog" onClick={event => {
         const at = event.currentTarget.getBoundingClientRect();
-        setOpen(open ? null : {top: at.bottom + 6, right: window.innerWidth - at.right});
+        setOpen(open ? null : {top: (at.bottom + 6) / uiZoom(), right: (window.innerWidth - at.right) / uiZoom()});
       }} />
     {/* In the body: a Settings card's backdrop filter would clip it even when fixed. */}
     {open && createPortal(<Glass ref={panel} className="colour-panel" variant="regular" role="dialog" aria-label={label}

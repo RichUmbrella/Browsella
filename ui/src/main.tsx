@@ -26,6 +26,7 @@ import { TabStrip, groupLabel, isStartUrl, tabLabel } from './tab-strip';
 import { PasswordsSection } from './passwords-settings';
 import 'glisse/styles.css';
 import './style.css';
+import { GlassSelect } from './glass-select';
 
 type Layout = 'compact' | 'separate' | 'sidebar';
 const layouts: Layout[] = ['compact', 'separate', 'sidebar'];
@@ -1577,12 +1578,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       </section>}
       <section className="settings-section" aria-label="Search">
         <h2>Search</h2>
-        <label className="setting">Default search engine
-          <select aria-label="Default search engine" value={engine}
-            onChange={event => { const id = event.target.value; setEngine(id); localStorage.setItem('search-engine', id); }}>
-            {allEngines(customEngines).map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
-          </select>
-        </label>
+        <div className="setting"><span>Default search engine</span>
+          <GlassSelect label="Default search engine" value={engine}
+            onChange={id => { setEngine(id); localStorage.setItem('search-engine', id); }}
+            options={allEngines(customEngines).map(e => ({value: e.id, label: e.label}))} />
+        </div>
         <form className="setting-form custom-engine-form" onSubmit={event => {
           event.preventDefault();
           const form = event.currentTarget;
@@ -1610,10 +1610,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <h2>Import from another browser</h2>
         {browser.importSources?.length ? <>
           <div className="setting"><span id="import-source">Browser profile</span>
-            <select aria-labelledby="import-source" value={importSource}
-              onChange={event => setImportSource(event.target.value)}>
-              {browser.importSources.map(source => <option key={source.id} value={source.id}>{source.label}</option>)}
-            </select></div>
+            <GlassSelect labelledBy="import-source" value={importSource} onChange={setImportSource}
+              options={browser.importSources.map(source => ({value: source.id, label: source.label}))} /></div>
           <div className="setting"><span>Bookmarks, history, cookies and passwords</span>
             <Button size="sm" disabled={!importSource || importing}
               onClick={() => { setImporting(true); bridge.dispatch({type: 'importFromBrowser', source: importSource}); }}>{importing ? 'Importing…' : 'Import'}</Button></div>
@@ -1623,15 +1621,14 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       </section>}
       <section className="settings-section" aria-label="Tabs & Sidebar">
         <h2>Tabs &amp; Sidebar</h2>
-        <label className="setting">Layout
-          <select aria-label="Layout" value={layout} onChange={event => {
-            const next = event.target.value as Layout;
+        <div className="setting"><span>Layout</span>
+          <GlassSelect<Layout> label="Layout" value={layout} options={layouts.map(value => ({value, label: value[0].toUpperCase() + value.slice(1)}))} onChange={next => {
             setLayout(next);
             setSidebar(false);
             localStorage.setItem('layout', next);
             localStorage.setItem('sidebar-tabs', 'false');
-          }}>{layouts.map(value => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}</select>
-        </label>
+          }} />
+        </div>
         <p className="settings-note">Where tabs appear: Compact (top bar), Separate (own row), or Sidebar.</p>
         {native && <fieldset className="toolbar-extras" aria-label="Toolbar buttons">
           <legend>Toolbar buttons</legend>
@@ -1641,12 +1638,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <p className="settings-note">Buttons next to Bookmarks and Extensions. Downloads also appears on its own while a download is new.</p>
         </fieldset>}
         {native && <>
-          <label className="setting">Freeze background tabs
-            <select aria-label="Freeze background tabs" value={browser.tabFreezeMinutes ?? 30}
-              onChange={event => bridge.dispatch({type: 'setTabFreezing', minutes: Number(event.target.value)})}>
-              {[0, 5, 15, 30, 60].map(m => <option key={m} value={m}>{m ? `After ${m} minutes` : 'Never'}</option>)}
-            </select>
-          </label>
+          <div className="setting"><span>Freeze background tabs</span>
+            <GlassSelect label="Freeze background tabs" value={browser.tabFreezeMinutes ?? 30}
+              onChange={minutes => bridge.dispatch({type: 'setTabFreezing', minutes})}
+              options={[0, 5, 15, 30, 60].map(m => ({value: m, label: m ? `After ${m} minutes` : 'Never'}))} />
+          </div>
           <p className="settings-note">A frozen tab stops running until you open it again. Pinned tabs, sites allowed to send notifications, and tabs playing media are never frozen.</p>
         </>}
         <div className="setting"><span id="restore-tabs">Restore tabs on startup</span>

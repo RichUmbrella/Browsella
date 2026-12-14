@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Button, Glass } from 'glisse';
 import type { Article } from './reader';
+import { GlassSelect } from './glass-select';
 
 function preference(key: string, choices: readonly string[], fallback: string) {
   const value = localStorage.getItem(key);
@@ -79,10 +80,10 @@ export function ReaderDisplay({article, standalone = false, appTheme = 'light'}:
         </div>
         <div className="reader-setting-row">
           <span id="reader-font-label">Font</span>
-          <select aria-labelledby="reader-font-label" value={font} onChange={event => {
-            setFont(event.target.value);
-            localStorage.setItem('reader-font', event.target.value);
-          }}>{fonts.map(value => <option key={value} value={value}>{FONT_LABELS[value]}</option>)}</select>
+          <GlassSelect labelledBy="reader-font-label" value={font} onChange={next => {
+            setFont(next);
+            localStorage.setItem('reader-font', next);
+          }} options={fonts.map(value => ({value, label: FONT_LABELS[value]}))} />
           <span aria-hidden="true" />
         </div>
         <div className="reader-setting-row">

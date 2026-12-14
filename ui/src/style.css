@@ -2148,3 +2148,11 @@ form.bookmark-edit-main .bookmark-edit-actions { grid-column: 3; grid-row: 1; }
 .colour-swatch:focus-visible { outline: 2px solid var(--lg-accent, currentColor); outline-offset: 2px; }
 .colour-panel { position: fixed; width: 240px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .colour-channel { display: grid; gap: 2px; font-size: 12px; opacity: .9; }
+
+/* Glass dropdown (replaces <select>, whose list is Chromium's own pop-up) */
+.glass-select { gap: 6px; justify-content: space-between; min-width: 140px; }
+.glass-select svg { width: 14px; height: 14px; opacity: .7; flex: none; }
+.glass-select-list { position: fixed; z-index: 1000; padding: 5px; display: flex; flex-direction: column; max-height: min(320px, 60vh); overflow-y: auto; }
+.glass-select-list [role="option"] { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: start; cursor: pointer; }
+.glass-select-list [role="option"]:hover, .glass-select-list [role="option"]:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); outline: none; }
+.glass-select-list [role="option"] svg { width: 14px; height: 14px; }

@@ -10,6 +10,7 @@ import type { Appearance, ControlSpec, GlassSetting, UiSetting } from './appeara
 import { BACKGROUND_CATEGORIES, BUILTIN_BACKGROUNDS, imageFileToDataUrl } from './backgrounds';
 import type { BackgroundCategory, BackgroundFit, BackgroundSettings } from './backgrounds';
 import { ColourField } from './colour-field';
+import { GlassSelect } from './glass-select';
 
 function SliderRow<T extends string>({spec, value, onChange, onReset, disabled, isDefault, idPrefix = ''}: {
   spec: ControlSpec<T>;
@@ -219,21 +220,15 @@ export function BackgroundPanel({background, custom, onChange, onCustom}: {
         value={background.dim} onChange={next => set('dim', next)} onReset={() => set('dim', 34)} />
       <div className="setting">
         <span>Scaling</span>
-        <select aria-label="Background scaling" value={background.fit}
-          onChange={event => set('fit', event.target.value as BackgroundFit)}>
-          <option value="cover">Cover (fill, crop)</option>
-          <option value="contain">Contain (fit inside)</option>
-          <option value="stretch">Stretch</option>
-          <option value="center">Actual size</option>
-        </select>
+        <GlassSelect<BackgroundFit> label="Background scaling" value={background.fit} onChange={next => set('fit', next)}
+          options={[{value: 'cover', label: 'Cover (fill, crop)'}, {value: 'contain', label: 'Contain (fit inside)'},
+            {value: 'stretch', label: 'Stretch'}, {value: 'center', label: 'Actual size'}]} />
       </div>
       <div className="setting">
         <span>Position</span>
-        <select aria-label="Background position" value={background.position}
-          onChange={event => set('position', event.target.value)}>
-          {['center', 'top', 'bottom', 'left', 'right', 'top left', 'top right', 'bottom left', 'bottom right']
-            .map(value => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
-        </select>
+        <GlassSelect label="Background position" value={background.position} onChange={next => set('position', next)}
+          options={['center', 'top', 'bottom', 'left', 'right', 'top left', 'top right', 'bottom left', 'bottom right']
+            .map(value => ({value, label: value[0].toUpperCase() + value.slice(1)}))} />
       </div>
     </>}
     <p className="settings-note">Built-in artwork is original, locally bundled at 3840 × 2160, and works offline. Uploads are scaled down so they can follow you onto the start page; the chosen background is remembered after restart.</p>

@@ -97,7 +97,13 @@ test('chrome and Reader pass axe with reduced effects', async ({page}) => {
   await page.emulateMedia({reducedMotion: 'reduce'});
   await page.goto('/');
   await page.getByRole('button', {name: 'Settings'}).click();
-  await page.getByLabel('Layout').selectOption('sidebar');
+  const layout = page.getByRole('button', {name: /^Layout:/});
+  await layout.click();
+  await expect(page.getByRole('option', {name: 'Compact', selected: true})).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect(layout).toHaveAccessibleName('Layout: Sidebar');
+  await expect(layout).toBeFocused();
   await page.getByRole('switch', {name: 'Reduce glass'}).click();
   await expect(page.getByRole('navigation', {name: 'Tabs'})).toBeVisible();
   expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);
@@ -189,7 +195,8 @@ test('omnibox suggests local bookmarks and custom search engines work', async ({
   await page.getByLabel('Custom engine name').fill('Kagi');
   await page.getByLabel('Custom engine URL').fill('https://kagi.com/search?q=%s');
   await page.getByRole('button', {name: 'Add engine'}).click();
-  await page.getByLabel('Default search engine').selectOption('kagi');
+  await page.getByRole('button', {name: /^Default search engine:/}).click();
+  await page.getByRole('listbox', {name: 'Default search engine'}).getByRole('option', {name: 'Kagi'}).click();
   await page.getByRole('button', {name: 'Back to browser'}).click();
   await search.fill('browsella');
   await search.press('Enter');
