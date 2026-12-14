@@ -47,7 +47,7 @@ wrap_task! {
                 (Reply::Dialog(dialog), answer) => {
                     match answer { Some(a) => dialog.cont(1, Some(&a.text.as_str().into())), None => dialog.cont(0, None) }
                     // The page ignored the keyboard coming back while it waited for this.
-                    post_delayed_task(ThreadId::UI, Some(&mut super::Refocus::new(true)), 200);
+                    post_delayed_task(ThreadId::UI, Some(&mut super::Refocus::new()), 200);
                 }
                 (Reply::Leave(tab, closing), answer) => super::leave::decided(*tab, *closing, answer.is_some()),
                 (Reply::Hung(page), Some(_)) => page.terminate(),

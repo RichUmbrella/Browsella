@@ -1593,7 +1593,6 @@ wrap_task! {
                         // Showing the card took the keyboard: hand it back, unless
                         // another program has it.
                         if was_active {
-                            if in_page { shell.drop_page_focus(); }
                             shell.give_keyboard(!in_page);
                         }
                     } else if let Some(view) = &shell.popover {
@@ -1975,6 +1974,8 @@ struct Shell {
     /// Opened by itself (a download started): it leaves the keyboard where it
     /// is and goes away after a few seconds unless it is used.
     popover_quiet: std::cell::Cell<bool>,
+    /// The tab last given the keyboard by `show_active`.
+    focused_for: std::cell::Cell<Option<i32>>,
     ext_had_focus: std::cell::Cell<bool>,
     /// A ResizeExtPopup content report has arrived for the current popup
     /// (its page exists and has measured itself); never show before it.
@@ -2121,7 +2122,7 @@ impl Shell {
         let card = self.popover_shown.get() && !self.popover_quiet.get() && !self.popover_kind.as_deref().is_some_and(passive_popover);
         if self.ext_popup.is_some() || card || self.window.is_active() == 0 { return; }
         // A full page (Settings, History) covers the tab.
-        if HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height { return; }
+        if HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height { self.focus_chrome(); return; }
         self.give_keyboard(self.chrome_focus);
     }
 
@@ -2136,6 +2137,7 @@ impl Shell {
 
     fn give_keyboard(&self, toolbar: bool) {
         let Some(tab) = self.tabs.get(self.active) else { return };
+        if !toolbar { self.drop_page_focus(); }
         tab.request_focus();
         if let Some(win) = tab.window() { win.activate(); }
         // Through the page on purpose: the toolbar already counts as focused,
@@ -2587,7 +2589,12 @@ impl Shell {
                 self.install_webstore_extension(&id)?;
             }
             Command::Activate { id } if self.split_shown() == Some(id) => { self.activate_half(id); self.remember_tab(id); self.show_active(); }
-            Command::Activate { id } => { self.active = find(id)?; self.tabs_dirty.set(true); self.remember_tab(id); self.show_active(); }
+            Command::Activate { id } => {
+                // The toolbar also sends this for the tab on screen, to give the page the keyboard (closing Find).
+                let same = find(id)? == self.active;
+                self.active = find(id)?; self.tabs_dirty.set(true); self.remember_tab(id); self.show_active();
+                if same && !self.chrome_focus && self.window.is_active() != 0 && HEADER_HEIGHT.load(Ordering::Relaxed) < self.window.size().height { self.give_keyboard(false); }
+            }
             Command::Close { id } => {
                 leave::close_tab(&self.tabs[find(id)?].browser()?);
             }
@@ -3583,14 +3590,11 @@ wrap_task! {
 wrap_task! {
     // Re-showing the page's overlay takes the keyboard a moment after the
     // relayout that did it, and leaves neither view with it.
-    // `dialog`: the page was frozen by its own dialog when the keyboard came back.
-    struct Refocus { dialog: bool }
+    // Also after a page's own dialog: the page was frozen when the keyboard came back.
+    struct Refocus;
     impl Task {
         fn execute(&self) {
-            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() {
-                if self.dialog && !shell.chrome_focus && !asks::open() && shell.tab_focused() { shell.drop_page_focus(); }
-                shell.refocus();
-            } });
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() { shell.refocus(); } });
         }
     }
 }
@@ -3771,7 +3775,7 @@ wrap_window_delegate! {
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
                 popover_x: None, popover_w: None, popover_y: None, omni_query: String::new(), omni_open: false, omni_index: -1,
                 ext_popup: None, ext_popup_overlay: None, ext_popup_dir: None, ext_unfocused: None, ext_popup_x: 0, ext_popup_y: None, ext_photo: std::cell::Cell::new(None), ext_bounds_key: std::cell::Cell::new(-1),
-                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), popover_quiet: std::cell::Cell::new(false), ext_had_focus: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
+                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), popover_quiet: std::cell::Cell::new(false), focused_for: std::cell::Cell::new(None), ext_had_focus: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
                 retired_ext_popups: Vec::new(),
                 content_panel, content_layout,
                 tabs: Vec::new(), tab_overlays: Vec::new(), active, split_id: None, split_left: None, private: self.private, style: self.style,

@@ -223,7 +223,7 @@ impl Shell {
             self.raise_ext_card();
             // Re-showing an activatable tab overlay takes focus; give it back to the chrome if it owned it.
             if self.chrome_focus && self.ext_popup.is_none() { self.focus_chrome(); }
-            let _ = post_delayed_task(ThreadId::UI, Some(&mut Refocus::new(false)), 30);
+            let _ = post_delayed_task(ThreadId::UI, Some(&mut Refocus::new()), 30);
         }
         self.shape_main_window(false);
         // The popover is a separate view so the opaque chrome base never shows

@@ -330,9 +330,13 @@ impl Shell {
         // clicks/typing land in the wrong view. Start/internal pages keep
         // chrome focus so the address bar remains typeable.
         if let Some(tab) = self.tabs.get(self.active) {
-            let web = tab.browser().and_then(|b| tab_url(&b))
-                .is_some_and(|url| web_url(&url).is_some());
-            if web && !self.chrome_focus { tab.request_focus(); }
+            // A tab just opened has no address yet: a page is on its way.
+            let web = tab.browser().and_then(|b| tab_url(&b)).is_none_or(|url| !url.starts_with("browsella:"));
+            if web && !self.chrome_focus {
+                // Another tab than before: asking its view alone can leave the page without the keyboard.
+                let new = self.focused_for.replace(active_id) != active_id;
+                if new && self.window.is_active() != 0 { self.give_keyboard(false); } else { tab.request_focus(); }
+            }
         }
     }
 

@@ -204,8 +204,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const [importing, setImporting] = useState(false);
   useEffect(() => { if (browser.importResult) setImporting(false); }, [browser.importResult]);
   // First launch only (never for a profile that has stored anything); Settings → About reopens it.
-  const [setupOpen, setSetupOpen] = useState(() => !isSurface && !localStorage.getItem('setup-done')
-    && (native ? FRESH_PROFILE : new URLSearchParams(location.search).has('setup')));
+  // 'first': opened by itself. Private windows and web apps always start with nothing stored, so not there.
+  const [setupAsked, setSetupOpen] = useState<boolean | 'first'>(() => !isSurface && !localStorage.getItem('setup-done')
+    && (native ? FRESH_PROFILE : new URLSearchParams(location.search).has('setup')) && 'first');
+  const setupOpen = setupAsked === 'first' ? !browser.isPrivate && !browser.appName : setupAsked;
   const setupTab = useRef(0);
   const [setupCookies, setSetupCookies] = useState(false);
   const [setupPasswords, setSetupPasswords] = useState(false);
@@ -865,8 +867,15 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // The popover-surface instance must never do this: its omnibox is hidden,
   // and focusing it steals host focus from the chrome view (typing stops
   // when the suggestions popover is created).
+  const focusedByStart = useRef(false);
   useEffect(() => {
-    if (isSurface || !isStartUrl(active.url)) return;
+    if (isSurface) return;
+    if (!isStartUrl(active.url)) {
+      // Started with a web address: the start page before it focused the address bar, and suggestions would open.
+      if (focusedByStart.current && !addressTyped.current && document.activeElement === address.current) address.current?.blur();
+      focusedByStart.current = false;
+      return;
+    }
     // The new tab's view takes the keyboard, even from a toolbar that had it, and
     // asking for it back does nothing until that view is on screen: check and retry.
     let timer = 0;
@@ -876,7 +885,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       bridge.dispatch({type: 'chromeFocus', owned: true});
       if (tries) timer = window.setTimeout(() => { if (!document.hasFocus()) claim(tries - 1); }, 60);
     };
-    const frame = requestAnimationFrame(() => { address.current?.focus(); address.current?.select(); claim(10); });
+    const frame = requestAnimationFrame(() => { focusedByStart.current = true; address.current?.focus(); address.current?.select(); claim(10); });
     return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [active.id, active.url]);
   const pendingDownload = browser.downloads?.find(item => item.state === 'pending');
