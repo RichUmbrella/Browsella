@@ -541,7 +541,7 @@ mod tests {
     }
 
     /// End-to-end detection matrix over real Chromium output. Generate the
-    /// input with the fixture runner documented in docs/HANDOFF.md, then:
+    /// input with a local page that has a web app manifest, then:
     /// BROWSELLA_MATRIX=matrix.json cargo test matrix -- --ignored --nocapture
     #[test]
     #[ignore]

@@ -643,8 +643,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       if (!card) return;
       const rect = card.getBoundingClientRect();
       // Report the card's far edges, not just its size: the card currently
-      // sits offset inside the surface view (see Agent B CSS request in
-      // docs/NOTES-A.md), and sizing the view to rect.width/height alone
+      // sits offset inside the surface view, and
+      // sizing the view to rect.width/height alone
       // clipped the card entirely below the view. Once the surface CSS
       // places the card at (0,0), right/bottom equal width/height again.
       // Device pixels, floored: the shell picks the view size that ends on

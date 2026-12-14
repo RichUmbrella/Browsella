@@ -1,7 +1,7 @@
 # Helium Linux parity
 
 Reference is Linux 0.22.7.1, Helium core 0.22.7, and Chromium
-158.0.8127.107. [Pinned revisions](DECISIONS.md)
+158.0.8127.107.
 
 **Tier A** means an app-layer equivalent is possible. **Tier B** means
 Browsella can provide part of the behavior with the stated limits.
@@ -15,7 +15,7 @@ no implementation status. Partial probes are scoped in the notes.
 | Ungoogled Chromium source removals | C | — | Google integration code remains in the CEF binary. |
 | Compile-time mDNS/remoting and similar removals | C | — | Launch flags can affect behavior. The prebuilt binary contains the code. |
 | Engine-level fingerprinting noise | C | — | A separate script-layer mitigation would have narrower coverage. |
-| Default privacy policies and no unsolicited service traffic | B | runs | Flags, profile preferences, and resolver rules; [controlled NetLog evidence](../evidence/cef/network-audit.json). |
+| Default privacy policies and no unsolicited service traffic | B | runs | Flags, profile preferences, and resolver rules; checked with `bench/network-audit.mjs`. |
 | Third-party cookie defaults, Global Privacy Control, WebRTC policy | A | runs | `shell/src/privacy.rs`: features `GlobalPrivacyControl,GlobalPrivacyControlForce` (verified 2026-12-11 offscreen: server logs `Sec-GPC: 1` on documents and subresources, `navigator.globalPrivacyControl === true`, no `DNT` header); `profile.cookie_controls_mode=1` blocks third-party cookies; `webrtc.ip_handling_policy=default_public_interface_only` (persisted; a data-channel offer gathers no host candidates). CEF attaches cookies itself for requests that have a `ResourceRequestHandler` (the native blocker), which bypassed the block; `ThirdPartyCookies` in `shell/src/network_blocker.rs` withholds cookies on cross-site subresources (eTLD+1 via `browsella_blocker::third_party`). Verified: a `localhost` iframe on a `127.0.0.1` page sends and stores no cookies; a same-site iframe keeps its own. |
 | Privacy proxy for extension installation and updates, self-hosted endpoint | B | — | Store compatibility and update path are limited by CEF and the default resolver rules. |
 | Offline omnibox bangs | A | runs | Local dataset and encoding in the chrome UI; preview acceptance test and native navigation unchanged. |

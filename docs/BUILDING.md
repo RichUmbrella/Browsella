@@ -31,8 +31,8 @@ cargo test --locked --manifest-path blocker/Cargo.toml
 desktop-file-validate packaging/appimage/browsella.desktop
 node bench/cef-smoke.mjs build/browsella/browsella
 node bench/cef-smoke.mjs build/browsella/browsella --browsella-style=chrome
-node bench/cef-capture.mjs build/browsella/browsella evidence/cef
-node bench/network-audit.mjs build/browsella/browsella evidence/cef/network-audit.json
+node bench/cef-capture.mjs build/browsella/browsella build/evidence
+node bench/network-audit.mjs build/browsella/browsella build/evidence/network-audit.json
 node bench/baseline.mjs "$PWD/build/browsella/browsella"
 ```
 

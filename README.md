@@ -28,7 +28,7 @@ See also [what's missing compared to Chromium](docs/MISSING-FEATURES.md).
 
 The default runs Alloy content views. Add `--browsella-style=chrome`
 to evaluate Chrome style for the first content view. See
-[Building and running](docs/BUILDING.md), [CEF spike findings](docs/DECISIONS.md),
+[Building and running](docs/BUILDING.md),
 [Performance](docs/PERFORMANCE.md), and [Helium feature coverage](docs/helium-parity.md).
 
 For the standalone UI preview with the Reader fixture, run

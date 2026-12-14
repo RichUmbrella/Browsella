@@ -256,7 +256,7 @@ export function applyAppearance(root: HTMLElement, appearance: Appearance, reduc
   set('--sidebar-w', `${ui.sidebarWidth}px`);
   set('--density-scale', round(ui.density / 100).toString());
   set('--ui-scale', round(ui.uiScale / 100).toString());
-  // Glass design v3 (docs/GLASS-DESIGN.md "Saved control" formulas). Deltas
+  // Glass design v3 (saved control formulas). Deltas
   // are added to each surface's context value in style.css and clamped there.
   set('--g-alpha-d', round(-(glass.transparency - 42) * 0.004 + (glass.tint - 35) * 0.0015).toString());
   set('--g-blur-d', `${round((glass.blur - 55) * 0.2)}px`);

@@ -7,6 +7,8 @@ cef="$(scripts/fetch-cef.sh "${1:-shell/cef-pin.json}")"
 (cd blocker/lists && sha256sum -c SHA256SUMS)
 npm --prefix ui ci --ignore-scripts
 npm --prefix ui run build
+# Panic messages embed source paths: keep the builder's home folder out of them.
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build" \
 BROWSELLA_CEF_LIB="$cef/Release" cargo build --locked --release --manifest-path shell/Cargo.toml
 
 runtime="${BROWSELLA_RUNTIME_DIR:-build/browsella}"

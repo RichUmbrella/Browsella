@@ -14,7 +14,7 @@ nearest rank, which is the maximum at ten samples.
 | 10 | 328 / 360 | 542.2 / 576.9 |
 | 30 | 490.5 / 501 | 758.4 / 773.0 |
 
-[measurement script](../bench/baseline.mjs) are included. Run
+The [measurement script](../bench/baseline.mjs) is included. Run
 `node bench/baseline.mjs /absolute/path/to/helium` from a graphical
 session to collect another sample. The timings include CDP polling,
 page load, and shared system load. They are fixture smoke measurements.
@@ -40,4 +40,3 @@ At 30 tabs the sampled medians were 10.8% lower for CDP target time and
 35.1% lower for PSS. These results describe the narrower Alloy prototype
 on this fixture. The Chrome-style comparison only uses the Chrome runtime
 for its first content view and is outside this table.
-

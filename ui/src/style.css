@@ -1554,7 +1554,7 @@ html[data-theme="night"] .browser .window-controls .window-close:hover { color: 
 .settings-error { color: var(--lg-destructive, #d70015); opacity: 1; }
 
 /* ==========================================================================
-   Glass design v3 (docs/GLASS-DESIGN.md, 2026-12-11). Glisse's own material
+   Glass design v3. Glisse's own material
    only: public --lg-* tokens per theme, scoped to <body data-theme=light|dark>
    (bindGlisseTheme), saved appearance knobs as --g-* deltas (appearance.ts).
    Everything here is last in the cascade and prefixed `html body` so it wins
