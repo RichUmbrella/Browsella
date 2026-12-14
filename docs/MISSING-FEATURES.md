@@ -24,7 +24,7 @@ means no code for it was found, not that it was tested and failed.
 | Cast / Chromecast | Not supported. |
 | Task manager, chrome:// pages | No equivalent of chrome://settings subpages or chrome://flags. The Performance page shows memory and CPU, and can end a tab's page process. |
 | Save page as / screenshot tool | No "Save page as…" or capture tool found. |
-| Reading list, side panel features | Reader view exists; no reading list or side panel apps. |
+| Side panel features | No side panel apps. Reading list is a bookmarks folder (More → Page actions → Add to reading list). |
 
 ## Present (for comparison)
 

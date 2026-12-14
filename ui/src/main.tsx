@@ -2411,6 +2411,19 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'print'}); setShowMore(false); }}>
           <Printer size={14} aria-hidden="true" /> Print page <span className="more-hint">{combo('print')}</span>
         </button>
+        {/^https?:/.test(active.url) && (() => {
+          const listed = (browser.bookmarks ?? []).find(b => b.url === active.url && b.folder === 'Reading list');
+          return <button type="button" role="menuitem" onClick={() => {
+            if (listed) bridge.dispatch({type: 'removeBookmark', url: active.url});
+            else {
+              if (!(browser.bookmarks ?? []).some(b => b.url === active.url)) bridge.dispatch({type: 'toggleBookmark', url: active.url, title: tabLabel(active)});
+              bridge.dispatch({type: 'editBookmark', url: active.url, folder: 'Reading list'});
+            }
+            setShowMore(false);
+          }}>
+            <BookOpen size={14} aria-hidden="true" /> {listed ? 'Remove from reading list' : 'Add to reading list'}
+          </button>;
+        })()}
         {!isStartUrl(active.url) && <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'savePage'}); setShowMore(false); }}>
           <Download size={14} aria-hidden="true" /> Save page as… <span className="more-hint">Ctrl+S</span>
         </button>}
