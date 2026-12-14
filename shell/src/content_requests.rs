@@ -1173,6 +1173,9 @@ const CTX_CUT: i32 = CTX_OPEN_TAB + 10;
 const CTX_COPY: i32 = CTX_OPEN_TAB + 11;
 const CTX_PASTE: i32 = CTX_OPEN_TAB + 12;
 const CTX_PIP: i32 = CTX_OPEN_TAB + 13;
+/// Spelling: up to five suggestions, then Add to dictionary.
+const CTX_SPELL: i32 = CTX_OPEN_TAB + 20;
+const CTX_ADD_WORD: i32 = CTX_OPEN_TAB + 25;
 
 fn http_url(url: &str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
 
@@ -1201,6 +1204,16 @@ wrap_context_menu_handler! {
             }
             if params.media_type() == ContextMenuMediaType::VIDEO {
                 item(CTX_PIP, "Picture in picture");
+                model.add_separator();
+            }
+            let misspelled = CefString::from(&params.misspelled_word()).to_string();
+            if params.is_editable() != 0 && !misspelled.is_empty() {
+                let mut list = CefStringList::new();
+                params.dictionary_suggestions(Some(&mut list));
+                let suggestions: Vec<String> = list.into_iter().map(|s| s.to_string()).take(5).collect();
+                for (n, word) in suggestions.iter().enumerate() { item(CTX_SPELL + n as i32, word); }
+                if suggestions.is_empty() { item(CTX_SPELL, "No spelling suggestions"); model.set_enabled(CTX_SPELL, 0); }
+                item(CTX_ADD_WORD, "Add to dictionary");
                 model.add_separator();
             }
             if params.is_editable() != 0 {
@@ -1256,6 +1269,16 @@ wrap_context_menu_handler! {
                 CTX_PASTE => { if let Some(f) = frame { f.paste(); } }
                 CTX_RELOAD => { if let Some(b) = browser { b.reload(); } }
                 CTX_PIP => { if let Some(b) = browser { super::pip::toggle(b); } }
+                spell if (CTX_SPELL..CTX_SPELL + 5).contains(&spell) => {
+                    let mut list = CefStringList::new();
+                    params.dictionary_suggestions(Some(&mut list));
+                    let word = list.into_iter().nth((spell - CTX_SPELL) as usize).map(|s| s.to_string());
+                    if let (Some(word), Some(host)) = (word, browser.and_then(|b| b.host())) { host.replace_misspelling(Some(&word.as_str().into())); }
+                }
+                CTX_ADD_WORD => {
+                    let word = CefString::from(&params.misspelled_word()).to_string();
+                    if let Some(host) = browser.and_then(|b| b.host()).filter(|_| !word.is_empty()) { host.add_word_to_dictionary(Some(&word.as_str().into())); }
+                }
                 // A tab beside the page, not the window Chromium would open for it.
                 CTX_VIEW_SOURCE => if let Some(b) = browser {
                     let url = b.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
