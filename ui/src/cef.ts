@@ -30,13 +30,14 @@ export function createCefBridge(): BrowserBridge {
   const submit = (command: object) => {
     let payload = command;
     if ('type' in command && command.type === 'resize') {
-      const resize = command as { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number; sidebarRight?: boolean };
+      const resize = command as { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number; sidebarRight?: boolean; sidebarSliding?: boolean };
       payload = {
         type: 'resize',
         height: resize.height,
         ...(resize.overlayHeight === undefined ? {} : { overlay_height: resize.overlayHeight }),
         ...(resize.sidebarWidth === undefined ? {} : { sidebar_width: resize.sidebarWidth }),
         ...(resize.sidebarRight === undefined ? {} : { sidebar_right: resize.sidebarRight }),
+        ...(resize.sidebarSliding ? { sidebar_sliding: true } : {}),
       };
     }
     queue = queue.then(async () => {

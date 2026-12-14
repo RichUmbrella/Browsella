@@ -378,7 +378,7 @@ impl Shell {
                 // The surface retracts the overlay via PopoverGone when its
                 // card unmounts; this delayed hide is only a backstop.
                 if self.popover.is_some() {
-                    post_delayed_task(ThreadId::UI, Some(&mut HidePopover::new()), 170);
+                    post_delayed_task(ThreadId::UI, Some(&mut HidePopover::new()), 400);
                 }
             }
             Some(name) => {

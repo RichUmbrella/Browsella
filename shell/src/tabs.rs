@@ -78,6 +78,43 @@ fn wake(browser: &Browser) {
     if let (Some(url), Some(frame)) = (url, browser.main_frame()) { frame.load_url(Some(&url.as_str().into())); }
 }
 
+/// How far a new start tab's first paint has come. It shows blank white, then
+/// the page, then (some frames later) the page with its wallpaper.
+#[derive(Clone, Default)]
+pub(super) struct Arrival { old: Option<Vec<u8>>, page: Option<Vec<u8>>, waited: u32, looks: u32 }
+
+impl Arrival {
+    /// Another look at the visible column: true once the tab can be shown.
+    pub(super) fn look(&mut self, column: Vec<u8>, wallpaper: bool) -> bool {
+        self.looks += 1;
+        if self.looks > 30 { return true; } // half a second: show it as it is
+        let white = !column.is_empty() && column.iter().all(|&c| c == 255);
+        // The white may come and go between two looks, so the old tab's own colours count too.
+        if *self.old.get_or_insert_with(|| column.clone()) == column || white { return false; }
+        self.waited += 1;
+        let first = self.page.get_or_insert_with(|| column.clone());
+        let flat = column.chunks_exact(4).all(|pixel| pixel == &column[..4]); // a photo is not
+        if wallpaper { !flat || *first != column || self.waited > 14 } else { self.waited > 3 }
+    }
+}
+
+#[cfg(test)]
+mod arrival_tests {
+    use super::Arrival;
+    #[test]
+    fn a_new_tab_waits_for_its_wallpaper_but_not_for_ever() {
+        let (old, white, page, photo) = (vec![44; 8], vec![255; 8], vec![11; 8], vec![22; 8]);
+        let mut with = Arrival::default();
+        for column in [&old, &old, &page, &page] { assert!(!with.look(column.clone(), true)); }
+        assert!(with.look(photo, true));
+        let mut plain = Arrival::default();
+        assert!(!plain.look(old.clone(), false) && !plain.look(white, false));
+        assert_eq!((1..=9).find(|_| plain.look(page.clone(), false)), Some(4));
+        let mut stuck = Arrival::default();
+        assert_eq!((1..=99).find(|_| stuck.look(old.clone(), true)), Some(31));
+    }
+}
+
 impl Shell {
     /// A restored tab that loads when it is first opened.
     pub(super) fn add_sleeping_tab(&mut self, url: &str, style: RuntimeStyle, toolbar: ChromeToolbarType) {
@@ -312,13 +349,52 @@ impl Shell {
         Some(())
     }
 
+    /// The new active tab is a start page: the tab at `leaving` stays in view until it has painted,
+    /// as a view without a first frame shows white.
+    pub(super) fn arrive_from(&self, leaving: usize) {
+        let id = |i: usize| self.tabs.get(i).and_then(|t| t.browser()).map(|b| b.identifier());
+        let covered = HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height;
+        if !self.presented.get() || covered || self.split_shown().is_some() || self.page_fullscreen.get().is_some() { return; }
+        let (Some(new), Some(old)) = (id(self.active), id(leaving)) else { return };
+        self.arriving.set(Some((new, old)));
+        post_delayed_task(ThreadId::UI, Some(&mut TabArrived::new(new, Arrival::default())), 16);
+    }
+
+    /// The one column of the arriving tab inside the window, as it shows now.
+    pub(super) fn arriving_column(&self) -> Vec<u8> {
+        let size = self.window.size();
+        let header = HEADER_HEIGHT.load(Ordering::Relaxed);
+        let (y, height) = (header + (size.height - header) / 2, 40);
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, size.width);
+        let px = |v: i32| (f64::from(v) * scale).round() as i32;
+        window_shape::rect_rgba(handle, px(size.width) - 1, px(y), 1, height).unwrap_or_default()
+    }
+
+    pub(super) fn tab_arrived(&self, id: i32) {
+        if self.arriving.get().is_none_or(|(new, _)| new != id) { return; }
+        self.arriving.set(None);
+        // In place first, on top; the old tab goes after.
+        if let (Some(overlay), Some(cell)) = (self.tab_overlays.get(self.active).and_then(Option::as_ref), self.tab_rects.get(self.active)) {
+            if cell.get() >= 0 {
+                let (x, y, width, height) = unpack_rect(cell.get());
+                let x = x + 1 - self.window.size().width;
+                overlay.set_bounds(Some(&Rect { x, y, width, height }));
+                cell.set(rect_key(x, y, width, height));
+            }
+        }
+        self.show_active();
+    }
+
     pub(super) fn show_active(&self) {
         self.workspace.set(self.workspace_at(self.active));
         self.end_page_fullscreen_if_inactive();
         if self.ext_shown.get() { self.ext_photo.set(None); }
         let active_id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
+        if self.arriving.get().is_some_and(|(new, _)| Some(new) != active_id) { self.arriving.set(None); }
         for (index, tab) in self.tabs.iter().enumerate() {
             let id = tab.browser().map(|b| b.identifier());
+            if id.is_some() && self.arriving.get().map(|(_, old)| old) == id { continue; }
             let visible = index == self.active || (id.is_some() && id == self.split_shown() && id != active_id);
             let vis = visible as i32;
             if let Some(browser) = tab.browser() {

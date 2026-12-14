@@ -242,26 +242,10 @@ html[data-theme] .browser.native[data-sidebar="true"] { background: var(--surfac
     linear-gradient(180deg, color-mix(in srgb, var(--surface) 88%, #fff), var(--surface) 62%);
   box-shadow: inset 0 1px 0 #ffffff26;
   transition: none; }
-/* Width slide: the panel widens/collapses and the page inset follows
-   gradually (fit() reports the measured width each frame). The shell no
-   longer replaces its box layout for sidebar-only changes (see
-   layout_views), so this does not flash the chrome strips per frame. */
-@keyframes sidebar-open {
-  from { width: 0; min-width: 0; max-width: 0; padding-left: 0; padding-right: 0; }
-}
-@keyframes sidebar-close {
-  to { width: 0; min-width: 0; max-width: 0; padding-left: 0; padding-right: 0; }
-}
-.sidebar.opening { animation: sidebar-open calc(var(--dur) * 1.6) var(--ease-emph); }
-/* While opening, the page is already inset to its final position, so the
-   strip between the sliding sidebar edge and the page edge would show the
-   flat window background. Let the sidebar's photo layers overflow the
-   animated box there: they carry page geometry, so the wallpaper itself
-   shows behind the slide and continues seamlessly into the page photo
-   (the page overlay above chrome still covers everything right of the
-   final inset, and the header above the sidebar subtree). */
-.sidebar.opening { overflow: visible; }
-.sidebar.closing { animation: sidebar-close calc(var(--dur) * 1.6) var(--ease-emph) forwards; }
+/* sidebar.tsx slides the width; fit() reports it each frame and the shell
+   moves the page along with it. On the right the page is already at its final
+   size: the photo layers fill the strip the sidebar has not reached yet. */
+[data-sidebar-side="right"] .sidebar.opening { overflow: visible; }
 .sidebar-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 2px 2px 6px; }
 .sidebar-label { font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--lg-muted); }
 .sidebar-count { font-size: 11px; font-weight: 650; line-height: 1.5; color: var(--lg-muted);
@@ -592,7 +576,13 @@ html[data-surface="popover"] .chrome-popover.more-popover { width: 260px; max-he
 html[data-surface="popover"] .chrome-popover.tab-preview { width: 280px; max-height: none; }
 html[data-surface="popover"] .chrome-popover.omnibox-suggestions-card { width: 100%; right: auto; max-height: none; }
 .chrome-popover.closing { pointer-events: none; }
-.chrome-popover.closing > * { animation: none; opacity: 0; transition: opacity var(--dur) ease-out; }
+/* Leaving: the whole card fades, over the photo of the page in its own view.
+   Without that photo only the contents can. Shorter than usePresence's 130ms. */
+@keyframes popover-out { to { opacity: 0; transform: translateY(-4px); } }
+.chrome-popover.closing { animation: popover-out calc(110ms * var(--anim-scale, 1)) ease-out forwards; }
+.chrome-popover.closing > * { animation: none; }
+html[data-surface="popover"]:not([data-under-photo]) .chrome-popover.closing { animation: none; }
+html[data-surface="popover"]:not([data-under-photo]) .chrome-popover.closing > * { animation: popover-out calc(110ms * var(--anim-scale, 1)) ease-out forwards; }
 .chrome-popover.more-popover { width: 260px; max-height: min(520px, calc(calc(100 * var(--vh)) - 110px)); display: flex; flex-direction: column; gap: 2px; padding: 6px; }
 .chrome-popover.more-popover button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; white-space: nowrap; overflow: hidden;
   border-radius: var(--r-control); padding: 7px 10px; background: transparent; color: inherit; font-size: 13px; line-height: 1.3; text-align: left; cursor: pointer; transition: background var(--dur) ease; }
@@ -2051,11 +2041,13 @@ html body .tab-row .tab:not([data-selected="true"]):not([data-pinned="true"]):is
 }
 /* Page dialogs and the page's right-click menu (ask.tsx). */
 html[data-surface="popover"] .chrome-popover.page-dialog { width: 380px; max-height: none; padding: 18px; box-sizing: border-box; }
-.page-dialog form { display: grid; gap: 12px; }
+/* minmax(0): a long name shortens instead of widening the card, which then
+   scrolled sideways to the focused button and hid the question. */
+.page-dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .page-dialog strong { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
 .page-dialog p { margin: 0; font-size: 13px; line-height: 1.45; max-height: 220px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .page-dialog p:empty { display: none; }
-.page-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.page-dialog .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 html[data-surface="popover"] .chrome-popover.page-menu { width: 230px; }
 .page-menu-items { display: grid; gap: 2px; }
 .page-menu hr { width: 100%; height: 1px; margin: 4px 0; border: 0; background: color-mix(in srgb, currentColor 16%, transparent); }
@@ -2129,15 +2121,15 @@ html:has(.settings-page) .chrome *,
 .password-main{display:flex;flex-direction:column;min-width:0}
 .password-main>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .password-value{font:13px ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:text}
-.password-value.masked{letter-spacing:2px;opacity:.7;user-select:none}
+.password-value.masked{letter-spacing:1px;opacity:.7;user-select:none}
 .password-actions{display:flex;align-items:center;gap:6px}
 .password-row .dl-copy{opacity:.75}
 .password-row .dl-copy:hover,.password-row .dl-copy:focus-visible{opacity:1}
 .password-edit{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:8px}
 .password-never-title{margin-top:16px}
 /* The save-password card */
-.save-password strong{display:flex;align-items:center;gap:8px}
-.save-password strong svg{width:18px;height:18px;flex:none}
+.save-password strong{display:block;padding-left:26px;text-indent:-26px}
+.save-password strong svg{width:18px;height:18px;margin-right:4px;vertical-align:-4px}
 .save-password-login{display:flex;justify-content:space-between;gap:16px;margin:10px 0 4px;padding:8px 12px;border-radius:var(--r-control);background:color-mix(in srgb, currentColor 7%, transparent)}
 .save-password-login span:last-child{letter-spacing:2px;opacity:.7}
 
@@ -2225,7 +2217,7 @@ html body .sidebar.rail .tab > button { justify-content: center; padding: 0; wid
 /* The step's name is for screen readers; the dots show where you are. */
 .setup-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
 .setup-head h2:focus { outline: none; }
-.setup-intro { margin: 8px auto 0; max-width: 46ch; font-size: 14px; line-height: 1.5; color: var(--lg-muted); text-wrap: pretty; }
+.setup-intro { margin: 8px auto 0; max-width: 46ch; font-size: 14px; line-height: 1.5; color: color-mix(in srgb, var(--lg-foreground) 78%, transparent); text-wrap: pretty; }
 .setup-body { display: flex; flex-direction: column; gap: 4px; }
 .setup-body .setting { padding: 10px 14px; border-radius: calc(var(--r-control) + 4px); background: var(--lg-within); }
 .setup-body > .settings-note { text-align: center; }
@@ -2310,3 +2302,11 @@ html:is([data-theme=light],[data-theme=sepia],[data-theme=gray]) body .tab.lg-gl
 .setting + .settings-note{margin:-4px 0 8px}
 .perf-end { border: none; background: transparent; color: inherit; font: inherit; font-size: 12.5px; padding: 3px 9px; border-radius: var(--r-control); cursor: pointer; opacity: .75; }
 .perf-end:hover, .perf-end:focus-visible { opacity: 1; color: var(--lg-destructive, #d70015); background: color-mix(in srgb, var(--lg-destructive, #d70015) 8%, transparent); }
+
+/* Full pages, the find bar and lists ease in like the menus do. */
+@keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
+.settings-page > *, .find-bar > *, .glass-select-list { animation: page-in calc(180ms * var(--anim-scale, 1)) var(--ease-decel) backwards; }
+/* The icon rail is too narrow to keep room for a scrollbar or an icon's margin. */
+html body .sidebar.rail .tabs { scrollbar-gutter: auto; scrollbar-width: none; padding-right: 0; }
+html body .sidebar.rail .tabs::-webkit-scrollbar { display: none; }
+html body .sidebar.rail .tab > button > * { margin-right: 0; }

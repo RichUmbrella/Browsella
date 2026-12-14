@@ -35,6 +35,7 @@ export function createMockBridge(): BrowserBridge {
   };
   let closedTabs: string[] = [];
   let performanceSaver = typeof location !== 'undefined' && new URLSearchParams(location.search).has('saver'); // ?saver: local tests only
+  let passwordManagerOff = false;
   let bookmarks: Bookmark[] = [];
   let fillOffer = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fillask');
   let askParam = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('ask') : null;
@@ -55,6 +56,7 @@ export function createMockBridge(): BrowserBridge {
     activeId,
     downloadsDir,
     performanceSaver,
+    passwordManagerOff,
     sitePermissions: {...sitePermissions.get(origin(currentUrl()))},
     bookmarks: [...bookmarks],
     canReopenClosed: closedTabs.length > 0,
@@ -67,6 +69,7 @@ export function createMockBridge(): BrowserBridge {
     ask: fillOffer ? {id: 1, type: 'fillPassword', site: 'fieldnotes.example', usernames: logins.map(l => l.username)}
       // ?ask=external: that card, for tests.
       : askParam === 'external' ? {id: 1, type: 'external', site: 'fieldnotes.example', scheme: 'mailto', app: 'Mail'}
+      : askParam === 'savepassword' ? {id: 1, type: 'savePassword', site: 'accounts.a-rather-long-name.fieldnotes.example', username: 'a.very.long.username.indeed@fieldnotes.example', stored: 'keyring'}
       : askParam === 'signin' ? {id: 1, type: 'signIn', site: 'intranet.example', realm: 'Staff area', proxy: false} : undefined,
     // ?ask=permission: a camera request waiting in the toolbar.
     permission: askParam === 'permission' ? {id: 'p1', origin: 'https://one.example', kind: 'camera'} : null,
@@ -92,6 +95,7 @@ export function createMockBridge(): BrowserBridge {
           }
           break;
         case 'resolvePermission': if (askParam === 'permission') askParam = null; break;
+        case 'setPasswordManager': passwordManagerOff = !command.enabled; break;
         case 'setPerformanceSaver': performanceSaver = command.enabled; break;
         case 'setSitePermission': {
           const site = {...sitePermissions.get(origin(currentUrl()))};

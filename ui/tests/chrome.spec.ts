@@ -734,3 +734,27 @@ test('website sign-in card: username has the keyboard, Sign in sends both, Escap
   await page.getByRole('dialog', {name: 'Sign in to intranet.example'}).getByRole('textbox', {name: 'Username'}).press('Escape');
   await expect(page.locator('html')).toHaveAttribute('data-answered', 'cancel');
 });
+
+test('"Save password?" opens at its start: nothing scrolls sideways, even with long names', async ({page}) => {
+  await popoverSurface(page);
+  await page.goto('/?ask=savepassword#ask:1');
+  const card = page.getByRole('dialog', {name: /^Save password for/});
+  await expect(card.getByRole('button', {name: 'Save', exact: true})).toBeFocused();
+  const box = await card.evaluate(node => ({scrolled: node.scrollLeft, extra: node.scrollWidth - node.clientWidth}));
+  expect(box).toEqual({scrolled: 0, extra: 0});
+  await expect(card.getByText('Save password for')).toBeInViewport({ratio: 1});
+});
+
+test('Settings → Passwords: the password manager can be turned off and on', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  const section = page.getByRole('region', {name: 'Passwords'});
+  const toggle = section.getByRole('switch', {name: 'Password manager'});
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(section.getByText('reader@fieldnotes.example')).toHaveCount(0);
+  await expect(section.getByRole('form', {name: 'Add a login'})).toHaveCount(0);
+  await toggle.click();
+  await expect(section.getByText('reader@fieldnotes.example')).toBeVisible();
+});

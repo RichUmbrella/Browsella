@@ -126,6 +126,8 @@ export interface BrowserState {
   tabFreezeMinutes?: number;
   /** Performance-saving mode: sooner freezing, no hover pictures, plain surfaces. */
   performanceSaver?: boolean;
+  /** Settings turned saving and filling passwords off. */
+  passwordManagerOff?: boolean;
   /** The toolbar's Reduce glass, for the cards: they cannot read its storage. */
   reduceGlass?: boolean;
   /** Sites never frozen (hosts; each covers its subdomains). */
@@ -219,7 +221,7 @@ export type BrowserCommand =
   | { type: 'captureTab' }
   | { type: 'setAutoUpdate'; enabled: boolean }
   | { type: 'navigate'; input: string }
-  | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number; sidebarRight?: boolean }
+  | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number; sidebarRight?: boolean; /** The page follows the sidebar's edge and keeps its full width until it rests. */ sidebarSliding?: boolean }
   | { type: 'popover'; kind: PopoverKind | null }
   /** `secret`: the password typed on a sign-in card; nothing else sends one. */
   | { type: 'answer'; id: number; ok: boolean; text: string; item: number; secret?: string }
@@ -247,6 +249,7 @@ export type BrowserCommand =
   | { type: 'setBlocking'; enabled: boolean }
   | { type: 'setTabFreezing'; minutes: number }
   | { type: 'setPerformanceSaver'; enabled: boolean }
+  | { type: 'setPasswordManager'; enabled: boolean }
   | { type: 'setFreezeExclusion'; site: string; excluded: boolean }
   | { type: 'setDownloadsDir'; dir: string }
   | { type: 'find'; text: string; direction: 'initial' | 'next' | 'previous' }

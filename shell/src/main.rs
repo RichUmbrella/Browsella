@@ -92,6 +92,8 @@ static TOOLBAR_BOTTOM: AtomicI32 = AtomicI32::new(112);
 static SIDEBAR_WIDTH: AtomicI32 = AtomicI32::new(0);
 /// The sidebar sits on the right edge of the window instead of the left.
 static SIDEBAR_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The sidebar is sliding: the page moves with its edge and is resized when it rests.
+static SIDEBAR_SLIDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Host -> favicon, published for the start page (which runs off the UI thread).
 static HOST_FAVICONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -1629,7 +1631,7 @@ enum Command {
     Activate { id: i32 }, Close { id: i32 },
     Navigate { input: String },
     Resize { height: i32, #[serde(default, skip_serializing_if = "Option::is_none")] overlay_height: Option<i32>, #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_width: Option<i32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_right: Option<bool> },
+        #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_right: Option<bool>, #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_sliding: Option<bool> },
     /// The user's answer to the open card (see asks).
     /// `secret` is a typed password: never logged, never in the state.
     Answer { id: u64, ok: bool, text: String, item: i32, #[serde(default, skip_serializing_if = "String::is_empty")] secret: String },
@@ -1762,6 +1764,7 @@ enum Command {
     GetPasswords,
     /// Tries the keyring again; `fresh` starts a new vault if it still fails (the old file is kept).
     ReopenVault { fresh: bool },
+    SetPasswordManager { enabled: bool },
     RevealPassword { origin: String, username: String },
     EditPassword { origin: String, username: String,
         #[serde(default, rename = "newUsername", skip_serializing_if = "Option::is_none")] new_username: Option<String>,
@@ -1942,6 +1945,23 @@ wrap_task! {
                         if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
                     }
                 }
+            });
+        }
+    }
+}
+
+wrap_task! {
+    // Looks at the new start tab every frame; once painted it goes over the tab it replaces.
+    struct TabArrived { id: i32, seen: tabs::Arrival }
+    impl Task {
+        fn execute(&self) {
+            SHELL.with_borrow(|slot| {
+                let Some(shell) = slot else { return };
+                if shell.arriving.get().is_none_or(|(new, _)| new != self.id) { return; }
+                let wallpaper = START_APPEARANCE.lock().is_ok_and(|a| a.as_ref().is_some_and(|a| !a.image.is_empty() && a.image != "none"));
+                let mut seen = self.seen.clone();
+                if seen.look(shell.arriving_column(), wallpaper) { shell.tab_arrived(self.id); }
+                else { post_delayed_task(ThreadId::UI, Some(&mut TabArrived::new(self.id, seen)), 16); }
             });
         }
     }
@@ -2417,6 +2437,8 @@ struct Shell {
     /// A sign-in waiting for the save card's answer: (tab, login, when).
     pending_login: Option<(i32, session::StoredPassword)>,
     /// Where saved passwords go; None until the vault has opened (or in private windows).
+    /// A new start tab still painting outside the window, and the tab that stays in view until then.
+    arriving: std::cell::Cell<Option<(i32, i32)>>,
     vault: Option<vault::Store>,
     zoom_by_origin: std::collections::BTreeMap<String, i32>,
     site_permissions: std::collections::BTreeMap<String, String>,
@@ -2831,7 +2853,7 @@ impl Shell {
                     self.remember_tab(active.identifier());
                 }
             }
-            Command::Resize { height, overlay_height, sidebar_width, sidebar_right } if height >= 20 => {
+            Command::Resize { height, overlay_height, sidebar_width, sidebar_right, sidebar_sliding } if height >= 20 => {
                 let win_h = self.window.size().height;
                 let header_h = height.min(win_h).max(36);
                 let overlay_h = overlay_height.unwrap_or(header_h).min(win_h).max(header_h);
@@ -2847,6 +2869,8 @@ impl Shell {
                 let changed = HEADER_HEIGHT.load(Ordering::Relaxed) != header_h
                     || SIDEBAR_WIDTH.load(Ordering::Relaxed) != sidebar_w
                     || SIDEBAR_RIGHT.load(Ordering::Relaxed) != sidebar_right.unwrap_or(false);
+                let sliding = sidebar_sliding.unwrap_or(false);
+                let changed = SIDEBAR_SLIDING.swap(sliding, Ordering::Relaxed) != sliding || changed;
                 SIDEBAR_RIGHT.store(sidebar_right.unwrap_or(false), Ordering::Relaxed);
                 HEADER_HEIGHT.store(header_h, Ordering::Relaxed);
                 CHROME_HEIGHT.store(overlay_h, Ordering::Relaxed);
@@ -3449,6 +3473,7 @@ impl Shell {
                 if enabled && !self.private && APP_IDENTITY.get().is_none() { updater::spawn(); }
             }
             Command::Lists => return Some(self.lists()),
+            Command::SetPasswordManager { enabled } => { self.set_password_manager(enabled)?; }
             Command::ReopenVault { fresh } => {
                 if !matches!(self.vault, Some(vault::Store::SessionOnly { .. })) { return None; }
                 vault::reopen(self.session_path.as_ref()?.parent()?.to_path_buf(), fresh);
@@ -3470,7 +3495,7 @@ impl Shell {
             Command::AddPassword { site, username, password } => { self.add_password(&site, username, password)?; return Some(self.password_list()); }
             Command::ForgetNeverSave { origin } => { self.forget_never(&origin); return Some(self.password_list()); }
             Command::FillLogin { origin, username } => {
-                let frame = active.main_frame()?;
+                let frame = active.main_frame().filter(|_| passwords::on())?;
                 if login_origin(&frame).as_deref() != Some(origin.as_str()) { return None; }
                 let login = self.passwords.iter().find(|p| p.origin == origin && p.username == username)?;
                 content_requests::fill_login(&frame, login)?;
@@ -3609,15 +3634,17 @@ impl Shell {
                 self.tab_view_visible.insert(index, std::cell::Cell::new(-1));
                 self.tab_rects.insert(index, std::cell::Cell::new(-1));
                 self.tab_bg_colours.insert(index, std::cell::Cell::new(current_start_bg()));
-                self.active = index;
+                let leaving = std::mem::replace(&mut self.active, index);
+                self.arrive_from(if leaving >= index { leaving + 1 } else { leaving });
                 if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); self.regroup_moved(browser.identifier()); }
                 self.show_active();
             }
             Command::NewTab => {
                 if self.tabs.len() >= 128 { return None; }
                 self.add_tab(START, RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
-                self.active = self.tabs.len() - 1;
+                let leaving = std::mem::replace(&mut self.active, self.tabs.len() - 1);
                 if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); }
+                self.arrive_from(leaving);
                 self.show_active();
             }
         }
@@ -4193,7 +4220,7 @@ wrap_window_delegate! {
                 .filter(|path| path.is_absolute() && std::fs::create_dir_all(path).is_ok());
             content_requests::set_default_dir(downloads_dir.clone());
             // The keyring can ask to be unlocked: open the vault in the background.
-            if !self.private { if let Some(profile) = self.session_path.as_ref().and_then(|p| p.parent()) { vault::start(profile.to_path_buf()); } }
+            if !self.private && passwords::on() { if let Some(profile) = self.session_path.as_ref().and_then(|p| p.parent()) { vault::start(profile.to_path_buf()); } }
             let passwords = Vec::new();
             let mut shell = Shell { window: window.clone(), chrome, chrome_overlay: None,
                 popover: None, popover_overlay: None, popover_kind: None, popover_size: (350, 320), popover_activatable: true,
@@ -4268,7 +4295,7 @@ wrap_window_delegate! {
                 tab_rects: Vec::new(),
                 tab_bg_colours: Vec::new(),
                 layout_inset: std::cell::Cell::new(-1),
-                layout_sidebar: std::cell::Cell::new(0), layout_right: std::cell::Cell::new(false), shape_key: std::cell::Cell::new(-1) };
+                layout_sidebar: std::cell::Cell::new(0), layout_right: std::cell::Cell::new(false), arriving: std::cell::Cell::new(None), shape_key: std::cell::Cell::new(-1) };
             refresh_top_sites(&shell.history);
             // Chrome-style first tab must precede any overlay view; every
             // later tab must follow the chrome overlay (see ensure_chrome_overlay).
@@ -4838,7 +4865,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exit = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if exit >= 0 { std::process::exit(exit); }
     let profile = profile.ok_or("Missing browser profile")?;
-    if !private { network_blocker::configure(profile.clone()); tab_freezer::configure(profile.clone()); content_requests::configure(profile.clone()); devtools_dock::configure(profile.clone()); }
+    if !private { network_blocker::configure(profile.clone()); tab_freezer::configure(profile.clone()); passwords::configure(&profile); content_requests::configure(profile.clone()); devtools_dock::configure(profile.clone()); }
     let settings = Settings {
         root_cache_path: profile.to_string_lossy().as_ref().into(),
         cache_path: if private { CefString::default() } else { profile.to_string_lossy().as_ref().into() },

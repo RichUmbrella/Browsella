@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
 import { uiZoom } from './glass-select';
+import { EASE, motionMs } from './motion';
 
 /** The tab sidebar's frame. `onClosed` runs once the closing animation has played. */
 export const SIDEBAR_MIN = 200, SIDEBAR_MAX = 330;
@@ -15,16 +16,29 @@ export function Sidebar({opening, closing, onClosed, count, newTab, backdrop, ch
   right?: boolean;
 }) {
   const clamp = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)));
-  return <aside className={`sidebar${opening ? ' opening' : ''}${closing ? ' closing' : ''}${rail ? ' rail' : ''}`} aria-label="Sidebar"
-  onAnimationEnd={event => {
-    if (event.target !== event.currentTarget) return;
-    // Defer unmount by one frame so the final animation frame presents
-    // first (synchronous unmount in the handler flashed at the end).
-    if (closing) requestAnimationFrame(() => {
-      if (!document.querySelector('.sidebar.closing')) return;
-      onClosed();
-    });
-  }}>
+  // Opening, closing and the icon rail slide the width from wherever it is now,
+  // so a second click half way turns round instead of jumping.
+  const frame = useRef<HTMLElement>(null);
+  const slide = useRef<Animation | null>(null);
+  const settled = useRef<{rail: boolean; closing: boolean; width: number} | null>(null);
+  useLayoutEffect(() => {
+    const node = frame.current!;
+    const was = settled.current;
+    const running = slide.current?.playState === 'running';
+    const from = running ? parseFloat(getComputedStyle(node).width) : was ? was.width : opening ? 0 : null;
+    const turned = !was || was.rail !== rail || was.closing !== closing;
+    if (turned) slide.current?.cancel();
+    const to = closing ? 0 : parseFloat(getComputedStyle(node).width);
+    if (!turned && running) return; // its edge cannot be dragged while it slides
+    settled.current = {rail, closing, width: to};
+    if (!turned || from === null) return;
+    const at = (width: number) => ({width: `${width}px`, minWidth: `${width}px`, maxWidth: `${width}px`, ...(width ? {} : {paddingLeft: 0, paddingRight: 0})});
+    const move = slide.current = node.animate([at(from), at(to)], {duration: motionMs(240), easing: EASE, fill: closing ? 'forwards' : 'none'});
+    // Unmount a frame later: the last frame is shown first.
+    if (closing) move.finished.then(() => requestAnimationFrame(() => { if (slide.current === move) onClosed(); }), () => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closing, rail, width]);
+  return <aside ref={frame} className={`sidebar${opening ? ' opening' : ''}${closing ? ' closing' : ''}${rail ? ' rail' : ''}`} aria-label="Sidebar">
   {backdrop}
   <div className="sidebar-head">
     {label ?? <span className="sidebar-label" aria-hidden="true">Tabs</span>}

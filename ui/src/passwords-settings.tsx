@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState } from 'react';
-import { Button, Input } from 'glisse';
+import { Button, Input, Switch } from 'glisse';
 import { Copy, Eye, EyeOff } from 'lucide-react';
 import type { BrowserBridge, BrowserState } from './bridge';
 
@@ -71,8 +71,14 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
     return password;
   };
   const logins = browser.passwords ?? [];
+  const off = !!browser.passwordManagerOff;
   return <section className="settings-section" aria-label="Passwords">
     <h2>Passwords</h2>
+    {!browser.isPrivate && <div className="setting"><span id="password-manager">Password manager</span>
+      <span className="setting-switch"><span className="setting-state">{off ? 'Off' : 'On'}</span>
+      <Switch aria-labelledby="password-manager" checked={!off}
+        onCheckedChange={enabled => { bridge.dispatch({type: 'setPasswordManager', enabled}); bridge.dispatch({type: 'getPasswords'}); }} /></span></div>}
+    {off ? <p className="settings-note">Browsella doesn’t offer to save, fill or import passwords. Logins you already saved are kept, and come back when you turn this on.</p> : <>
     <p className="settings-note">{STORE_NOTE[browser.passwordStore ?? 'unavailable']} After you sign in, Browsella offers to save the password; on a site with a saved login, the key in the address bar fills it in.</p>
     {(locked || browser.passwordStore === 'no-keyring') && <>
       <div className="setting"><span role="status">{reopening ? 'Waiting for the keyring…' : 'Saved passwords aren’t available'}</span>
@@ -155,6 +161,7 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
         <span>{host(origin)}</span>
         <Button size="sm" aria-label={`Remove ${host(origin)}`} title="Offer to save passwords here again" onClick={() => bridge.dispatch({type: 'forgetNeverSave', origin})}>Remove</Button>
       </div>)}
+    </>}
     </>}
   </section>;
 }

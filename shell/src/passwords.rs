@@ -6,6 +6,26 @@
 //! origin. The password then waits in this process until the user answers the card.
 use super::*;
 use vault::{Contents, Store};
+use std::sync::atomic::AtomicBool;
+
+/// Settings -> Passwords -> "Password manager". Off: nothing is read, offered, filled or imported,
+/// and the keyring is left alone. What was saved stays in the vault.
+static OFF: AtomicBool = AtomicBool::new(false);
+static OFF_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn configure(profile: &std::path::Path) {
+    let file = profile.join("password-manager-off");
+    OFF.store(file.exists(), Ordering::Relaxed);
+    let _ = OFF_FILE.set(file);
+}
+pub fn on() -> bool { !OFF.load(Ordering::Relaxed) }
+fn remember(on: bool) -> std::io::Result<()> {
+    if let Some(file) = OFF_FILE.get() {
+        if !on { std::fs::write(file, "")?; } else if file.exists() { std::fs::remove_file(file)?; }
+    }
+    OFF.store(!on, Ordering::Relaxed);
+    Ok(())
+}
 
 wrap_task! {
     // A sign-in seen on the IO thread, on its way to the UI thread.
@@ -14,6 +34,7 @@ wrap_task! {
         fn execute(&self) {
             let show = SHELL.with_borrow_mut(|slot| {
                 let shell = slot.as_mut()?;
+                if !on() { return None; }
                 // No vault: a private window (or not open yet), never offered.
                 shell.vault.as_ref()?;
                 let mut login = self.login.clone();
@@ -67,7 +88,7 @@ thread_local! {
 
 /// The page on screen shows an empty password field: offer its site's saved logins, unless something else is open.
 pub(super) fn offer_fill(shell: &Shell, tab: i32) {
-    if shell.private || asks::kind().is_some() || shell.popover_kind.is_some() || shell.ext_popup.is_some() { return; }
+    if !on() || shell.private || asks::kind().is_some() || shell.popover_kind.is_some() || shell.ext_popup.is_some() { return; }
     // In another program: the card would take the keyboard there. The next probe tries again.
     if shell.window.is_active() == 0 { return; }
     // Settings or another full page covers the tab.
@@ -120,6 +141,7 @@ pub fn decided(login: session::StoredPassword, item: Option<i32>) {
 
 /// Reads a sign-in from a request the page sends. IO thread.
 pub fn capture(request: &Request, top: &str, initiator: &str, tab: i32) {
+    if !on() { return; }
     if CefString::from(&request.method()).to_string() != "POST" { return; }
     // Only the top page's own requests, on https, so a frame or another site can't plant a login.
     let Some(origin) = web_url(top).filter(|url| url.scheme() == "https").map(|url| url.origin().ascii_serialization()) else { return };
@@ -204,6 +226,14 @@ fn login_fields(body: &[u8]) -> Option<(String, String)> {
 }
 
 impl Shell {
+    pub(super) fn set_password_manager(&mut self, on: bool) -> Option<()> {
+        remember(on).ok()?;
+        if !on { self.pending_login = None; NAMES.with_borrow_mut(|all| all.clear()); }
+        // Off since the start, so the vault was never opened.
+        else if self.vault.is_none() && !self.private { vault::reopen(self.session_path.as_ref()?.parent()?.to_path_buf(), false); }
+        Some(())
+    }
+
     pub(super) fn save_vault(&self) {
         let Some(store) = &self.vault else { return };
         let contents = Contents { logins: self.passwords.clone(), never: self.never_save.clone() };

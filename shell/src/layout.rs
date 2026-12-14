@@ -137,12 +137,15 @@ impl Shell {
         let page_full = full.is_some() && self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier()) == full;
         let (header_h, sidebar_w) = if page_full { (0, 0) } else { (header_h, sidebar_w) };
         let covered = !page_full && header_h >= win_h;
-        let cw = (win_w - sidebar_w).max(1);
+        // Sliding: full width, the right part outside the window, so only the place changes per frame.
+        let cw = if SIDEBAR_SLIDING.load(Ordering::Relaxed) && !right { win_w } else { win_w - sidebar_w }.max(1);
         // Where the page area starts: after a left sidebar, at the edge when it is on the right.
         let page_x = if right { 0 } else { sidebar_w };
         let ch = win_h.saturating_sub(header_h).max(1);
         let tab_id = |tab: &BrowserView| tab.browser().map(|b| b.identifier());
         let active_id = self.tabs.get(self.active).and_then(|t| tab_id(t));
+        // A full page over the tabs, or another tab, ends the wait.
+        let arriving = self.arriving.get().filter(|(new, _)| !covered && Some(*new) == active_id);
         let split = self.split_shown();
         let split_on = !page_full && split.is_some() && split != active_id;
         let mut visible_idx: Vec<usize> = Vec::new();
@@ -161,6 +164,7 @@ impl Shell {
         // (the old tab's page/background bleeding around the new surface).
         for (i, overlay) in self.tab_overlays.iter().enumerate() {
             let Some(overlay) = overlay else { continue };
+            if arriving.is_some_and(|(_, old)| tab_id(&self.tabs[i]) == Some(old)) { continue; }
             if !visible_idx.contains(&i) && self.tab_visible.get(i).map_or(true, |c| c.get() != 0) {
                 overlay.set_visible(0);
                 if let Some(cell) = self.tab_visible.get(i) { cell.set(0); }
@@ -177,7 +181,9 @@ impl Shell {
                 } else if split_two {
                     (page_x, (cw.saturating_sub(2)) / 2)
                 } else {
-                    (page_x, cw)
+                    // A new start tab paints beside the window first (`arrive_from`), all but one pixel:
+                    // a view wholly outside never gets a frame.
+                    (if arriving.is_some() { page_x + win_w - 1 } else { page_x }, cw)
                 };
                 // Keep the cleared-surface colour matched to what the tab
                 // currently shows: the artwork's dimmed average for the
@@ -206,7 +212,8 @@ impl Shell {
                 // repaint lands — visible at large window sizes, sub-frame
                 // at small ones. On tolerance-hit the stored key stays, so
                 // accumulated steps still apply every 2px during animation.
-                let one_px = prev.is_some_and(|k| k >= 0
+                // A move without a resize never clears the frame, so it is always exact.
+                let one_px = prev.is_some_and(|k| k >= 0 && (k >> 16) & 0xffff != w as i64
                     && ((k >> 32) & 0xffff) == header_h as i64
                     && (k & 0xffff) == ch as i64
                     && ((x as i64 - ((k >> 48) & 0xffff)).abs() <= 1)
@@ -217,6 +224,8 @@ impl Shell {
                     if let Some(b) = self.tabs[i].browser() { schedule_page_corners(b.identifier()); }
                 }
             }
+            let leaving = arriving.is_some_and(|(_, old)| tab_id(&self.tabs[i]) == Some(old));
+            if leaving { continue; }
             let vis = visible as i32;
             let vis_changed = self.tab_visible.get(i).map_or(true, |c| c.get() != vis);
             // A relayout re-shows the full-height chrome overlay, which raises it

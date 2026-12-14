@@ -116,7 +116,7 @@ impl Shell {
         let traits = page_traits::get(&active);
         // Names only: passwords stay here until one is picked.
         let logins = active.main_frame().and_then(|frame| login_origin(&frame)).map_or_else(Vec::new, |origin|
-            self.passwords.iter().filter(|p| p.origin == origin).map(|p| p.username.clone()).take(20).collect::<Vec<_>>());
+            self.passwords.iter().filter(|p| passwords::on() && p.origin == origin).map(|p| p.username.clone()).take(20).collect::<Vec<_>>());
         Some(json!({"tabs": tabs, "zoomPercent": zoom.round(), "findMatches": matches,
             "permission": self.askers().iter().map(content_requests::prompts).find(|p| !p.is_null()), "downloads": content_requests::downloads(), "askWhereToSave": content_requests::ask_where(),
             "rev": self.lists_rev(),
@@ -128,7 +128,7 @@ impl Shell {
             "blockingEnabled": network_blocker::enabled(),
             "blockingAllowedHere": active.main_frame().is_some_and(|f| network_blocker::allowed_on(&CefString::from(&f.url()).to_string())),
             "blockedTotal": network_blocker::blocked(),
-            "reduceGlass": self.appearance_vars.contains_key("--k-reduced"), "performanceSaver": tab_freezer::saver(),
+            "reduceGlass": self.appearance_vars.contains_key("--k-reduced"), "performanceSaver": tab_freezer::saver(), "passwordManagerOff": !passwords::on(),
             "tabFreezeMinutes": tab_freezer::minutes(),
             "tabFreezeExclusions": tab_freezer::exclusions(),
             "workspaces": self.workspaces, "workspace": self.workspace.get(),

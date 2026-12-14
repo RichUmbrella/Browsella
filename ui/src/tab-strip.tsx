@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { Glass } from 'glisse';
 import { Home, Pin, VolumeX, X } from 'lucide-react';
 import type { BrowserBridge, Tab, TabGroup } from './bridge';
+import { useTabMotion } from './motion';
 
 export const isStartUrl = (url: string) => url === 'about:blank' || url.replace(/\/+$/, '') === 'browsella://start';
 
@@ -37,6 +38,8 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
   const dragGroup = useRef<number | null>(null);
   const [dropTab, setDropTab] = useState<number | null>(null);
   const [dropGroup, setDropGroup] = useState<number | null>(null);
+  const strip = useRef<HTMLElement>(null);
+  useTabMotion(strip, `${activeId} ${tabs.map(tab => `${tab.id}:${tab.group ?? ''}:${tab.pinned ? 1 : 0}`).join()} ${groups.map(group => `${group.id}${group.collapsed ? '-' : '+'}`).join()}`);
   const close = (tab: Tab) => { if (tab.id === activeId) navigate(() => bridge.dispatch({type: 'close', id: tab.id})); else bridge.dispatch({type: 'close', id: tab.id}); };
   const groupOf = (tab: Tab) => tab.group == null ? undefined : groups.find(group => group.id === tab.group);
   const chip = (group: TabGroup, first: Tab) => {
@@ -68,7 +71,7 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
       </button>
     </Glass>;
   };
-  return <nav className={inSidebar ? 'vertical tabs' : 'tabs'} aria-label="Tabs"
+  return <nav ref={strip} className={inSidebar ? 'vertical tabs' : 'tabs'} aria-label="Tabs"
     // The strip hides its scrollbar, so a vertical wheel scrolls it sideways.
     onWheel={inSidebar ? undefined : event => { if (!event.ctrlKey && !event.deltaX) event.currentTarget.scrollLeft += event.deltaY; }}
     // About to leave the tab on screen: its hover card picture is taken now, while it still draws.

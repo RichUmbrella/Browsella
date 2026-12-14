@@ -31,6 +31,7 @@ import { PasswordsSection } from './passwords-settings';
 import 'glisse/styles.css';
 import './style.css';
 import { GlassSelect, uiZoom } from './glass-select';
+import { motionMs } from './motion';
 
 type MoreSub = 'page' | 'library' | 'spaces';
 type Layout = 'compact' | 'separate' | 'sidebar';
@@ -48,7 +49,7 @@ function autoFocus(el: HTMLElement | null | undefined) {
   el.dataset.autofocus = '';
   el.focus();
 }
-if (typeof window !== 'undefined') addEventListener('keydown', () => document.querySelectorAll<HTMLElement>('[data-autofocus]')
+if (typeof window !== 'undefined') addEventListener('keydown', event => event.key !== 'Escape' && document.querySelectorAll<HTMLElement>('[data-autofocus]')
   .forEach(node => delete node.dataset.autofocus), {capture: true});
 
 function DefaultBrowserSetting({embedded = false}: {embedded?: boolean}) {
@@ -100,7 +101,7 @@ function Tool({label, icon, onClick, disabled, pressed, expanded, hint, controls
 
 /** Keep a popover mounted briefly after it closes so the overlay can retract
  *  over it. Without this the chrome page would flash its opaque base. */
-function usePresence(open: boolean, ms = 130) {
+function usePresence(open: boolean) {
   const [present, setPresent] = useState(open);
   const [closing, setClosing] = useState(false);
   // Mount in this render, not in an effect: the chrome view's fit() must see
@@ -110,9 +111,9 @@ function usePresence(open: boolean, ms = 130) {
     if (open) { if (closing) setClosing(false); return; }
     if (!present) return;
     setClosing(true);
-    const timer = setTimeout(() => { setPresent(false); setClosing(false); }, ms);
+    const timer = setTimeout(() => { setPresent(false); setClosing(false); }, motionMs(130));
     return () => clearTimeout(timer);
-  }, [open, present, closing, ms]);
+  }, [open, present, closing]);
   return { present, closing };
 }
 
@@ -182,6 +183,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // show the toggled (tinted glass) state while the popup is up.
   const [extPopupDir, setExtPopupDir] = useState<string | null>(null);
   const sidebarFirstSync = useRef(true);
+  const coveredRef = useRef(false); // a full page covers the tabs
   const [settings, setSettings] = useState(false);
   const [settingsNav, setSettingsNav] = useState(native ? 'Default Browser' : 'Appearance');
   // The section list scrolls on short windows: keep the current section in view.
@@ -279,7 +281,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // The size-to-content view can only ever show one card: a hidden view freezes
   // its timers, so per-card presence could leave a stale card mounted. One
   // presence keeps the last kind for the exit animation, then unmounts it.
-  const surfacePresence = usePresence(isSurface && popoverKind !== null, 130);
+  const surfacePresence = usePresence(isSurface && popoverKind !== null);
   // Imported passwords ride only on demand (Settings), not every poll.
   useEffect(() => { if (settings && native && !isSurface) bridge.dispatch({type: 'getPasswords'}); }, [settings, native, isSurface, bridge, browser.importResult]);
   // The surface instance owns its card switches/closes: publish kind changes
@@ -516,6 +518,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     };
     let lastHeaderVar = '';
     let lastPageXVar = '';
+    let followed: Animation | undefined;
+    let live = true;
     const fit = () => {
       // The header view scrolls as a fallback in Chromium; keep chrome pinned.
       window.scrollTo(0, 0);
@@ -570,38 +574,45 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       const pageXVar = `${pageX / UI_SCALE}px`;
       if (pageXVar !== lastPageXVar) { root.style.setProperty('--page-x', pageXVar); lastPageXVar = pageXVar; }
       setHeaderH(prev => prev === height / UI_SCALE ? prev : height / UI_SCALE); // CSS px, like windowSize
-      // Report the TARGET width from the click on, not the animated width:
-      // the shell jumps page bounds to their final inset immediately and
-      // their repaint completes during the 240ms slide, so nothing resizes
-      // (or presents a cleared frame) when the animation ends. The
-      // --page-x var above (wallpaper alignment) keeps the measured width
-      // throughout. Tradeoff (chosen): during opening a flat strip shows
-      // between the sliding sidebar edge and the already-inset page;
-      // during closing the expanded page covers the collapsing sidebar.
+      // While it slides, report the measured width each frame: the shell moves
+      // the page along with the edge and resizes it once, where the window
+      // hides it. On the right the page cannot move out of the way, so it
+      // takes its final size from the click on.
+      const slide = sidebarRight ? undefined : sidebarNode?.getAnimations().find(animation => animation.playState === 'running');
+      if (slide && slide !== followed) { followed = slide; slide.finished.then(() => { if (live) fit(); }, () => {}); }
       // In a narrow window the sidebar is a 52px icon rail (spec section 5).
       const targetVar = autoRail() || document.querySelector('.sidebar.rail') ? 52 * UI_SCALE
         : (parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-w')) * UI_SCALE) || sidebarWidth;
-      const dispatchWidth = !zen && (sidebar || layout === 'sidebar') ? Math.round(targetVar) : 0;
+      // The click's own render comes before the one that starts the slide: hold the page still for it.
+      const starting = !sidebarRight && !sidebarFirstSync.current && sidebarMounted !== (sidebar || layout === 'sidebar') && !sidebarClosing;
+      const dispatchWidth = zen ? 0 : starting ? (sidebarMounted ? sidebarWidth : 0) : slide ? sidebarWidth : !zen && (sidebar || layout === 'sidebar') ? Math.round(targetVar) : 0;
       bridge.dispatch({type: 'resize', height, overlayHeight: tallPage ? height : overlayHeight,
-        sidebarWidth: dispatchWidth, sidebarRight});
+        sidebarWidth: dispatchWidth, sidebarRight, sidebarSliding: !zen && (starting || !!slide)});
       if (omniOpen) captureOmniRect();
     };
-    fit();
+    // Settings and other full pages take long to draw the first time. The page
+    // stays in view until they have: a third frame starts only once the first is on screen.
+    let held = 0;
+    if (tallPage && !coveredRef.current && !sidebarFirstSync.current) {
+      const draw = (left: number) => { held = left ? requestAnimationFrame(() => draw(left - 1)) : 0; if (!left) fit(); };
+      draw(3);
+    } else fit();
+    coveredRef.current = tallPage;
     if (tallPage) {
       window.addEventListener('resize', fit);
-      return () => window.removeEventListener('resize', fit);
+      return () => { live = false; cancelAnimationFrame(held); if (held) coveredRef.current = false; window.removeEventListener('resize', fit); };
     }
     const root = document.querySelector('.chrome')?.parentElement ?? document.body;
-    if (typeof ResizeObserver === 'undefined') return;
+    if (typeof ResizeObserver === 'undefined') return () => { live = false; };
     const observer = new ResizeObserver(fit);
     document.querySelectorAll('.chrome, .workspace, .sidebar, .omnibox-suggestions, .tab-menu, .find-bar')
       .forEach(node => observer.observe(node));
     // Re-query targets as conditional panels/sidebar contents mount/unmount.
     const mutation = new MutationObserver(fit);
     mutation.observe(root, {childList: true, subtree: true});
-    return () => { observer.disconnect(); mutation.disconnect(); };
+    return () => { live = false; observer.disconnect(); mutation.disconnect(); };
   }, [settings, fullPage, setupOpen, zen, native, isSurface, bridge, omniOpen,
-    sidebar, sidebarMounted, sidebarRail, sidebarRight, layout, browser.tabs, browser.activeId]);
+    sidebar, sidebarMounted, sidebarClosing, sidebarRail, sidebarRight, layout, browser.tabs, browser.activeId]);
 
   // Popovers are separate native views: publish which one is open and mirror
   // kinds the shell switches (header buttons, History inside the menu).
@@ -1289,7 +1300,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   useEffect(() => {
     document.querySelectorAll<HTMLElement>('nav.tabs .tab[data-selected="true"]')
       .forEach(tab => tab.scrollIntoView({block: 'nearest', inline: 'nearest'}));
-  }, [active.id, browser.tabs.length, windowSize.width]);
+    // The sidebar may be sliding open from nothing: only its list scrolls, and only down.
+    document.querySelectorAll('.sidebar, .sidebar nav.tabs').forEach(node => { node.scrollLeft = 0; });
+  }, [active.id, browser.tabs.length, windowSize.width, sidebarMounted, sidebarRail]);
   // Surface cards other than suggestions take focus: their first control gets it.
   useEffect(() => {
     if (!isSurface || !popoverKind || popoverKind === 'suggestions' || popoverKind.startsWith('ask:')) return;
@@ -1710,7 +1723,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             urlInput.value = '';
           }
         }}>
-          <input name="engineLabel" className="dir-input" aria-label="Custom engine name" placeholder="Engine name (e.g. Kagi)" maxLength={40} />
+          <input name="engineLabel" className="dir-input" aria-label="Custom engine name" placeholder="Name (e.g. Kagi)" maxLength={40} />
           <input name="engineUrl" className="dir-input" aria-label="Custom engine URL" placeholder="https://example.com/search?q=%s" maxLength={512} />
           <Button size="sm" type="submit">Add engine</Button>
         </form>
