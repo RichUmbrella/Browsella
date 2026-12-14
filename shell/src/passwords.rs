@@ -67,7 +67,9 @@ thread_local! {
 
 /// The page on screen shows an empty password field: offer its site's saved logins, unless something else is open.
 pub(super) fn offer_fill(shell: &Shell, tab: i32) {
-    if shell.private || asks::kind().is_some() || shell.popover_kind.is_some() { return; }
+    if shell.private || asks::kind().is_some() || shell.popover_kind.is_some() || shell.ext_popup.is_some() { return; }
+    // Settings or another full page covers the tab.
+    if HEADER_HEIGHT.load(Ordering::Relaxed) >= shell.window.size().height { return; }
     let Some(frame) = shell.tabs.iter().filter_map(|t| t.browser()).find(|b| b.identifier() == tab).and_then(|b| b.main_frame()) else { return };
     let Some(origin) = login_origin(&frame) else { return };
     if NO_FILL_OFFER.with_borrow(|sites| sites.contains(&origin)) { return; }

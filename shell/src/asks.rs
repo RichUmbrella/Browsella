@@ -141,7 +141,8 @@ pub fn leaving() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask
 pub fn stuck(browser: &Browser) {
     if let Some(tab) = owner(browser) { show(tab, browser.identifier(), json!({"type": "hung"}), None, Reply::Stuck(browser.clone())); }
 }
-pub fn open() -> bool { ASK.with_borrow(|slot| slot.is_some()) }
+/// A card the page waits for, or that waits for the user. The fill offer does neither.
+pub fn open() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !matches!(ask.reply, Reply::FillPassword(..)))) }
 
 /// The same from Chromium, which reports it only for pages without a DevTools observer (pop-up cards).
 pub fn hung(browser: Option<&mut Browser>, callback: Option<&mut UnresponsiveProcessCallback>) -> i32 {
