@@ -2625,7 +2625,8 @@ impl Shell {
             Command::Popover { kind } => { self.set_popover(kind)?; }
             Command::Answer { id, ok, text, item } => {
                 asks::answer(id, ok.then_some(asks::Answer { text, item }))?;
-                let _ = self.set_popover(None);
+                // A waiting dialog (the other split half) took its place: closing now would cancel it.
+                if asks::kind().is_none() { let _ = self.set_popover(None); }
             }
             Command::PopoverSize { width, height } => {
                 // The card's edges arrive in device pixels. CEF sizes a view
