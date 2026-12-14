@@ -193,6 +193,16 @@ pub fn configure(profile: PathBuf) {
 
 pub fn ask_where() -> bool { ASK_WHERE.load(std::sync::atomic::Ordering::Relaxed) }
 
+/// A file Browsella wrote itself (a saved page, a screenshot), listed with the downloads.
+pub fn record_saved(name: String, url: String, path: PathBuf, size: i64) {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(900_000_000);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    DOWNLOADS.with_borrow_mut(|items| { items.insert(id, Download { name, url: kept_url(url), state: "complete", percent: 100,
+        is_pdf: false, saved_path: Some(path), target: None, start: None, controls: None, received: size, total: size, speed: 0, reason: None, seq }); });
+    save_history();
+}
+
 pub fn set_ask_where(enabled: bool) -> std::io::Result<()> {
     let Some(profile) = PROFILE.get() else { return Ok(()) };
     let flag = profile.join("downloads-ask-where");
@@ -1173,6 +1183,8 @@ const CTX_CUT: i32 = CTX_OPEN_TAB + 10;
 const CTX_COPY: i32 = CTX_OPEN_TAB + 11;
 const CTX_PASTE: i32 = CTX_OPEN_TAB + 12;
 const CTX_PIP: i32 = CTX_OPEN_TAB + 13;
+const CTX_SAVE_PAGE: i32 = CTX_OPEN_TAB + 14;
+const CTX_SCREENSHOT: i32 = CTX_OPEN_TAB + 15;
 /// Spelling: up to five suggestions, then Add to dictionary.
 const CTX_SPELL: i32 = CTX_OPEN_TAB + 20;
 const CTX_ADD_WORD: i32 = CTX_OPEN_TAB + 25;
@@ -1241,6 +1253,8 @@ wrap_context_menu_handler! {
                 model.set_enabled(CTX_FORWARD, b.can_go_forward());
             }
             model.add_separator();
+            item(CTX_SAVE_PAGE, "Save page as…");
+            item(CTX_SCREENSHOT, "Screenshot");
             item(CTX_VIEW_SOURCE, "View page source");
             item(CTX_INSPECT, "Inspect");
         }
@@ -1275,6 +1289,10 @@ wrap_context_menu_handler! {
                     let word = list.into_iter().nth((spell - CTX_SPELL) as usize).map(|s| s.to_string());
                     if let (Some(word), Some(host)) = (word, browser.and_then(|b| b.host())) { host.replace_misspelling(Some(&word.as_str().into())); }
                 }
+                CTX_SAVE_PAGE | CTX_SCREENSHOT => if let Some(b) = browser {
+                    let kind = if command_id == CTX_SAVE_PAGE { super::page_save::Kind::Page } else { super::page_save::Kind::Screenshot };
+                    if let Some(dir) = super::peek(|slot| slot.as_ref()?.downloads_dir.clone()) { super::page_save::save(b, &dir, kind); }
+                },
                 CTX_ADD_WORD => {
                     let word = CefString::from(&params.misspelled_word()).to_string();
                     if let Some(host) = browser.and_then(|b| b.host()).filter(|_| !word.is_empty()) { host.add_word_to_dictionary(Some(&word.as_str().into())); }

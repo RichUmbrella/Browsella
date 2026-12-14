@@ -23,6 +23,7 @@ mod privacy;
 mod updater;
 mod reader_view;
 mod devtools_dock;
+mod page_save;
 mod window_shape;
 mod network_blocker;
 mod tab_freezer;
@@ -1671,6 +1672,8 @@ enum Command {
     SetMuted { id: i32, muted: bool },
     Print,
     DevTools,
+    SavePage,
+    Screenshot,
     OpenDownload { id: u32 },
     RevealDownload { id: u32 },
     ClearDownloads,
@@ -2507,6 +2510,8 @@ impl Shell {
         // Developer tools: F12 and Ctrl+Shift+I, as in Chrome.
         self.window.set_accelerator(50, 0x7B, 0, 0, 0, 1);
         self.window.set_accelerator(51, 0x49, 1, 1, 0, 1);
+        // Save page as: Ctrl+S.
+        self.window.set_accelerator(52, 0x53, 0, 1, 0, 1);
     }
 
     fn dispatch(&mut self, command: Command) -> Option<String> {
@@ -3068,6 +3073,11 @@ impl Shell {
             Command::Print => {
                 let _ = self.set_popover(None);
                 active.host()?.print();
+            }
+            Command::SavePage | Command::Screenshot => {
+                let _ = self.set_popover(None);
+                let kind = if matches!(command, Command::SavePage) { page_save::Kind::Page } else { page_save::Kind::Screenshot };
+                page_save::save(&active, self.downloads_dir.as_deref()?, kind)?;
             }
             Command::DevTools => {
                 let _ = self.set_popover(None);
@@ -4301,6 +4311,11 @@ wrap_window_delegate! {
                 });
                 drain_pending();
                 return 1;
+            }
+            if command == 52 {
+                let result = SHELL.with_borrow_mut(|slot| slot.as_mut().and_then(|shell| shell.dispatch(Command::SavePage)).is_some()) as i32;
+                drain_pending();
+                return result;
             }
             if command == 50 || command == 51 {
                 let page = SHELL.with_borrow(|slot| slot.as_ref().and_then(|shell| shell.tabs.get(shell.active)?.browser()));
