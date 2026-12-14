@@ -1,5 +1,7 @@
 # Browsella
 
+[![Watch the Browsella demo (37 seconds)](docs/screenshots/00-demo.jpg)](https://github.com/RichUmbrella/Browsella/releases/download/0.4.10/browsella-demo.mp4)
+
 Browsella is a Linux desktop browser built on an official
 prebuilt Chromium Embedded Framework distribution. The React toolbar uses
 Glisse. Browser tabs and desktop controls occupy separate glass groups at
