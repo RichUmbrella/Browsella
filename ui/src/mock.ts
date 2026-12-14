@@ -247,6 +247,11 @@ export function createMockBridge(): BrowserBridge {
       return currentUrl() === articleUrl ? article : null;
     },
     async tabPreview() { return null; },
+    async performance() {
+      return {processes: [{pid: 1, kind: 'Browser', pssKib: 182_000, rssKib: 240_000, cpu: 1.5}, {pid: 2, kind: 'Pages', pssKib: 96_000, rssKib: 150_000, cpu: 0.4},
+        {pid: 3, kind: 'Graphics', pssKib: 64_000, rssKib: 120_000, cpu: 2.1}],
+        tabs: state.tabs.map((t, i) => ({id: t.id, frozen: false, jsHeapBytes: (i + 3) * 1_500_000}))};
+    },
     async revealPassword(origin, username) {
       return logins.find(l => l.origin === origin && l.username === username)?.password ?? null;
     },

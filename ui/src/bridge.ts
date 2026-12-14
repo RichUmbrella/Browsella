@@ -209,6 +209,11 @@ export type BrowserCommand =
   | { type: 'openPage'; page: string }
   | { type: 'importFromBrowser'; source: string };
 
+export interface PerformanceReading {
+  processes: readonly {pid: number; kind: string; pssKib: number | null; rssKib: number | null; cpu: number | null}[];
+  /** measured: the page has answered; jsHeapBytes stays null where it had no figure. */
+  tabs: readonly {id: number; frozen: boolean; measured?: boolean; jsHeapBytes: number | null}[];
+}
 export interface BrowserBridge {
   snapshot(): BrowserState;
   subscribe(notify: () => void): () => void;
@@ -218,4 +223,6 @@ export interface BrowserBridge {
   revealPassword(origin: string, username: string): Promise<string | null>;
   /** The picture for tab `id`'s hover card, taken while it was last on screen. */
   tabPreview(id: number): Promise<string | null>;
+  /** One reading for the Performance page (CPU shares need a previous reading). */
+  performance(): Promise<PerformanceReading | null>;
 }

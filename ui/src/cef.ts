@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { BrowserBridge, BrowserState } from './bridge';
+import type { BrowserBridge, BrowserState, PerformanceReading } from './bridge';
 
 declare global {
   interface Window {
@@ -76,6 +76,10 @@ export function createCefBridge(): BrowserBridge {
     async articleSource() { return null; },
     async revealPassword(origin, username) {
       try { return (JSON.parse(await query({type: 'revealPassword', origin, username})) as {revealed?: {password: string}}).revealed?.password ?? null; }
+      catch { return null; }
+    },
+    async performance() {
+      try { return (JSON.parse(await query({type: 'getPerformance'})) as {performance?: PerformanceReading}).performance ?? null; }
       catch { return null; }
     },
     async tabPreview(id) {

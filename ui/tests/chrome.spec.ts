@@ -447,3 +447,15 @@ test('tab hover card: full title and site after a pause on a tab', async ({page}
   await page.getByRole('combobox', {name: 'Smart Search'}).hover();
   await expect(card).toHaveCount(0);
 });
+
+test('performance page: totals, processes and tabs', async ({page}) => {
+  await page.goto('/');
+  // In the app, More → Library → Performance has the shell send this event.
+  await page.evaluate(() => dispatchEvent(new Event('browsella-open-performance')));
+  const main = page.getByRole('main', {name: 'performance'});
+  await expect(main.getByRole('heading', {name: 'Performance'})).toBeVisible();
+  await expect(main.getByRole('region', {name: 'Totals'})).toContainText('334 MB');
+  await expect(main.getByRole('row', {name: /Browser 1 178 MB/})).toBeVisible();
+  await expect(main.getByRole('region', {name: 'Tabs'}).getByRole('row', {name: /The tidal forest/})).toBeVisible();
+  await page.getByRole('button', {name: 'Back to browser'}).click();
+});

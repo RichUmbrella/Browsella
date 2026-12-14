@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
-import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
+import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, Gauge, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
 import { GROUP_COLORS, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
@@ -23,6 +23,7 @@ import { DownloadActions, dlStateLabel } from './download-row';
 import { LibraryPage } from './library-pages';
 import { Sidebar } from './sidebar';
 import { PREVIEW_DELAY_MS, TabPreviewCard } from './tab-preview';
+import { PerformancePage } from './performance-page';
 import { TabStrip, groupLabel, isStartUrl, tabLabel } from './tab-strip';
 import { PasswordsSection } from './passwords-settings';
 import 'glisse/styles.css';
@@ -187,7 +188,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // Full pages (History/Downloads/Bookmarks/Extensions) replace the workspace
   // like Settings does; the toolbar popovers stay as quick glances with a
   // "Show all" link into these pages.
-  const [fullPage, setFullPage] = useState<null | 'history' | 'downloads' | 'bookmarks' | 'extensions'>(null);
+  const [fullPage, setFullPage] = useState<null | 'history' | 'downloads' | 'bookmarks' | 'extensions' | 'performance'>(null);
   const [importSource, setImportSource] = useState('');
   const [importing, setImporting] = useState(false);
   useEffect(() => { if (browser.importResult) setImporting(false); }, [browser.importResult]);
@@ -1149,7 +1150,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // A full page or Settings replaces the view under the omnibox: drop open
   // suggestions on every path that opens one (menu, shortcut, shell).
   useEffect(() => { if (fullPage || settings) setOmniOpen(false); }, [fullPage, settings]);
-  function openFullPage(page: 'history' | 'downloads' | 'bookmarks' | 'extensions') {
+  function openFullPage(page: 'history' | 'downloads' | 'bookmarks' | 'extensions' | 'performance') {
     // From the popover surface the page belongs to the chrome view: ask the
     // shell to close the popover and signal the chrome view instead.
     if (isSurface) { bridge.dispatch({type: 'openPage', page}); return; }
@@ -1170,10 +1171,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (!importSource && browser.importSources?.length) setImportSource(browser.importSources[0].id);
   }, [browser.importSources, importSource]);
 
-  // The shell signals full-page requests dispatched from the popover surface.
+  // The shell signals full-page requests dispatched from the popover surface (tests send them too).
   useEffect(() => {
-    if (!native || isSurface) return;
-    const kinds = ['history', 'downloads', 'bookmarks', 'extensions'] as const;
+    if (isSurface) return;
+    const kinds = ['history', 'downloads', 'bookmarks', 'extensions', 'performance'] as const;
     const handlers = kinds.map(kind => {
       const handler = () => openFullPage(kind);
       window.addEventListener(`browsella-open-${kind}`, handler);
@@ -2278,6 +2279,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <button type="button" role="menuitem" onClick={() => { setShowDownloads(true); setShowMore(false); }}>
           <Download size={14} aria-hidden="true" /> Downloads
         </button>
+        <button type="button" role="menuitem" onClick={() => openFullPage('performance')}>
+          <Gauge size={14} aria-hidden="true" /> Performance
+        </button>
         </>}
       </Glass>}
       {!native && suggestions.length > 0 && !zen && <Glass id="popover-suggestions" className="omnibox-suggestions" variant="regular" role="listbox" aria-label="Omnibox suggestions"
@@ -2585,7 +2589,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             <button type="button" className="settings-back" aria-label="Back to browser" title="Back to browser" onClick={() => setFullPage(null)}>
               <ChevronLeft size={16} aria-hidden="true" /><span>Back</span>
             </button>
-            <h1>{fullPage === 'history' ? 'History' : fullPage === 'downloads' ? 'Downloads' : fullPage === 'bookmarks' ? 'Bookmarks' : 'Extensions'}</h1>
+            <h1>{fullPage === 'history' ? 'History' : fullPage === 'downloads' ? 'Downloads' : fullPage === 'bookmarks' ? 'Bookmarks' : fullPage === 'performance' ? 'Performance' : 'Extensions'}</h1>
           </div>
           {fullPage === 'extensions' && <div className="actions">
             {browser.extensionsDir && <Button size="sm" onClick={() => bridge.dispatch({type: 'openExtensionsDir'})}>Show extensions folder</Button>}
@@ -2597,7 +2601,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             }}>Chrome Web Store</Button>
           </div>}
         </div>
-        {fullPage === 'extensions' ? extensionsSection(false) : <LibraryPage key={fullPage} page={fullPage} browser={browser} bridge={bridge}
+        {fullPage === 'extensions' ? extensionsSection(false) : fullPage === 'performance' ? <PerformancePage bridge={bridge} tabs={browser.tabs} /> : <LibraryPage key={fullPage} page={fullPage} browser={browser} bridge={bridge}
           open={url => { setFullPage(null); navigate(() => bridge.dispatch({type: 'navigate', input: url})); }} copy={copyText}
           confirmAction={confirmAction} armedDelete={armedDelete} armDelete={armDelete}
           isBookmarked={isBookmarked} onToggleBookmark={isStartUrl(active.url) ? undefined : toggleBookmarkActive} />}

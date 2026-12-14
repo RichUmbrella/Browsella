@@ -10,6 +10,7 @@ mod groups;
 mod vault;
 mod pip;
 mod tab_preview;
+mod perf;
 
 /// Unit tests make no direct call into libcef, so --as-needed would drop it and the cef crate's
 /// calls would not link. This reference keeps it.
@@ -1285,6 +1286,8 @@ enum Command {
     CaptureTab,
     /// The hover card picture of tab `id`, as `{"image": data URL or null}`.
     TabPreview { id: i32 },
+    /// The Performance page's figures (it asks every few seconds while open).
+    GetPerformance,
     SetBlocking { enabled: bool },
     SetTabFreezing { minutes: u32 },
     ResolvePermission { id: String, allow: bool },
@@ -2177,7 +2180,7 @@ impl Shell {
                 self.import_browser(&source)?;
             }
             Command::OpenPage { page } => {
-                if !["history", "downloads", "bookmarks", "extensions"].contains(&page.as_str()) { return None; }
+                if !["history", "downloads", "bookmarks", "extensions", "performance"].contains(&page.as_str()) { return None; }
                 let _ = self.set_popover(None);
                 self.chrome_event(&format!("open-{page}"))?;
             }
@@ -2851,6 +2854,10 @@ impl Shell {
             Command::GetPasswords => return Some(self.password_list()),
             Command::RevealPassword { origin, username } => return self.reveal_password(&origin, &username),
             Command::TabPreview { id } => return Some(serde_json::json!({"image": tab_preview::picture(id)}).to_string()),
+            Command::GetPerformance => {
+                let tabs: Vec<_> = self.tabs.iter().filter_map(|t| t.browser()).map(|b| (b.identifier(), b.clone(), tab_freezer::is_frozen(b.identifier()))).collect();
+                return Some(perf::reading(&tabs).to_string());
+            }
             Command::EditPassword { origin, username, new_username, password } => {
                 self.edit_password(&origin, &username, new_username, password)?;
                 return Some(self.password_list());
