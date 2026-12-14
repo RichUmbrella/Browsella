@@ -189,6 +189,9 @@ pub struct Session {
     /// Workspace id per entry of `saved_tab_urls` (`None`: the main one).
     #[serde(default)]
     pub saved_tab_workspaces: Vec<Option<u32>>,
+    /// Split view: the other tab's index in `saved_tab_urls`, and whether it is on the left.
+    #[serde(default)]
+    pub saved_split: Option<(usize, bool)>,
 }
 
 /// A named set of tabs; only one is on screen at a time.
@@ -328,6 +331,7 @@ impl Session {
         let (active, pins) = (session.saved_active_tab, std::mem::take(&mut session.saved_pinned_tabs));
         let groups = std::mem::take(&mut session.saved_tab_groups);
         let spaces = std::mem::take(&mut session.saved_tab_workspaces);
+        let split = session.saved_split.take();
         session.workspaces.truncate(16);
         session.workspaces.retain(|w| w.id != 0);
         for space in &mut session.workspaces { space.name = space.name.trim().chars().take(40).collect(); }
@@ -339,6 +343,7 @@ impl Session {
         for (i, url) in std::mem::take(&mut session.saved_tab_urls).into_iter().enumerate() {
             if url.len() > 8192 || super::web_url(&url).is_none() || urls.len() >= 128 { continue; }
             if i == active { session.saved_active_tab = urls.len(); }
+            if let Some((_, left)) = split.filter(|(at, _)| *at == i && i != active) { session.saved_split = Some((urls.len(), left)); }
             let pinned = pins.contains(&i);
             if pinned { session.saved_pinned_tabs.push(urls.len()); }
             // Pinned tabs are never grouped; unknown group ids are dropped.
@@ -458,10 +463,12 @@ mod tests {
         let mut session = sample();
         session.workspaces = vec![Workspace { id: 0, name: "Main".into() }, Workspace { id: 2, name: " Home ".into() }];
         session.saved_tab_workspaces = vec![Some(2), Some(2), Some(2), Some(9)];
+        session.saved_split = Some((2, true));
         session.save(&path).unwrap();
         let session = Session::open(&path).unwrap();
         assert_eq!(session.workspaces, [Workspace { id: 2, name: "Home".into() }]);
         assert_eq!(session.saved_tab_workspaces, [Some(2), Some(2), None]);
+        assert_eq!(session.saved_split, Some((1, true))); // the bad address before it is gone
         let _ = fs::remove_dir_all(dir);
     }
 }

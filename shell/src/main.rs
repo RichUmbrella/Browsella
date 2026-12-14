@@ -145,7 +145,8 @@ pub(crate) enum Pending {
     AskLeave(i32, leave::Closing),
     /// A clicked link another program handles.
     External(i32, String),
-    FullscreenNotice(i32),
+    /// Shows the full-screen notice, or (false) takes it away.
+    FullscreenNotice(i32, bool),
     /// Every page agreed to the window closing, or one was just let go.
     CloseWindow(leave::Closing),
     /// A tab shows another address: the saved tabs are out of date.
@@ -361,7 +362,12 @@ fn place_popup_cards(window: &Window, raise: bool) {
 wrap_task! {
     // Posted once the window has filled the screen: the card is placed on the page.
     struct NoticeFullscreen { id: i32 }
-    impl Task { fn execute(&self) { defer(Pending::FullscreenNotice(self.id)); } }
+    impl Task { fn execute(&self) { defer(Pending::FullscreenNotice(self.id, true)); } }
+}
+
+wrap_task! {
+    struct EndNotice { id: i32 }
+    impl Task { fn execute(&self) { defer(Pending::FullscreenNotice(self.id, false)); } }
 }
 
 wrap_task! {
@@ -691,11 +697,17 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             shell.leave_page_fullscreen();
             asks::external(&browser, &site, url);
         }
-        Pending::FullscreenNotice(id) => {
+        Pending::FullscreenNotice(id, false) => if asks::fullscreen_notice() && asks::tab() == Some(id) { let _ = shell.set_popover(None); },
+        Pending::FullscreenNotice(id, true) => {
             if shell.page_fullscreen.get().is_none_or(|(tab, _)| tab != id) { return; }
-            let site = shell.tab_index(id).and_then(|i| shell.tabs[i].browser()).and_then(|b| b.main_frame())
+            // The Chrome-style first tab shows Chromium's own notice.
+            let site = shell.tab_index(id).filter(|&i| shell.tabs[i].runtime_style() != RuntimeStyle::CHROME)
+                .and_then(|i| shell.tabs[i].browser()).and_then(|b| b.main_frame())
                 .and_then(|frame| web_url(&CefString::from(&frame.url()).to_string())).and_then(|url| url.host_str().map(str::to_owned));
-            if let Some(site) = site { asks::fullscreen(id, &site); }
+            if let Some(site) = site {
+                asks::fullscreen(id, &site);
+                post_delayed_task(ThreadId::UI, Some(&mut EndNotice::new(id)), 5000);
+            }
         }
         Pending::AskLeave(leave::DOWNLOADS, closing) => {
             let Some(tab) = shell.tabs.get(shell.active).and_then(|tab| tab.browser()) else { return };
@@ -3382,6 +3394,7 @@ impl Shell {
         let mut saved_tab_urls: Vec<String> = Vec::new();
         let mut saved_active_tab = 0usize;
         let mut saved_from: Vec<usize> = Vec::new();
+        let mut saved_split = None;
         let mut saved_pinned_tabs: Vec<usize> = Vec::new();
         let mut saved_tab_groups: Vec<Option<u32>> = Vec::new();
         let mut saved_tab_workspaces: Vec<Option<u32>> = Vec::new();
@@ -3404,6 +3417,11 @@ impl Shell {
             saved_active_tab = (0..saved_from.len()).filter(|&k| saved_tab_workspaces[k].unwrap_or(0) == self.workspace.get())
                 .min_by_key(|&k| saved_from[k].abs_diff(self.active)).unwrap_or(0);
         }
+        else if let Some(partner) = self.split_shown().and_then(|id| self.tab_index(id)).and_then(|i| saved_from.iter().position(|&k| k == i)) {
+            let active = self.tabs[self.active].browser().map(|b| b.identifier());
+            // Without a chosen side, the earlier tab is on the left (see `layout_views`).
+            saved_split = Some((partner, self.split_left.map_or(partner < saved_active_tab, |left| Some(left) != active)));
+        }
         if saved_active_tab >= saved_tab_urls.len() { saved_active_tab = 0; }
         // Preserve the restore basis when this session never touched tabs
         // (e.g. a racing second instance that singleton-forwarded out).
@@ -3415,6 +3433,7 @@ impl Shell {
                     saved_pinned_tabs = saved.saved_pinned_tabs.clone();
                     saved_tab_groups = saved.saved_tab_groups.clone();
                     saved_tab_workspaces = saved.saved_tab_workspaces.clone();
+                    saved_split = saved.saved_split;
                 }
             }
         }
@@ -3433,7 +3452,7 @@ impl Shell {
                 && saved.site_permissions == self.site_permissions && saved.restore_tabs == self.restore_tabs && saved.auto_update == self.auto_update
                 && saved.saved_tab_urls == saved_tab_urls && saved.saved_active_tab == saved_active_tab
                 && saved.saved_pinned_tabs == saved_pinned_tabs && saved.saved_tab_groups == saved_tab_groups
-                && saved.saved_tab_workspaces == saved_tab_workspaces && saved.workspaces == self.workspaces
+                && saved.saved_tab_workspaces == saved_tab_workspaces && saved.saved_split == saved_split && saved.workspaces == self.workspaces
                 && (saved.tab_groups == self.groups || !self.tabs_dirty.get()) && !self.unsaved {
                 return;
             }
@@ -3468,7 +3487,7 @@ impl Shell {
             saved_active_tab,
             saved_pinned_tabs,
             tab_groups: if self.tabs_dirty.get() { self.groups.clone() } else { self.saved_session.as_ref().map_or_else(Vec::new, |s| s.tab_groups.clone()) },
-            saved_tab_groups, workspaces: self.workspaces.clone(), saved_tab_workspaces };
+            saved_tab_groups, workspaces: self.workspaces.clone(), saved_tab_workspaces, saved_split };
         let write = { let next = next.clone(); move || next.save(&path).inspect_err(|error| eprintln!("Unable to save Browsella session: {error}")).is_ok() };
         if force { self.unsaved = !write(); } else { self.saving = Some(std::thread::spawn(write)); self.unsaved = false; }
         // After a failure (a full disk can clear) the stamp spaces the retries.
@@ -4029,6 +4048,11 @@ wrap_window_delegate! {
             }
             for (i, space) in restored.filter(|_| restores).map_or(&[][..], |s| &s.saved_tab_workspaces[..]).iter().enumerate() {
                 if let (Some(space), Some(browser)) = (space, shell.tabs.get(i).and_then(|t| t.browser())) { shell.tab_workspace.insert(browser.identifier(), *space); }
+            }
+            if let Some((partner, left)) = restored.filter(|_| restores).and_then(|s| s.saved_split) {
+                let id = |i: usize| shell.tabs.get(i).and_then(|t| t.browser()).map(|b| b.identifier());
+                let (partner, active) = (id(partner), id(shell.active));
+                if partner.is_some() && partner != active { (shell.split_id, shell.split_left) = (partner, if left { partner } else { active }); }
             }
             shell.prune_groups();
             shell.ensure_chrome_overlay();

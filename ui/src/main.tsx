@@ -880,7 +880,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (isSurface) return;
     if (!isStartUrl(active.url)) {
       // Started with a web address: the start page before it focused the address bar, and suggestions would open.
-      if (focusedByStart.current && !addressTyped.current && document.activeElement === address.current) address.current?.blur();
+      if (focusedByStart.current && !addressTyped.current) {
+        if (document.activeElement === address.current) address.current?.blur();
+        // The page is what Browsella started on: it gets the keyboard.
+        if (native) { bridge.dispatch({type: 'chromeFocus', owned: false}); bridge.dispatch({type: 'activate', id: active.id}); }
+      }
       focusedByStart.current = false;
       return;
     }

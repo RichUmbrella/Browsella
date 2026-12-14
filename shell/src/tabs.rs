@@ -349,8 +349,6 @@ impl Shell {
         self.tabs_dirty.set(true);
     }
 
-    /// Page video fullscreen follows the page: the window enters fullscreen
-    /// with it and leaves it again on exit (unless it was fullscreen before).
     /// No card can show over a full-screen page: end it before asking something.
     pub(super) fn leave_page_fullscreen(&mut self) {
         let Some((id, _)) = self.page_fullscreen.get() else { return };
@@ -359,6 +357,8 @@ impl Shell {
         if let Some(host) = host { host.exit_fullscreen(1); }
     }
 
+    /// Page video fullscreen follows the page: the window enters fullscreen
+    /// with it and leaves it again on exit (unless it was fullscreen before).
     pub(super) fn set_page_fullscreen(&mut self, id: i32, on: bool) {
         match (on, self.page_fullscreen.get()) {
             (true, None) => {
