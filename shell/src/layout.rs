@@ -33,8 +33,8 @@ fn corner_script(colors: &[String; 4], hairline: bool) -> String {
     let edge = if hairline { "'+'color-mix(in srgb,black 20%,'+c+') '+(r-1.5)+'px,color-mix(in srgb,black 20%,'+c+') '+(r-.5)+'px,'+c+' '+r+'px" } else { "'+c+' '+r+'px" };
     format!("(()=>{{const s={spec},r={PAGE_CORNER_RADIUS};let h=document.getElementById('__browsella_corners');\
 if(!s.some(Boolean)){{if(h)h.remove();return}}\
-if(!h){{h=document.createElement('div');h.id='__browsella_corners';h.attachShadow({{mode:'open'}});document.documentElement.appendChild(h)}}\
-h.style.cssText='all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;contain:strict';\
+if(!h){{h=document.createElement('browsella-corners');h.id='__browsella_corners';h.attachShadow({{mode:'open'}});document.documentElement.appendChild(h)}}\
+h.style.cssText='display:block;position:fixed;inset:0;margin:0;padding:0;border:0;background:none;opacity:1;transform:none;filter:none;pointer-events:none;z-index:2147483647;contain:strict';\
 const p=[['top:0;left:0','100% 100%'],['top:0;right:0','0 100%'],['bottom:0;left:0','100% 0'],['bottom:0;right:0','0 0']];\
 h.shadowRoot.replaceChildren(...s.map((c,i)=>{{const d=document.createElement('div');if(c)d.style.cssText='position:absolute;width:'+r+'px;height:'+r+'px;'+p[i][0]+';background:radial-gradient(circle at '+p[i][1]+',transparent '+(r-{fade})+'px,{edge})';return d}}))}})()", fade = if hairline { 2.25 } else { 0.75 })
 }
@@ -163,6 +163,7 @@ impl Shell {
                 if let Some(cell) = self.tab_visible.get(i) { cell.set(0); }
             }
         }
+        super::devtools_dock::begin();
         for (i, overlay) in self.tab_overlays.iter().enumerate() {
             let Some(overlay) = overlay else { continue };
             let visible = visible_idx.contains(&i);
@@ -190,6 +191,10 @@ impl Shell {
                     }
                 }
                 let w = w.max(1);
+                // Docked developer tools take the bottom of their tab's page area.
+                let dock = self.tabs[i].browser().and_then(|b| super::devtools_dock::height(b.identifier(), ch)).unwrap_or(0);
+                let ch = (ch - dock).max(1);
+                if dock > 0 { super::devtools_dock::place(Rect { x, y: header_h + ch + 2, width: w, height: dock - 2 }); }
                 let key = rect_key(x, header_h, w, ch);
                 let prev = self.tab_rects.get(i).map(|cell| cell.get());
                 // Deadband: never resize the native surface for a <=1px
@@ -219,6 +224,7 @@ impl Shell {
                 if visible { if let Some(b) = self.tabs[i].browser() { schedule_page_corners(b.identifier()); } }
             }
         }
+        super::devtools_dock::finish(relayout);
         // Over the tabs, under menus.
         place_popup_cards(&self.window, relayout);
         let page = self.tab_overlays.get(self.active).and_then(Option::as_ref).map(OverlayController::bounds);

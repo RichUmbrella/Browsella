@@ -176,6 +176,7 @@ impl Shell {
         let browser = view.browser()?;
         let id = browser.identifier();
         if reader_view::open_tab() == Some(id) { reader_view::close(); }
+        super::devtools_dock::tab_closed(id);
         LOAD_FAILED.with_borrow_mut(|failed| { failed.remove(&id); });
         content_requests::clear_error(id);
         content_requests::clear_crashed(id);

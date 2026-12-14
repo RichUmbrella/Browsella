@@ -22,6 +22,7 @@ mod state;
 mod privacy;
 mod updater;
 mod reader_view;
+mod devtools_dock;
 mod window_shape;
 mod network_blocker;
 mod tab_freezer;
@@ -1173,9 +1174,12 @@ wrap_render_process_handler! {
                     frame.execute_java_script(Some(&script.as_str().into()), None, 0);
                 }
             }
-            if f.as_deref().is_some_and(ui_frame) {
+            // Our docked DevTools: the frontend's embedder bridge (the browser side answers only its own view).
+            let devtools = f.as_deref().filter(|f| f.is_main() != 0 && CefString::from(&f.url()).to_string().starts_with(devtools_dock::FRONTEND)).cloned();
+            if f.as_deref().is_some_and(ui_frame) || devtools.is_some() {
                 self.router.on_context_created(b.cloned(), f.cloned(), c.cloned());
             }
+            if let Some(frame) = devtools { frame.execute_java_script(Some(&devtools_dock::HOST_SCRIPT.into()), None, 0); }
         }
         fn on_context_released(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, c: Option<&mut V8Context>) {
             self.router.on_context_released(b.cloned(), f.cloned(), c.cloned());
@@ -2499,6 +2503,9 @@ impl Shell {
         for (command, key, shift) in ZOOM_ACCELS { self.window.set_accelerator(command, key, shift as i32, 1, 0, 1); }
         // Ctrl+1..8: that tab; Ctrl+9: the last tab (as in Chrome).
         for n in 0..9 { self.window.set_accelerator(40 + n, 0x31 + n, 0, 1, 0, 1); }
+        // Developer tools: F12 and Ctrl+Shift+I, as in Chrome.
+        self.window.set_accelerator(50, 0x7B, 0, 0, 0, 1);
+        self.window.set_accelerator(51, 0x49, 1, 1, 0, 1);
     }
 
     fn dispatch(&mut self, command: Command) -> Option<String> {
@@ -4290,6 +4297,11 @@ wrap_window_delegate! {
                 drain_pending();
                 return 1;
             }
+            if command == 50 || command == 51 {
+                let page = SHELL.with_borrow(|slot| slot.as_ref().and_then(|shell| shell.tabs.get(shell.active)?.browser()));
+                if let Some(page) = page { devtools_dock::toggle(&page, None); }
+                return 1;
+            }
             if (30..=36).contains(&command) {
                 // Same steps as the zoom pill (10%), whatever has focus.
                 SHELL.with_borrow_mut(|slot| {
@@ -4694,7 +4706,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exit = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if exit >= 0 { std::process::exit(exit); }
     let profile = profile.ok_or("Missing browser profile")?;
-    if !private { network_blocker::configure(profile.clone()); tab_freezer::configure(profile.clone()); content_requests::configure(profile.clone()); }
+    if !private { network_blocker::configure(profile.clone()); tab_freezer::configure(profile.clone()); content_requests::configure(profile.clone()); devtools_dock::configure(profile.clone()); }
     let settings = Settings {
         root_cache_path: profile.to_string_lossy().as_ref().into(),
         cache_path: if private { CefString::default() } else { profile.to_string_lossy().as_ref().into() },

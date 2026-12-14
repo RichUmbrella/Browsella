@@ -1260,10 +1260,7 @@ wrap_context_menu_handler! {
                     host.start_download(Some(&image.as_str().into()));
                 } }
                 CTX_INSPECT => {
-                    if let Some(host) = browser.and_then(|b| b.host()) {
-                        let at = Point { x: params.xcoord(), y: params.ycoord() };
-                        host.show_dev_tools(None, None, None, Some(&at));
-                    }
+                    if let Some(b) = browser { super::devtools_dock::toggle(b, Some((params.xcoord(), params.ycoord()))); }
                 }
                 _ => return 0,
             }
