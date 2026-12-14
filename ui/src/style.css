@@ -291,6 +291,8 @@ html[data-theme] .browser.native[data-sidebar="true"] { background: var(--surfac
 .sidebar .tab-pin.pinned { color: var(--accent); }
 .vertical { flex-direction: column; align-items: stretch; }
 .vertical.tabs { overflow: visible; }
+/* The sidebar list scrolls on its own, so its head and the collapse button stay put. */
+.sidebar .vertical.tabs { overflow-x: hidden; overflow-y: auto; }
 .vertical .tab { justify-content: space-between; max-width: none; }
 .vertical .tab > button:first-child { flex: 1; min-width: 0; }
 .page { flex: 1; min-width: 0; border-radius: var(--r-card) var(--r-card) 0 0; padding: 40px clamp(18px,calc(7 * var(--vw)),85px); }
@@ -2156,3 +2158,19 @@ form.bookmark-edit-main .bookmark-edit-actions { grid-column: 3; grid-row: 1; }
 .glass-select-list [role="option"] { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: start; cursor: pointer; }
 .glass-select-list [role="option"]:hover, .glass-select-list [role="option"]:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); outline: none; }
 .glass-select-list [role="option"] svg { width: 14px; height: 14px; }
+
+/* Sidebar: collapse to icons (same rail as narrow windows) and a drag edge */
+html body .browser .sidebar.rail { width: 52px; min-width: 52px; max-width: 52px; padding: 4px; }
+html body .sidebar.rail :is(.tab-label, .tab-close, .tab-pin, .sidebar-label, .sidebar-count) { display: none; }
+html body .sidebar.rail .sidebar-head { justify-content: center; padding: 4px 0; }
+html body .sidebar.rail .sidebar-head .sidebar-add { margin-left: 0; }
+html body .sidebar.rail .tab { justify-content: center; padding: 0; min-height: 44px; }
+html body .sidebar.rail .tab > button { justify-content: center; padding: 0; width: 100%; }
+.sidebar-rail-toggle { margin-top: auto; align-self: flex-start; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 50%; background: transparent; color: var(--lg-foreground); opacity: .75; cursor: pointer; }
+.sidebar.rail .sidebar-rail-toggle { align-self: center; }
+.sidebar-rail-toggle:hover { opacity: 1; background: color-mix(in srgb, var(--lg-foreground) 7%, transparent); }
+.sidebar-rail-toggle svg { width: 16px; height: 16px; }
+/* !important: the wallpaper rule makes every sidebar child position: relative. */
+.sidebar-resize { position: absolute !important; top: 0; bottom: 0; right: 0; width: 5px; cursor: col-resize; z-index: 2; touch-action: none; }
+.sidebar-resize:hover, .sidebar-resize:focus-visible { background: color-mix(in srgb, var(--accent, currentColor) 45%, transparent); outline: none; }
+@media (max-width: 1048px) { .sidebar-resize, .sidebar-rail-toggle { display: none; } }

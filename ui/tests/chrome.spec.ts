@@ -410,3 +410,29 @@ test('colour fields stay in the page: sliders and hex code set the accent', asyn
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
 });
+
+test('sidebar: drag its edge to resize, collapse to icons and back', async ({page}) => {
+  await page.setViewportSize({width: 1400, height: 800});
+  await page.goto('/');
+  await page.evaluate(() => { localStorage.setItem('layout', 'sidebar'); localStorage.removeItem('sidebar-rail'); });
+  await page.reload();
+  const sidebar = page.getByRole('complementary', {name: 'Sidebar'});
+  const edge = sidebar.getByRole('separator', {name: 'Sidebar width'});
+  const before = (await sidebar.boundingBox())!.width;
+  const at = (await edge.boundingBox())!;
+  await page.mouse.move(at.x + at.width / 2, at.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 60, at.y + 200, {steps: 5});
+  await page.mouse.up();
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeGreaterThan(before + 30);
+  await edge.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(edge).toHaveAttribute('aria-valuenow', /\d+/);
+  await sidebar.getByRole('button', {name: 'Collapse sidebar to icons'}).click();
+  await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBeLessThan(80);
+  await expect(sidebar.getByRole('separator')).toHaveCount(0);
+  await page.reload();
+  await expect(sidebar.getByRole('button', {name: 'Expand sidebar'})).toBeVisible();
+  await sidebar.getByRole('button', {name: 'Expand sidebar'}).click();
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeGreaterThan(before + 20);
+});

@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { ReactNode } from 'react';
-import { Plus } from 'lucide-react';
+import { PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react';
+import { uiZoom } from './glass-select';
 
 /** The tab sidebar's frame. `onClosed` runs once the closing animation has played. */
-export function Sidebar({opening, closing, onClosed, count, newTab, backdrop, children}: {
+export const SIDEBAR_MIN = 200, SIDEBAR_MAX = 330;
+
+/** The tab sidebar's frame. `onClosed` runs once the closing animation has played.
+ *  `rail` shows icons only; `onWidth` takes the width the edge handle is dragged to. */
+export function Sidebar({opening, closing, onClosed, count, newTab, backdrop, children, rail, onRail, width, onWidth}: {
   opening: boolean; closing: boolean; onClosed: () => void; count: number; newTab: () => void; backdrop: ReactNode; children: ReactNode;
+  rail: boolean; onRail: (rail: boolean) => void; width: number; onWidth: (width: number) => void;
 }) {
-  return <aside className={`sidebar${opening ? ' opening' : ''}${closing ? ' closing' : ''}`} aria-label="Sidebar"
+  const clamp = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)));
+  return <aside className={`sidebar${opening ? ' opening' : ''}${closing ? ' closing' : ''}${rail ? ' rail' : ''}`} aria-label="Sidebar"
   onAnimationEnd={event => {
     if (event.target !== event.currentTarget) return;
     // Defer unmount by one frame so the final animation frame presents
@@ -23,5 +30,27 @@ export function Sidebar({opening, closing, onClosed, count, newTab, backdrop, ch
     <button type="button" className="sidebar-add sidebar-newtab" aria-label="New tab" title="New tab" onClick={newTab}><Plus aria-hidden="true" /></button>
   </div>
   {children}
+  <button type="button" className="sidebar-rail-toggle" aria-pressed={rail} aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar to icons'}
+    title={rail ? 'Expand sidebar' : 'Collapse to icons'} onClick={() => onRail(!rail)}>
+    {rail ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+  </button>
+  {!rail && <div className="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="Sidebar width" tabIndex={0}
+    aria-valuemin={SIDEBAR_MIN} aria-valuemax={SIDEBAR_MAX} aria-valuenow={width}
+    onKeyDown={event => {
+      const step = {ArrowLeft: -8, ArrowRight: 8}[event.key];
+      if (step) { event.preventDefault(); onWidth(clamp(width + step)); }
+    }}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const handle = event.currentTarget;
+      const left = handle.parentElement!.getBoundingClientRect().left;
+      handle.setPointerCapture(event.pointerId);
+      const move = (e: PointerEvent) => onWidth(clamp((e.clientX - left) / uiZoom()));
+      const up = () => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); handle.removeEventListener('pointercancel', up); };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+      handle.addEventListener('pointercancel', up);
+    }} />}
 </aside>;
 }

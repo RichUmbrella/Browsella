@@ -158,6 +158,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   });
   const [reduced, setReduced] = useState(() => localStorage.getItem('reduce-glass') === 'true');
   const [sidebar, setSidebar] = useState(() => localStorage.getItem('sidebar-tabs') === 'true');
+  const [sidebarRail, setSidebarRail] = useState(() => localStorage.getItem('sidebar-rail') === 'true');
   // Animated sidebar presence: mounted stays true through the close
   // transition so width can animate to 0 while fit() reports the
   // measured width each frame (shell inset follows in sync).
@@ -453,7 +454,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const imgSize = background.mode === 'image' ? [3840, 2160] as const
       : background.mode === 'custom' ? customImgSize : null;
     if (!imgSize || headerH <= 0 || windowSize.width <= 0 || windowSize.height <= headerH) return;
-    const settledSideW = !zen && (sidebar || layout === 'sidebar') ? appearance.ui.sidebarWidth : 0;
+    const settledSideW = !zen && (sidebar || layout === 'sidebar') ? (sidebarRail ? 52 : appearance.ui.sidebarWidth) : 0;
     const boxW = windowSize.width - settledSideW + 64;
     const boxH = windowSize.height - headerH + 64;
     if (boxW <= 0 || boxH <= 0) return;
@@ -469,7 +470,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (key === lastStartGeom.current) return;
     lastStartGeom.current = key;
     bridge.dispatch({type: 'setStartGeometry', size, position});
-  }, [native, isSurface, bridge, background, customBackground, customImgSize, windowSize, headerH, zen, sidebar, layout, appearance.ui.sidebarWidth]);
+  }, [native, isSurface, bridge, background, customBackground, customImgSize, windowSize, headerH, zen, sidebar, layout, appearance.ui.sidebarWidth, sidebarRail]);
   // The shell shows its first tab on the first measurement. Send it before
   // passive effects enqueue state polls and preference updates.
   useLayoutEffect(() => {
@@ -543,7 +544,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // between the sliding sidebar edge and the already-inset page;
       // during closing the expanded page covers the collapsing sidebar.
       // At 760px or below the sidebar is a 52px icon rail (spec section 5).
-      const targetVar = matchMedia(`(max-width: ${760 * UI_SCALE}px)`).matches ? 52 * UI_SCALE
+      const targetVar = matchMedia(`(max-width: ${760 * UI_SCALE}px)`).matches || document.querySelector('.sidebar.rail') ? 52 * UI_SCALE
         : (parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-w')) * UI_SCALE) || sidebarWidth;
       const dispatchWidth = !zen && (sidebar || layout === 'sidebar') ? Math.round(targetVar) : 0;
       bridge.dispatch({type: 'resize', height, overlayHeight: tallPage ? height : overlayHeight,
@@ -565,7 +566,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     mutation.observe(root, {childList: true, subtree: true});
     return () => { observer.disconnect(); mutation.disconnect(); };
   }, [settings, fullPage, zen, native, isSurface, bridge, omniOpen,
-    sidebar, sidebarMounted, layout, browser.tabs, browser.activeId]);
+    sidebar, sidebarMounted, sidebarRail, layout, browser.tabs, browser.activeId]);
 
   // Popovers are separate native views: publish which one is open and mirror
   // kinds the shell switches (header buttons, History inside the menu).
@@ -1911,7 +1912,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   return <div className={native ? 'browser native' : 'browser'} data-reduced={reduced} data-layout={layout} data-zen={zen} data-wallpaper={photoGlass ? 'true' : undefined} data-sidebar={sidebarMounted && !zen ? 'true' : undefined}>
     {zen && <button type="button" className="zen-exit" aria-label="Exit Zen mode" onClick={() => { setZen(false); localStorage.setItem('zen', 'false'); }}>Exit Zen</button>}
     {sidebarMounted && !zen && !appMode && <Sidebar opening={sidebarOpening} closing={sidebarClosing} count={orderedTabs.length} newTab={newTab}
-      onClosed={() => { setSidebarMounted(false); setSidebarClosing(false); }} backdrop={photoGlass && wallStrip(true)}>{tabs(true)}</Sidebar>}
+      onClosed={() => { setSidebarMounted(false); setSidebarClosing(false); }} backdrop={photoGlass && wallStrip(true)}
+      rail={sidebarRail} onRail={next => { setSidebarRail(next); localStorage.setItem('sidebar-rail', String(next)); }}
+      width={appearance.ui.sidebarWidth} onWidth={sidebarWidth => setAppearance(current => ({...current, ui: {...current.ui, sidebarWidth}}))}>{tabs(true)}</Sidebar>}
     <div className="main-col">
     <header className="chrome">
       {photoGlass && wallStrip()}
