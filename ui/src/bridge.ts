@@ -23,6 +23,16 @@ export interface Tab {
   failedUrl?: string | null;
   /** The page's process ended; it shows its last picture until reloaded. */
   crashed?: boolean;
+  /** Id of the tab group this tab is in. */
+  group?: number | null;
+}
+
+export const GROUP_COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'] as const;
+export interface TabGroup {
+  id: number;
+  name: string;
+  color: typeof GROUP_COLORS[number];
+  collapsed: boolean;
 }
 
 export interface Bookmark {
@@ -59,6 +69,7 @@ export interface ExtensionInstallProgress {
 
 export interface BrowserState {
   tabs: readonly Tab[];
+  groups?: readonly TabGroup[];
   activeId: number;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -145,6 +156,12 @@ export type BrowserCommand =
   | { type: 'focusFind' }
   | { type: 'toggleSidebar' }
   | { type: 'moveTab'; id: number; to: number }
+  | { type: 'closeActive' }
+  | { type: 'newGroup'; id: number }
+  | { type: 'setGroup'; id: number; group?: number }
+  | { type: 'updateGroup'; group: number; name?: string; color?: TabGroup['color']; collapsed?: boolean }
+  | { type: 'ungroup' | 'closeGroup'; group: number }
+  | { type: 'moveGroup'; group: number; to: number }
   | { type: 'openSettings'; section?: string }
   | { type: 'installWebStoreExtension'; id: string }
   | { type: 'setZoom'; percent: number }

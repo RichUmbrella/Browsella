@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
 import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
-import type { Ask, BrowserBridge, PopoverKind, Tab } from './bridge';
+import { GROUP_COLORS, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
 import { createMockBridge } from './mock';
@@ -22,7 +22,7 @@ import { AskCard } from './ask';
 import { DownloadActions, dlStateLabel } from './download-row';
 import { LibraryPage } from './library-pages';
 import { Sidebar } from './sidebar';
-import { TabStrip, isStartUrl, tabLabel } from './tab-strip';
+import { TabStrip, groupLabel, isStartUrl, tabLabel } from './tab-strip';
 import 'glisse/styles.css';
 import './style.css';
 
@@ -709,7 +709,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (!isSurface) requestAnimationFrame(() => address.current?.focus());
   }
   function closeActive() {
-    navigate(() => bridge.dispatch({type: 'close', id: active.id}));
+    navigate(() => bridge.dispatch({type: 'closeActive'}));
   }
   function cycleTabs(direction: 'next' | 'prev') {
     navigate(() => bridge.dispatch({type: 'cycle', direction}));
@@ -1074,7 +1074,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     setTabMenuId(tab.id);
     setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
   }
-  const tabs = (inSidebar = false) => <TabStrip inSidebar={inSidebar} tabs={orderedTabs} allTabs={browser.tabs} activeId={active.id}
+  const tabs = (inSidebar = false) => <TabStrip inSidebar={inSidebar} tabs={orderedTabs} allTabs={browser.tabs} groups={browser.groups} activeId={active.id}
     splitId={browser.splitId} native={native} bridge={bridge} navigate={navigate} pinTab={pinTab}
     onMenu={(tab, rect) => openTabMenu(tab, rect, inSidebar)} closeMenu={() => setTabMenuId(null)} />;
 
@@ -2323,6 +2323,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <button type="button" role="menuitem" onClick={() => { navigate(() => bridge.dispatch({type: 'duplicateTab', id: menuTab.id})); closeTabMenu(); }}>
           Duplicate tab
         </button>
+        {!menuTab.pinned && <TabGroupMenu tab={menuTab} groups={browser.groups ?? []} bridge={bridge} close={() => closeTabMenu(true)} />}
         {native && menuTab.id !== active.id && <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'splitView', id: menuTab.id}); closeTabMenu(); }}>
           {browser.splitId === menuTab.id ? 'Unsplit tab' : 'Split with active tab'}
         </button>}
@@ -2648,3 +2649,34 @@ bindGlisseTheme();
 if (native) noPageMenu();
 createRoot(document.getElementById('root')!).render(
   <App bridge={native ? createCefBridge() : createMockBridge()} native={native} surface={surface} />);
+
+/** The tab menu's group part: join a group, or name, colour and manage the tab's own. */
+function TabGroupMenu({tab, groups, bridge, close}: {tab: Tab; groups: readonly TabGroup[]; bridge: BrowserBridge; close: () => void}) {
+  const group = groups.find(g => g.id === tab.group);
+  if (!group) return <div className="tab-menu-group">
+    {/* Stays open: the new group's name field appears here. */}
+    <button type="button" role="menuitem" onClick={() => bridge.dispatch({type: 'newGroup', id: tab.id})}>Add to new group</button>
+    {groups.slice(0, 8).map(g => <button key={g.id} type="button" role="menuitem" className="tab-menu-join" data-color={g.color}
+      onClick={() => { bridge.dispatch({type: 'setGroup', id: tab.id, group: g.id}); close(); }}>
+      <span className="tab-group-dot" aria-hidden="true" />Add to {groupLabel(g)}
+    </button>)}
+  </div>;
+  const rename = (name: string) => { if (name.trim() !== group.name) bridge.dispatch({type: 'updateGroup', group: group.id, name}); };
+  return <div className="tab-menu-group tab-group-editor" data-color={group.color}>
+    <input key={group.id} className="tab-group-input" aria-label="Group name" placeholder="Name this group" maxLength={40}
+      defaultValue={group.name} autoFocus={!group.name} spellCheck={false}
+      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); rename(event.currentTarget.value); close(); } }}
+      onBlur={event => rename(event.currentTarget.value)} />
+    <div className="tab-group-colors" role="radiogroup" aria-label="Group colour">
+      {GROUP_COLORS.map(color => <button key={color} type="button" role="radio" className="tab-group-swatch" data-color={color}
+        aria-checked={group.color === color} aria-label={color[0].toUpperCase() + color.slice(1)} title={color[0].toUpperCase() + color.slice(1)}
+        onClick={() => bridge.dispatch({type: 'updateGroup', group: group.id, color})} />)}
+    </div>
+    <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'updateGroup', group: group.id, collapsed: !group.collapsed}); close(); }}>
+      {group.collapsed ? 'Expand group' : 'Collapse group'}
+    </button>
+    <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'setGroup', id: tab.id}); close(); }}>Remove from group</button>
+    <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'ungroup', group: group.id}); close(); }}>Ungroup</button>
+    <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'closeGroup', group: group.id}); close(); }}>Close group</button>
+  </div>;
+}

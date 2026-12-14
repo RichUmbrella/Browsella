@@ -234,6 +234,7 @@ impl Shell {
         page_traits::forget(id);
         leave::forget(id);
         self.pinned.remove(&id);
+        if self.tab_group.remove(&id).is_some() { self.prune_groups(); }
         self.openers.remove(&id);
         self.mru.retain(|t| *t != id);
         if self.split_id == Some(id) { self.split_id = None; self.split_left = None; }

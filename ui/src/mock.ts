@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { BrowserBridge, BrowserState } from './bridge';
+import { GROUP_COLORS, type BrowserBridge, type BrowserState, type TabGroup } from './bridge';
 
 const articleUrl = 'https://fieldnotes.example/the-tidal-forest';
 const article = `<html lang="en"><head><title>The tidal forest</title></head><body><article>
@@ -14,16 +14,25 @@ export function createMockBridge(): BrowserBridge {
   let nextId = 3;
   let activeId = 2;
   let tabs = [
-    {id: 1, entries: ['browsella://start'], index: 0, pinned: false, muted: false},
-    {id: 2, entries: [articleUrl], index: 0, pinned: false, muted: false},
+    {id: 1, entries: ['browsella://start'], index: 0, pinned: false, muted: false, group: null as number | null},
+    {id: 2, entries: [articleUrl], index: 0, pinned: false, muted: false, group: null as number | null},
   ];
+  let groups: TabGroup[] = [];
+  // Like the shell: empty groups go, a group's tabs stay together after its first tab.
+  const tidy = () => {
+    groups = groups.filter(g => tabs.some(t => t.group === g.id));
+    const order: typeof tabs = [];
+    for (const tab of tabs) if (!order.includes(tab)) order.push(...(tab.group == null ? [tab] : tabs.filter(t => t.group === tab.group)));
+    tabs = order;
+  };
   let closedTabs: string[] = [];
   let bookmarks: { url: string; title: string }[] = [];
   const listeners = new Set<() => void>();
   const active = () => tabs.find(tab => tab.id === activeId)!;
   const currentUrl = () => active().entries[active().index];
   const snapshot = (): BrowserState => ({
-    tabs: tabs.map(tab => ({id: tab.id, url: tab.entries[tab.index], pinned: tab.pinned, muted: tab.muted})),
+    tabs: tabs.map(tab => ({id: tab.id, url: tab.entries[tab.index], pinned: tab.pinned, muted: tab.muted, group: tab.group})),
+    groups: groups.map(g => ({...g})),
     activeId,
     downloadsDir,
     bookmarks: [...bookmarks],
@@ -48,7 +57,7 @@ export function createMockBridge(): BrowserBridge {
       switch (command.type) {
         case 'newTab':
           activeId = nextId++;
-          tabs.push({id: activeId, entries: ['browsella://start'], index: 0, pinned: false, muted: false});
+          tabs.push({id: activeId, entries: ['browsella://start'], index: 0, pinned: false, muted: false, group: null});
           break;
         case 'activate':
           if (tabs.some(item => item.id === command.id)) activeId = command.id;
@@ -61,9 +70,10 @@ export function createMockBridge(): BrowserBridge {
           if (url && !url.startsWith('browsella://') && url !== 'about:blank') closedTabs.push(url);
           tabs = tabs.filter(item => item.id !== command.id);
           if (tabs.length === 0) {
-            tabs.push({id: nextId++, entries: ['browsella://start'], index: 0, pinned: false, muted: false});
+            tabs.push({id: nextId++, entries: ['browsella://start'], index: 0, pinned: false, muted: false, group: null});
           }
           if (activeId === command.id) activeId = tabs[Math.min(index, tabs.length - 1)].id;
+          tidy();
           break;
         }
         case 'reopenClosedTab': {
@@ -71,7 +81,7 @@ export function createMockBridge(): BrowserBridge {
           if (!url) return;
           const id = nextId++;
           const index = tabs.findIndex(item => item.id === activeId);
-          tabs.splice(index + 1, 0, {id, entries: [url], index: 0, pinned: false, muted: false});
+          tabs.splice(index + 1, 0, {id, entries: [url], index: 0, pinned: false, muted: false, group: null});
           activeId = id;
           break;
         }
@@ -80,7 +90,7 @@ export function createMockBridge(): BrowserBridge {
           if (index === -1) return;
           const src = tabs[index];
           const id = nextId++;
-          tabs.splice(index + 1, 0, {id, entries: [src.entries[src.index]], index: 0, pinned: false, muted: false});
+          tabs.splice(index + 1, 0, {id, entries: [src.entries[src.index]], index: 0, pinned: false, muted: false, group: null});
           activeId = id;
           break;
         }
@@ -117,7 +127,7 @@ export function createMockBridge(): BrowserBridge {
         case 'newTabAt': {
           const id = nextId++;
           const index = tabs.findIndex(item => item.id === activeId);
-          tabs.splice(index + 1, 0, {id, entries: ['browsella://start'], index: 0, pinned: false, muted: false});
+          tabs.splice(index + 1, 0, {id, entries: ['browsella://start'], index: 0, pinned: false, muted: false, group: null});
           activeId = id;
           break;
         }
@@ -140,9 +150,44 @@ export function createMockBridge(): BrowserBridge {
           break;
         case 'pin': {
           const tab = tabs.find(item => item.id === command.id);
-          if (tab) tab.pinned = command.pinned;
+          if (tab) { tab.pinned = command.pinned; if (tab.pinned) tab.group = null; }
+          tidy();
           break;
         }
+        case 'closeActive':
+          if (!tab.pinned) { this.dispatch({type: 'close', id: tab.id}); return; }
+          activeId = tabs.find(item => !item.pinned)?.id ?? activeId;
+          break;
+        case 'newGroup': {
+          const target = tabs.find(item => item.id === command.id);
+          if (!target || target.pinned) return;
+          const id = Math.max(0, ...groups.map(g => g.id)) + 1;
+          groups.push({id, name: '', color: GROUP_COLORS.find(c => !groups.some(g => g.color === c)) ?? 'grey', collapsed: false});
+          target.group = id;
+          tidy();
+          break;
+        }
+        case 'setGroup': {
+          const target = tabs.find(item => item.id === command.id);
+          if (target && !target.pinned) target.group = groups.some(g => g.id === command.group) ? command.group! : null;
+          tidy();
+          break;
+        }
+        case 'updateGroup': {
+          const group = groups.find(g => g.id === command.group);
+          if (!group) return;
+          if (command.name !== undefined) group.name = command.name.trim().slice(0, 40);
+          if (command.color) group.color = command.color;
+          if (command.collapsed !== undefined) group.collapsed = command.collapsed;
+          break;
+        }
+        case 'ungroup':
+          tabs.forEach(item => { if (item.group === command.group) item.group = null; });
+          tidy();
+          break;
+        case 'closeGroup':
+          for (const item of tabs.filter(t => t.group === command.group)) this.dispatch({type: 'close', id: item.id});
+          return;
         case 'setDownloadsDir':
           downloadsDir = command.dir.trim() || null;
           break;

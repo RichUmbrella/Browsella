@@ -76,7 +76,7 @@ impl Shell {
             let failed = LOAD_FAILED.with_borrow(|failed| failed.contains(&browser.identifier()));
             let muted = browser.host().is_some_and(|host| host.is_audio_muted() != 0);
             Some(json!({"id": browser.identifier(), "url": url, "pendingUrl": pending_url(&browser), "title": title, "failed": failed, "crashed": content_requests::crashed(browser.identifier()),
-                "pinned": self.pinned.contains(&browser.identifier()), "muted": muted, "frozen": tab_freezer::is_frozen(browser.identifier()),
+                "pinned": self.pinned.contains(&browser.identifier()), "group": self.tab_group.get(&browser.identifier()), "muted": muted, "frozen": tab_freezer::is_frozen(browser.identifier()),
                 "loading": browser.is_loading() != 0, "favicon": favicon_for(browser.identifier()),
                 "failedUrl": content_requests::failed_url(browser.identifier())}))
         }).collect();
@@ -125,7 +125,7 @@ impl Shell {
             "needsRestart": needs_restart,
             "extensionsDir": self.extensions_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
             "importResult": self.import_result,
-            "canReopenClosed": !self.closed_tabs.is_empty(), "splitId": self.split_id, "isPrivate": self.private,
+            "canReopenClosed": !self.closed_tabs.is_empty(), "groups": self.groups, "splitId": self.split_id, "isPrivate": self.private,
             "blockingEnabled": network_blocker::enabled(),
             "tabFreezeMinutes": tab_freezer::minutes(),
             "omni": {"query": self.omni_query, "open": self.omni_open, "index": self.omni_index},

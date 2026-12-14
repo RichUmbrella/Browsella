@@ -292,3 +292,44 @@ test('address bar tells URLs from searches like the shell does', () => {
   for (const input of ['todo: buy milk', 'about:blank', 'hello', 'chrome://settings', 'two words.com'])
     expect(looksLikeUrl(input), input).toBe(false);
 });
+
+test('tab groups: create, name, colour, collapse, ungroup; pinned tabs survive Ctrl+W and middle click', async ({page}) => {
+  await page.goto('/');
+  const nav = page.getByRole('navigation', {name: 'Tabs'});
+  const menu = page.getByRole('menu', {name: 'Tab actions'});
+  await nav.locator('.tab').first().click({button: 'right'});
+  await menu.getByRole('menuitem', {name: 'Add to new group'}).click();
+  const name = menu.getByRole('textbox', {name: 'Group name'});
+  await expect(name).toBeFocused();
+  await name.fill('Work');
+  await name.press('Enter');
+  const chip = nav.getByRole('button', {name: 'Work, 1 tab'});
+  await expect(chip).toBeVisible();
+  await expect(nav.locator('.tab[data-group]')).toHaveCount(1);
+
+  await nav.locator('.tab').first().click({button: 'right'});
+  await menu.getByRole('radio', {name: 'Green'}).click();
+  await expect(nav.locator('.tab-group')).toHaveAttribute('data-color', 'green');
+  await page.keyboard.press('Escape');
+
+  // Collapsing hides the group's tabs, except the active one.
+  await nav.locator('.tab').nth(1).locator('button').first().click();
+  await chip.click();
+  await expect(chip).toHaveAttribute('aria-expanded', 'false');
+  await expect(nav.locator('.tab')).toHaveCount(1);
+  await chip.click();
+  await expect(nav.locator('.tab')).toHaveCount(2);
+
+  await nav.locator('.tab').first().click({button: 'right'});
+  await menu.getByRole('menuitem', {name: 'Ungroup'}).click();
+  await expect(nav.locator('.tab-group')).toHaveCount(0);
+
+  await nav.locator('.tab').first().click({button: 'right'});
+  await menu.getByRole('menuitem', {name: 'Pin tab'}).click();
+  const pinned = nav.locator('.tab[data-pinned="true"]');
+  await pinned.locator('button').first().click();
+  await page.keyboard.press('Control+w');
+  await expect(nav.locator('.tab')).toHaveCount(2);
+  await pinned.click({button: 'middle'});
+  await expect(nav.locator('.tab')).toHaveCount(2);
+});

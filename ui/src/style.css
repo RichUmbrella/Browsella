@@ -2074,3 +2074,28 @@ html:has(.settings-page) .chrome *,
   -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 /* Sections out of sight are not laid out or painted. */
 .settings-content .settings-section { content-visibility: auto; contain-intrinsic-size: auto 500px; }
+
+/* Tab groups: a coloured chip opens each group; its tabs carry a line in the same colour. */
+:is([data-color=grey],[data-group=grey]){--group:#8b9099}:is([data-color=blue],[data-group=blue]){--group:#4f8ff7}:is([data-color=red],[data-group=red]){--group:#ec5f55}
+:is([data-color=yellow],[data-group=yellow]){--group:#e9b42f}:is([data-color=green],[data-group=green]){--group:#3fb06c}:is([data-color=pink],[data-group=pink]){--group:#ea6aa8}
+:is([data-color=purple],[data-group=purple]){--group:#9d70f2}:is([data-color=cyan],[data-group=cyan]){--group:#2db6c8}:is([data-color=orange],[data-group=orange]){--group:#f08b3e}
+.tab-group{flex:none;height:32px;border-radius:var(--tab-radius,var(--r-pill));border:1px solid color-mix(in srgb, var(--group) 45%, transparent);
+  background:color-mix(in srgb, var(--group) 16%, transparent);transition:background var(--dur) var(--ease-emph), border-color var(--dur) var(--ease-emph)}
+.tab-group:hover{background:color-mix(in srgb, var(--group) 26%, transparent)}
+.tab-group[data-drop=true]{border-color:var(--group);background:color-mix(in srgb, var(--group) 32%, transparent)}
+.tab-group>button{display:flex;align-items:center;gap:7px;height:100%;padding:0 12px;border:0;background:0 0;color:inherit;cursor:pointer;font-size:12.5px;font-weight:600;white-space:nowrap;max-width:160px}
+.tab-group>button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:inherit}
+.tab-group-dot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--group);box-shadow:0 0 0 2px color-mix(in srgb, var(--group) 25%, transparent)}
+.tab-group-name{overflow:hidden;text-overflow:ellipsis}
+.tab-group-count{min-width:18px;height:18px;padding:0 5px;border-radius:9px;display:inline-grid;place-items:center;font-size:11px;background:color-mix(in srgb, var(--group) 35%, transparent)}
+.tab[data-group]{position:relative}
+.tab[data-group]::after{content:"";position:absolute;inset:auto 12px 2px 12px;height:2px;border-radius:2px;background:var(--group);opacity:.85;pointer-events:none}
+.sidebar .tab[data-group]::after{inset:8px auto 8px 2px;width:3px;height:auto}
+.tab-menu .tab-group-dot{display:inline-block;margin-right:8px;vertical-align:-1px}
+.tab-group-input{font:inherit;font-size:13px;color:inherit;background:color-mix(in srgb, currentColor 8%, transparent);border:1px solid color-mix(in srgb, var(--group) 55%, transparent);border-radius:var(--r-control);padding:6px 9px;margin:0 2px 2px;outline:none}
+.tab-group-input:focus{border-color:var(--group);box-shadow:0 0 0 2px color-mix(in srgb, var(--group) 30%, transparent)}
+.tab-group-colors{display:flex;gap:4px;padding:5px 4px 7px}
+.tab-menu .tab-group-swatch{flex:none;width:18px;height:18px;padding:0;border-radius:50%;background:var(--group);box-shadow:inset 0 0 0 1px #0000002e}
+.tab-menu .tab-group-swatch:hover,.tab-menu .tab-group-swatch:focus-visible{background:var(--group);transform:scale(1.12)}
+.tab-menu .tab-group-swatch[aria-checked=true]{outline:2px solid var(--group);outline-offset:2px}
+.tab-menu .tab-group-swatch{transition:transform var(--dur) var(--ease-emph)}

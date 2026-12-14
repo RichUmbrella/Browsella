@@ -175,7 +175,24 @@ pub struct Session {
     /// Indices into `saved_tab_urls` of pinned tabs (absent in older files).
     #[serde(default)]
     pub saved_pinned_tabs: Vec<usize>,
+    /// Group id per entry of `saved_tab_urls` (absent in older files: no groups).
+    #[serde(default)]
+    pub saved_tab_groups: Vec<Option<u32>>,
+    #[serde(default)]
+    pub tab_groups: Vec<TabGroup>,
 }
+
+/// A named, coloured run of tabs in the strip.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash)]
+pub struct TabGroup {
+    pub id: u32,
+    pub name: String,
+    pub color: String,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+pub const GROUP_COLORS: [&str; 9] = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone)]
 pub struct WebApp {
@@ -310,15 +327,25 @@ impl Session {
         while session.site_permissions.len() > 200 { session.site_permissions.pop_first(); }
         // Dropping a bad address moves the ones after it: move the pins and the active tab along.
         let (active, pins) = (session.saved_active_tab, std::mem::take(&mut session.saved_pinned_tabs));
+        let groups = std::mem::take(&mut session.saved_tab_groups);
+        session.tab_groups.truncate(64);
+        session.tab_groups.retain(|g| GROUP_COLORS.contains(&g.color.as_str()));
+        for group in &mut session.tab_groups { group.name = group.name.trim().chars().take(40).collect(); }
         session.saved_active_tab = 0;
         let mut urls = Vec::new();
         for (i, url) in std::mem::take(&mut session.saved_tab_urls).into_iter().enumerate() {
             if url.len() > 8192 || super::web_url(&url).is_none() || urls.len() >= 128 { continue; }
             if i == active { session.saved_active_tab = urls.len(); }
-            if pins.contains(&i) { session.saved_pinned_tabs.push(urls.len()); }
+            let pinned = pins.contains(&i);
+            if pinned { session.saved_pinned_tabs.push(urls.len()); }
+            // Pinned tabs are never grouped; unknown group ids are dropped.
+            let group = groups.get(i).copied().flatten().filter(|id| !pinned && session.tab_groups.iter().any(|g| g.id == *id));
+            session.saved_tab_groups.push(group);
             urls.push(url);
         }
         session.saved_tab_urls = urls;
+        let used = session.saved_tab_groups.clone();
+        session.tab_groups.retain(|g| used.contains(&Some(g.id)));
         for app in &mut session.web_apps {
             app.name = app.name.trim().chars().take(80).collect();
         }
@@ -396,6 +423,32 @@ mod tests {
         let session = Session::open(&path).unwrap();
         assert_eq!(session.saved_tab_urls, ["https://a.test/", "https://b.test/", "https://c.test/"]);
         assert_eq!((session.saved_active_tab, session.saved_pinned_tabs), (2, vec![0, 1]));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn groups_follow_dropped_addresses_and_never_hold_pins() {
+        let dir = folder("groups");
+        let path = dir.join("browsella-session.json");
+        let mut session = sample();
+        session.saved_tab_groups = vec![Some(1), Some(1), Some(2), Some(2)];
+        session.tab_groups = vec![
+            TabGroup { id: 1, name: " Work ".into(), color: "blue".into(), collapsed: false },
+            TabGroup { id: 2, name: "Bad".into(), color: "javascript:".into(), collapsed: false },
+            TabGroup { id: 3, name: "Empty".into(), color: "red".into(), collapsed: true }];
+        session.save(&path).unwrap();
+        let session = Session::open(&path).unwrap();
+        // a.test is pinned (dropped from its group), b.test's group has a bad colour.
+        assert_eq!(session.saved_tab_groups, [None, None, None]);
+        assert!(session.tab_groups.is_empty());
+        let mut session = sample();
+        session.saved_pinned_tabs.clear();
+        session.saved_tab_groups = vec![Some(1), None, None, Some(1)];
+        session.tab_groups = vec![TabGroup { id: 1, name: " Work ".into(), color: "blue".into(), collapsed: true }];
+        session.save(&path).unwrap();
+        let session = Session::open(&path).unwrap();
+        assert_eq!(session.saved_tab_groups, [Some(1), None, Some(1)]);
+        assert_eq!(session.tab_groups[0].name, "Work");
         let _ = fs::remove_dir_all(dir);
     }
 }

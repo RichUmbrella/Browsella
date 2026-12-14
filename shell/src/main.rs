@@ -6,6 +6,7 @@ mod start_page;
 mod layout;
 mod popover;
 mod tabs;
+mod groups;
 mod state;
 mod privacy;
 mod updater;
@@ -637,9 +638,13 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 let mut to = from + 1;
                 while to < index && opened_by(&shell.tabs[to]) { to += 1; }
                 let to = to.max(shell.pinned_count());
-                if let Some(id) = shell.tabs[index].browser().map(|b| b.identifier()) { shell.openers.insert(id, opener); }
+                let new_id = shell.tabs[index].browser().map(|b| b.identifier());
+                if let Some(id) = new_id { shell.openers.insert(id, opener); }
                 shell.move_tab(index, to);
                 index = to;
+                // Like Chrome: a link opened from a grouped tab joins its group.
+                if let (Some(id), Some(group)) = (new_id, shell.tab_group.get(&opener).copied()) { shell.tab_group.insert(id, group); }
+                else if let Some(id) = new_id { shell.regroup_moved(id); }
             }
             if foreground {
                 shell.active = index;
@@ -1280,6 +1285,17 @@ enum Command {
     DuplicateTab { id: i32 },
     /// Drag-reorder: move tab `id` to position `to` (clamped).
     MoveTab { id: i32, to: usize },
+    /// Ctrl+W: closes the active tab, but only steps away from a pinned one.
+    CloseActive,
+    NewGroup { id: i32 },
+    /// Puts a tab in a group, or (`group` absent) takes it out.
+    SetGroup { id: i32, #[serde(default, skip_serializing_if = "Option::is_none")] group: Option<u32> },
+    UpdateGroup { group: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")] name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] collapsed: Option<bool> },
+    Ungroup { group: u32 }, CloseGroup { group: u32 },
+    MoveGroup { group: u32, to: usize },
     CloseOthers { id: i32 },
     SetMuted { id: i32, muted: bool },
     Print,
@@ -1883,6 +1899,9 @@ struct Shell {
     bookmarks: Vec<session::Bookmark>,
     downloads_dir: Option<PathBuf>,
     pinned: std::collections::BTreeSet<i32>,
+    groups: Vec<session::TabGroup>,
+    /// Tab id -> its group's id.
+    tab_group: BTreeMap<i32, u32>,
     mru: Vec<i32>,
     /// Recently closed web tabs: (url, index, pinned).
     closed_tabs: Vec<(String, usize, bool)>,
@@ -2398,7 +2417,7 @@ impl Shell {
             Command::Pin { id, pinned } => {
                 if find(id).is_none() { return None; }
                 self.remember_tab(id);
-                if pinned { self.pinned.insert(id); } else { self.pinned.remove(&id); }
+                if pinned { self.set_group(id, None); self.pinned.insert(id); } else { self.pinned.remove(&id); }
                 // Keep the shell's order the drawn one: pinned tabs first.
                 let from = find_after(&self.tabs, id)?;
                 let to = if pinned { self.pinned_count() - 1 } else { self.pinned_count() };
@@ -2458,7 +2477,25 @@ impl Shell {
             Command::MoveTab { id, to } => {
                 let from = find(id)?;
                 self.move_tab(from, to.min(self.tabs.len() - 1));
+                self.regroup_moved(id);
             }
+            Command::CloseActive => {
+                let id = self.tabs.get(self.active)?.browser()?.identifier();
+                if !self.pinned.contains(&id) { leave::close_tab(&self.tabs[self.active].browser()?); return self.state(); }
+                // Pinned tabs are kept: go to the first other tab instead.
+                let next = (0..self.tabs.len()).find(|&i| self.tabs[i].browser().is_some_and(|b| !self.pinned.contains(&b.identifier())));
+                match next { Some(index) => { self.active = index; self.show_active(); } None => { self.dispatch(Command::NewTab); } }
+            }
+            Command::NewGroup { id } => { find(id)?; self.new_group(id)?; }
+            Command::SetGroup { id, group } => { find(id)?; self.set_group(id, group); }
+            Command::UpdateGroup { group, name, color, collapsed } => { self.update_group(group, name, color, collapsed)?; }
+            Command::Ungroup { group } => self.ungroup(group),
+            Command::CloseGroup { group } => {
+                let members: Vec<Browser> = self.tabs.iter().filter_map(|t| t.browser())
+                    .filter(|b| self.tab_group.get(&b.identifier()) == Some(&group)).collect();
+                for browser in members { leave::close_tab(&browser); }
+            }
+            Command::MoveGroup { group, to } => self.move_group(group, to),
             Command::DuplicateTab { id } => {
                 let index = find(id)?;
                 if self.tabs.len() >= 128 { return None; }
@@ -2475,7 +2512,10 @@ impl Shell {
                 self.tab_rects.insert(insert_at, std::cell::Cell::new(-1));
                 self.tab_bg_colours.insert(insert_at, std::cell::Cell::new(if target == START { current_start_bg() } else { 0xff444d59 }));
                 self.active = insert_at;
-                if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); }
+                if let Some(browser) = self.tabs[self.active].browser() {
+                    self.remember_tab(browser.identifier());
+                    if let Some(group) = self.tab_group.get(&id).copied() { self.tab_group.insert(browser.identifier(), group); }
+                }
                 self.show_active();
             }
             Command::CloseOthers { id } => {
@@ -2883,7 +2923,7 @@ impl Shell {
                 self.tab_rects.insert(index, std::cell::Cell::new(-1));
                 self.tab_bg_colours.insert(index, std::cell::Cell::new(current_start_bg()));
                 self.active = index;
-                if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); }
+                if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); self.regroup_moved(browser.identifier()); }
                 self.show_active();
             }
             Command::NewTab => {
@@ -2915,12 +2955,14 @@ impl Shell {
         let mut saved_tab_urls: Vec<String> = Vec::new();
         let mut saved_active_tab = 0usize;
         let mut saved_pinned_tabs: Vec<usize> = Vec::new();
+        let mut saved_tab_groups: Vec<Option<u32>> = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(browser) = tab.browser() {
                 if let Some(url) = tab_url(&browser) {
                     if web_url(&url).is_some() {
                         if i == self.active { saved_active_tab = saved_tab_urls.len(); }
                         if self.pinned.contains(&browser.identifier()) { saved_pinned_tabs.push(saved_tab_urls.len()); }
+                        saved_tab_groups.push(self.tab_group.get(&browser.identifier()).copied());
                         saved_tab_urls.push(url);
                     }
                 }
@@ -2935,6 +2977,7 @@ impl Shell {
                     saved_tab_urls = saved.saved_tab_urls.clone();
                     saved_active_tab = saved.saved_active_tab;
                     saved_pinned_tabs = saved.saved_pinned_tabs.clone();
+                    saved_tab_groups = saved.saved_tab_groups.clone();
                 }
             }
         }
@@ -2952,7 +2995,8 @@ impl Shell {
                 && saved.web_apps == self.web_apps && saved.zoom_by_origin == self.zoom_by_origin
                 && saved.site_permissions == self.site_permissions && saved.restore_tabs == self.restore_tabs && saved.auto_update == self.auto_update
                 && saved.saved_tab_urls == saved_tab_urls && saved.saved_active_tab == saved_active_tab
-                && saved.saved_pinned_tabs == saved_pinned_tabs && !self.unsaved {
+                && saved.saved_pinned_tabs == saved_pinned_tabs && saved.saved_tab_groups == saved_tab_groups
+                && (saved.tab_groups == self.groups || !self.tabs_dirty.get()) && !self.unsaved {
                 return;
             }
         }
@@ -2984,7 +3028,9 @@ impl Shell {
             auto_update: self.auto_update,
             saved_tab_urls,
             saved_active_tab,
-            saved_pinned_tabs };
+            saved_pinned_tabs,
+            tab_groups: if self.tabs_dirty.get() { self.groups.clone() } else { self.saved_session.as_ref().map_or_else(Vec::new, |s| s.tab_groups.clone()) },
+            saved_tab_groups };
         let write = { let next = next.clone(); move || next.save(&path).inspect_err(|error| eprintln!("Unable to save Browsella session: {error}")).is_ok() };
         if force { self.unsaved = !write(); } else { self.saving = Some(std::thread::spawn(write)); self.unsaved = false; }
         // After a failure (a full disk can clear) the stamp spaces the retries.
@@ -3484,7 +3530,7 @@ wrap_window_delegate! {
                 },
                 import_result: None,
                 loaded_extensions: self.loaded_extensions.clone(),
-                ext_meta_cache: Vec::new(), told: std::cell::Cell::new(0), saving: None, unsaved: false,
+                ext_meta_cache: Vec::new(), told: std::cell::Cell::new(0), saving: None, unsaved: false, groups: restored.filter(|_| restores).map_or_else(Vec::new, |s| s.tab_groups.clone()), tab_group: BTreeMap::new(),
                 import_sources_cache: None,
                 // Keep the initial session fsync off the first presentation path.
                 // Explicit saves on shutdown still flush immediately.
@@ -3530,6 +3576,10 @@ wrap_window_delegate! {
             for &i in restored_pins {
                 if let Some(browser) = shell.tabs.get(i).and_then(|t| t.browser()) { shell.pinned.insert(browser.identifier()); }
             }
+            for (i, group) in restored.filter(|_| restores).map_or(&[][..], |s| &s.saved_tab_groups[..]).iter().enumerate() {
+                if let (Some(group), Some(browser)) = (group, shell.tabs.get(i).and_then(|t| t.browser())) { shell.tab_group.insert(browser.identifier(), *group); }
+            }
+            shell.prune_groups();
             shell.ensure_chrome_overlay();
             // Promote a panel-hosted (Chrome-style) first tab into an overlay
             // above the chrome surface, or a full-height chrome overlay in
@@ -3665,10 +3715,7 @@ wrap_window_delegate! {
                     match command {
                         10 => shell.dispatch(Command::NewTab).is_some(),
                         11 => shell.dispatch(Command::NewTabAt).is_some(),
-                        12 => match shell.tabs.get(shell.active).and_then(|t| t.browser()).map(|b| b.identifier()) {
-                            Some(id) => shell.dispatch(Command::Close { id }).is_some(),
-                            None => false,
-                        },
+                        12 => shell.dispatch(Command::CloseActive).is_some(),
                         13 => shell.dispatch(Command::CloseLeft).is_some(),
                         14 => shell.dispatch(Command::ReopenClosedTab).is_some(),
                         15 => shell.dispatch(Command::Cycle { direction: "next".into() }).is_some(),
