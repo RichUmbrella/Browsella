@@ -139,6 +139,7 @@ pub(crate) enum Pending {
     LoginField(i32, u8),
     /// A tab dropped its dialogs (it navigated).
     AskGone(i32),
+    SignInGone(i32),
     /// A tab's main frame started loading: match its cleared colour to it.
     PageBase(i32, bool),
     TabClosed(i32),
@@ -764,6 +765,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             if asks::filling() == Some(tab) { if field != 1 { let _ = shell.set_popover(None); } }
             else if field == 1 { passwords::offer_fill(shell, tab); }
         }
+        Pending::SignInGone(page) => if asks::page() == Some(page) && asks::signing_in() { let _ = shell.set_popover(None); },
         Pending::AskGone(page) => {
             if asks::page() == Some(page) && !asks::saving_password() && !asks::signing_in() { let _ = shell.set_popover(None); }
         }
@@ -4830,6 +4832,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = extensions::ready_worker(dir);
         }
     }
+    content_requests::WATCHED.store(active_extensions.iter().any(|dir| extensions::watches_requests(std::path::Path::new(dir))), Ordering::Relaxed);
     let mut app = AppShell::new(Startup::new(root, style, frameless, toolbar, urls, session_path, private, loaded_extensions, app_name.clone(), loaded_session),
         Renderer::new(RendererSideRouter::new(MessageRouterConfig::default())), active_extensions);
     let exit = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());

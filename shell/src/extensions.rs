@@ -405,6 +405,11 @@ fn resolve_msg(dir: &Path, manifest: &Value, raw: &str) -> String {
     raw.to_owned()
 }
 
+pub fn watches_requests(dir: &Path) -> bool {
+    std::fs::read(dir.join("manifest.json")).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok())
+        .is_some_and(|manifest| manifest["permissions"].as_array().is_some_and(|all| all.iter().any(|name| name == "webRequest")))
+}
+
 /// Puts `extension_windows.js` in front of the extension's service worker (our own copy in the
 /// profile). New file names when the script changes: Chromium keeps running a worker it knows.
 pub fn ready_worker(dir: &Path) -> Option<()> {

@@ -229,6 +229,14 @@ pub fn saving_password() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_
 /// A website login is open: it belongs to the page's next address, so its old dialogs going away doesn't close it.
 pub fn signing_in() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SignIn(_)))) }
 
+/// Another page is in this tab: the login it was asked for is over.
+pub fn page_arrived(id: i32) {
+    let (gone, kept): (Vec<_>, _) = HELD.take().into_iter().partition(|held| held.0 == id && matches!(held.2, Reply::SignIn(_)));
+    HELD.set(kept);
+    for (.., reply) in gone { give(reply, None); }
+    if signing_in() && page() == Some(id) { defer(Pending::SignInGone(id)); }
+}
+
 /// Closing this tab or the window would lose what the user typed here.
 pub fn leave(tab: i32, closing: super::leave::Closing) {
     show(tab, tab, json!({"type": "leave"}), None, Reply::Leave(tab, closing));

@@ -388,6 +388,36 @@ fn same_origin(a: &str, b: &str) -> bool {
     matches!((url::Url::parse(a), url::Url::parse(b)), (Ok(a), Ok(b)) if a.origin().is_tuple() && a.origin() == b.origin())
 }
 
+thread_local! {
+    /// Tabs whose first page has answered, or asked for a login.
+    static ANSWERED: RefCell<std::collections::BTreeSet<i32>> = const { RefCell::new(std::collections::BTreeSet::new()) };
+}
+/// An extension that watches requests is starting with Browsella.
+pub static WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Chromium holds a page requested while such an extension starts, and never sends it: the restored tab stayed
+/// white. Ask once more. shortcut: a site slower than this is asked twice, only for a tab's first page at start-up.
+fn watch_start(id: i32, url: &str) {
+    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    if FIRST.get_or_init(Instant::now).elapsed() > Duration::from_secs(5) || !WATCHED.load(std::sync::atomic::Ordering::Relaxed) { return; }
+    if ANSWERED.with_borrow(|all| all.contains(&id)) { return; }
+    post_delayed_task(ThreadId::UI, Some(&mut AskAgain::new(id, url.to_owned())), 1000);
+}
+fn answered(id: i32) { ANSWERED.with_borrow_mut(|all| { all.insert(id); }); }
+
+wrap_task! {
+    struct AskAgain { id: i32, url: String }
+    impl Task {
+        fn execute(&self) {
+            if ANSWERED.with_borrow(|all| all.contains(&self.id)) || GOING_TO.with_borrow(|all| all.get(&self.id) != Some(&self.url)) { return; }
+            answered(self.id); // once
+            if let Some(frame) = browser_host_get_browser_by_identifier(self.id).filter(|b| b.is_loading() != 0).and_then(|b| b.main_frame()) {
+                frame.load_url(Some(&self.url.as_str().into()));
+            }
+        }
+    }
+}
+
 wrap_request_handler! {
     pub struct ContentNavigation;
     impl RequestHandler {
@@ -416,6 +446,7 @@ wrap_request_handler! {
             if let Some(browser) = browser {
                 GOING_TO.with_borrow_mut(|all| all.insert(browser.identifier(), url.clone()));
                 if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }
+                if redirect == 0 && url.starts_with("http") && request.as_ref().is_some_and(|r| CefString::from(&r.method()).to_string() == "GET") { watch_start(browser.identifier(), &url); }
                 dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier()));
             }
             // Installed app windows: a link the user follows out of the
@@ -432,6 +463,7 @@ wrap_request_handler! {
 
         fn auth_credentials(&self, browser: Option<&mut Browser>, origin_url: Option<&CefString>, is_proxy: i32, host: Option<&CefString>, port: i32,
                             realm: Option<&CefString>, _scheme: Option<&CefString>, callback: Option<&mut AuthCallback>) -> i32 {
+            if let Some(browser) = browser.as_ref() { answered(browser.identifier()); }
             super::asks::sign_in(browser, origin_url, is_proxy != 0, host, port, realm, callback)
         }
 
@@ -1074,6 +1106,7 @@ wrap_load_handler! {
                     super::defer(super::Pending::PageBase(browser.identifier(), start));
                     super::clear_favicon(browser.identifier());
                     clear_error(browser.identifier());
+                    if frame.as_ref().is_some_and(|f| CefString::from(&f.url()).to_string() != "about:blank") { answered(browser.identifier()); super::asks::page_arrived(browser.identifier()); }
                     dismiss(browser.identifier()); // the page that asked is gone, even when the next is on the same site
                     if super::reader_view::open_tab() == Some(browser.identifier()) {
                         super::reader_view::close();
