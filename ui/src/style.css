@@ -1995,7 +1995,8 @@ html body .chrome-popover [data-autofocus]:focus-visible { outline: none; }
    line up with the title. */
 #popover-extensions .extensions-head { flex-wrap: wrap; }
 #popover-extensions .extensions-head .actions { flex-wrap: wrap; }
-#popover-siteinfo .setting > span:first-child { font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; opacity: .75; }
+#popover-siteinfo .login > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#popover-siteinfo .setting:not(.login) > span:first-child { font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; opacity: .75; }
 #popover-siteinfo .settings-note { padding-inline: 0; margin-inline: 0; }
 /* Top bar: lighter tab type; Glisse sizes its own controls and icons. */
 html body .tab-row .tab { height: 28px; font-weight: 500; border-radius: 8px; }

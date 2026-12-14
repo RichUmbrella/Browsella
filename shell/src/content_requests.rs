@@ -29,7 +29,7 @@ pub fn is_permission_kind(kind: &str) -> bool { matches!(kind, "notifications" |
 /// The remembered answer for `kind` ("camera and microphone" is two kinds):
 /// refused if any part is, allowed only if every part is.
 fn remembered(origin: &str, kind: &str) -> Option<bool> {
-    super::SHELL.with_borrow(|slot| {
+    super::peek(|slot| {
         let saved = &slot.as_ref()?.site_permissions;
         let answers: Vec<_> = kind.split(" and ").map(|kind| saved.get(&format!("{origin}|{kind}")).map(String::as_str)).collect();
         if answers.contains(&Some("deny")) { Some(false) } else { answers.iter().all(|a| *a == Some("allow")).then_some(true) }
@@ -55,7 +55,6 @@ struct Download {
     state: &'static str,
     percent: i32,
     is_pdf: bool,
-    is_crx: bool,
     saved_path: Option<PathBuf>,
     start: Option<BeforeDownloadCallback>,
     controls: Option<DownloadItemCallback>,
@@ -63,14 +62,21 @@ struct Download {
 
 thread_local! {
     static PROMPTS: RefCell<BTreeMap<i32, Prompt>> = const { RefCell::new(BTreeMap::new()) };
+    /// Tabs whose page process ended; loading anything starts a new one.
+    static CRASHED: RefCell<std::collections::BTreeSet<i32>> = const { RefCell::new(std::collections::BTreeSet::new()) };
     static DOWNLOADS: RefCell<BTreeMap<u32, Download>> = const { RefCell::new(BTreeMap::new()) };
+    static SAVE_AS: RefCell<Option<String>> = const { RefCell::new(None) };
     static DEFAULT_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    static EXTENSIONS_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-pub fn set_extensions_dir(path: Option<PathBuf>) {
-    EXTENSIONS_DIR.with_borrow_mut(|dir| *dir = path);
+/// Files a page made itself (blob:, data:) count too.
+fn downloadable(url: &str) -> bool {
+    ["blob:", "data:", "chrome-extension://"].iter().any(|scheme| url.starts_with(scheme)) || super::web_url(url).is_some()
 }
+
+pub fn crashed(tab: i32) -> bool { CRASHED.with_borrow(|tabs| tabs.contains(&tab)) }
+
+pub fn clear_crashed(tab: i32) { CRASHED.with_borrow_mut(|tabs| { tabs.remove(&tab); }); }
 
 pub fn set_default_dir(path: Option<PathBuf>) {
     DEFAULT_DIR.with_borrow_mut(|dir| *dir = path);
@@ -132,6 +138,26 @@ pub fn prompts(browser: &Browser) -> Value {
     })
 }
 
+/// Chromium keeps its own answer per site and stops asking once it has one, so
+/// Browsella's Allow, Block and Ask must reach it too.
+pub fn set_chromium_permission(browser: &Browser, origin: &str, kind: &str, allow: Option<bool>) {
+    let kind = match kind {
+        "notifications" => ContentSettingTypes::NOTIFICATIONS,
+        "location" => ContentSettingTypes::GEOLOCATION,
+        "camera" => ContentSettingTypes::MEDIASTREAM_CAMERA,
+        "microphone" => ContentSettingTypes::MEDIASTREAM_MIC,
+        _ => return,
+    };
+    let value = match allow {
+        Some(true) => ContentSettingValues::ALLOW,
+        Some(false) => ContentSettingValues::BLOCK,
+        None => ContentSettingValues::DEFAULT,
+    };
+    let Some(context) = browser.host().and_then(|host| host.request_context()) else { return };
+    let origin = CefString::from(origin);
+    context.set_content_setting(Some(&origin), Some(&origin), kind, value);
+}
+
 pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()> {
     let key = id.parse::<u64>().ok()?;
     let tab = browser.identifier();
@@ -145,6 +171,7 @@ pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()
         else if allow { PermissionRequestResult::ACCEPT }
         else { PermissionRequestResult::DENY };
     if current {
+        for kind in prompt.kind.split(" and ") { set_chromium_permission(browser, &prompt.origin, kind, Some(allow)); }
         // Persist via the Pending queue: resolve_permission runs inside
         // dispatch (SHELL already mutably borrowed there).
         super::defer(super::Pending::PersistPermission {
@@ -188,6 +215,12 @@ wrap_request_handler! {
                 }
             }
             0
+        }
+
+        fn on_render_process_terminated(&self, browser: Option<&mut Browser>, status: TerminationStatus, code: i32, _text: Option<&CefString>) {
+            let Some(browser) = browser else { return };
+            eprintln!("Browsella: page process ended ({status:?}, {code})");
+            CRASHED.with_borrow_mut(|tabs| { tabs.insert(browser.identifier()); });
         }
 
         // Middle-click, Ctrl+click and Shift+click arrive here, not in
@@ -511,6 +544,24 @@ pub fn unpack_crx(crx_path: &std::path::Path, ext_dir: &std::path::Path) -> Opti
     installed
 }
 
+/// Types one saved login into the page, once the user picked it in Browsella's
+/// own card. The origin is checked again in the page: it may have navigated.
+pub fn fill_login(frame: &Frame, login: &super::session::StoredPassword) -> Option<()> {
+    let script = format!(r#"(()=>{{
+const [origin,name,secret]={};if(location.origin!==origin)return;
+const open=e=>e.getClientRects().length&&!e.disabled&&!e.readOnly;
+const pass=[...document.querySelectorAll('input[type=password]')].find(open);
+const texts=[...((pass&&pass.form)||document).querySelectorAll('input:not([type]),input[type=text],input[type=email],input[type=tel]')].filter(open);
+const user=texts.find(e=>/username|email/.test(e.autocomplete))
+ ||(pass?texts.filter(e=>pass.compareDocumentPosition(e)&2).pop():texts.find(e=>e.type==='email'));
+const set=(e,v)=>{{if(!e)return;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);
+for(const type of ['input','change'])e.dispatchEvent(new Event(type,{{bubbles:true}}))}};
+set(user,name);set(pass,secret);(pass||user)?.focus()}})()"#,
+        serde_json::to_string(&(&login.origin, &login.username, &login.password)).ok()?);
+    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+    Some(())
+}
+
 pub fn pause_download(id: u32, pause: bool) -> Option<()> {
     let controls = DOWNLOADS.with_borrow(|items| {
         let item = items.get(&id)?;
@@ -559,12 +610,15 @@ wrap_download_handler! {
     pub struct ContentDownloads;
     impl DownloadHandler {
         fn can_download(&self, _b: Option<&mut Browser>, url: Option<&CefString>, _method: Option<&CefString>) -> i32 {
-            url.and_then(|url| super::web_url(&url.to_string())).is_some() as i32
+            url.is_some_and(|url| downloadable(&url.to_string())) as i32
         }
         fn on_before_download(&self, _b: Option<&mut Browser>, item: Option<&mut DownloadItem>,
                         name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> i32 {
             if let (Some(item), Some(callback)) = (item, callback) {
-                if super::web_url(&CefString::from(&item.url()).to_string()).is_none() { return 1; }
+                let url = CefString::from(&item.url()).to_string();
+                if !downloadable(&url) { return 1; }
+                // "Save image as": the file picker asks where.
+                let ask = SAVE_AS.with_borrow_mut(|wanted| if wanted.as_deref() == Some(url.as_str()) { wanted.take() } else { None }).is_some();
                 DOWNLOADS.with_borrow_mut(|items| {
                     if items.len() >= 64 {
                         if let Some(id) = items.iter().find(|(_, item)| matches!(item.state, "complete" | "cancelled" | "failed")).map(|(id, _)| *id) {
@@ -572,40 +626,21 @@ wrap_download_handler! {
                         } else { return; }
                     }
                     let name: String = name.map_or_else(|| "Download".into(), |name| name.to_string().chars().take(200).collect());
-                    let url = CefString::from(&item.url()).to_string();
                     let mime = CefString::from(&item.mime_type()).to_string();
                     let is_pdf = mime.eq_ignore_ascii_case("application/pdf")
                         || name.to_ascii_lowercase().ends_with(".pdf");
-                    let is_crx = mime.eq_ignore_ascii_case("application/x-chrome-extension")
-                        || name.eq_ignore_ascii_case("crx")
-                        || name.to_ascii_lowercase().ends_with(".crx");
-                    let ext_dir = if is_crx { EXTENSIONS_DIR.with_borrow(|d| d.clone()) } else { None };
-                    if let Some(dir) = ext_dir {
-                        let _ = std::fs::create_dir_all(&dir);
-                        let file_name = if name.eq_ignore_ascii_case("crx") {
-                            format!("ext-{}.crx", item.id())
-                        } else {
-                            sanitize_name(&name)
-                        };
-                        let target = collision_path(&dir, &file_name);
-                        let path_str = target.to_string_lossy().into_owned();
-                        items.insert(item.id(), Download { name: file_name, url, state: "saving", percent: 0,
-                            is_pdf: false, is_crx: true, saved_path: Some(target),
-                            start: None, controls: None });
-                        callback.cont(Some(&CefString::from(path_str.as_str())), 0);
-                    } else {
-                        // Save straight to the downloads folder (no confirm step);
-                        // the Downloads card opens to show progress.
-                        let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name)));
-                        items.insert(item.id(), Download { name, url, state: "saving", percent: 0,
-                            is_pdf, is_crx, saved_path: None, start: None, controls: None });
-                        match target {
-                            Some(path) => callback.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), 0),
-                            None => callback.cont(None, 1),
-                        }
+                    // Save straight to the downloads folder (no confirm step);
+                    // the Downloads card opens to show progress. A page's .crx is
+                    // only a file: extensions install from the store alone.
+                    let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name)));
+                    items.insert(item.id(), Download { name, url, state: "saving", percent: 0,
+                        is_pdf, saved_path: None, start: None, controls: None });
+                    match target {
+                        Some(path) => callback.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), ask as i32),
+                        None => callback.cont(None, 1),
                     }
                 });
-                super::defer(super::Pending::ShowDownloads);
+                if !ask { super::defer(super::Pending::ShowDownloads); }
             }
             1
         }
@@ -623,17 +658,8 @@ wrap_download_handler! {
                             else { "downloading" };
                         if record.state == "complete" && record.saved_path.is_none() {
                             let full = CefString::from(&item.full_path()).to_string();
-                            if !full.is_empty() { record.saved_path = Some(PathBuf::from(full)); }
-                        }
-                        if record.state == "complete" && record.is_crx {
-                            if let (Some(crx_path), Some(ext_dir)) = (record.saved_path.clone(), EXTENSIONS_DIR.with_borrow(|d| d.clone())) {
-                                if let Some(unpacked) = unpack_crx(&crx_path, &ext_dir) {
-                                    record.saved_path = Some(unpacked.clone());
-                                    super::register_extension(unpacked.to_string_lossy().into_owned());
-                                } else {
-                                    record.state = "failed";
-                                }
-                            }
+                            // Chromium drops a .crx that isn't from the store: no file, not "complete".
+                            if std::path::Path::new(&full).exists() { record.saved_path = Some(PathBuf::from(full)); } else { record.state = "failed"; }
                         }
                         record.controls = if matches!(record.state, "downloading" | "paused") { callback.cloned() } else { None };
                     }
@@ -784,6 +810,7 @@ wrap_load_handler! {
             if frame.as_ref().is_some_and(|f| f.is_main() != 0) {
                 if let Some(browser) = browser {
                     super::clear_load_failed(browser.identifier());
+                    clear_crashed(browser.identifier());
                     let start = frame.as_ref().is_some_and(|f| CefString::from(&f.url()).to_string().starts_with(super::START));
                     super::defer(super::Pending::PageBase(browser.identifier(), start));
                     super::clear_favicon(browser.identifier());
@@ -815,25 +842,9 @@ wrap_load_handler! {
                 if let Some(host) = browser.host() { super::apply_start_zoom(frame, host.zoom_level()); }
                 post_task(ThreadId::UI, Some(&mut super::OpenStartupLink::new(false)));
             }
-            // Imported logins for this origin: an in-page account picker that
-            // fills only on a real click (page scripts can't click it), and
-            // only on https, where the page can't be swapped in transit.
-            if let Some(origin) = super::web_url(&page_url).filter(|u| u.scheme() == "https").map(|u| u.origin().ascii_serialization()) {
-                let fill = super::SHELL.with_borrow(|slot| {
-                    let shell = slot.as_ref()?;
-                    let creds: Vec<(String, String)> = shell.passwords.iter().filter(|p| p.origin == origin)
-                        .take(8).map(|p| (p.username.clone(), p.password.clone())).collect();
-                    if creds.is_empty() { return None; }
-                    let creds_json = serde_json::to_string(&creds).ok()?;
-                    Some(format!("(()=>{{const CREDS={creds_json};const set=(el,v)=>{{if(!el||el.value)return;const d=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,v);else el.value=v;el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}))}};const fill=(u,p)=>{{const pw=document.querySelector('input[type=password]');if(!pw)return false;const f=pw.form||document;set(f.querySelector('input[type=text],input[type=email],input[type=tel],input:not([type])'),u);set(pw,p);return true}};const attempt=()=>{{const pw=document.querySelector('input[type=password]');if(!pw)return false;const r=pw.getBoundingClientRect();if(r.width===0)return false;if(document.querySelector('[data-browsella-picker]'))return true;const box=document.createElement('div');box.dataset.browsellaPicker='1';box.style.cssText='position:fixed;z-index:2147483647;background:rgba(24,24,32,.96);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:10px;padding:6px;font:13px sans-serif;min-width:190px;box-shadow:0 8px 24px rgba(0,0,0,.45)';box.style.left=Math.max(0,Math.min(r.left,innerWidth-210))+'px';box.style.top=(r.bottom+6)+'px';const label=document.createElement('div');label.textContent='Choose account:';label.style.cssText='padding:4px 8px;opacity:.75';box.appendChild(label);for(const [u,p] of CREDS){{const b=document.createElement('button');b.type='button';b.textContent=u;b.style.cssText='display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:7px 8px;cursor:pointer;border-radius:6px';b.onmouseenter=()=>b.style.background='rgba(255,255,255,.12)';b.onmouseleave=()=>b.style.background='none';b.onclick=e=>{{if(!e.isTrusted)return;fill(u,p);box.remove()}};box.appendChild(b)}}document.body.appendChild(box);const kill=e=>{{if(!box.contains(e.target)){{box.remove();document.removeEventListener('mousedown',kill,true)}}}};document.addEventListener('mousedown',kill,true);return true}};if(!attempt()){{let n=0;const iv=setInterval(()=>{{if(attempt()||++n>25)clearInterval(iv)}},200)}}}})()"))
-                });
-                if let Some(script) = fill {
-                    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-                }
-            }
             // Per-origin zoom (persisted from SetZoom; private windows excluded).
             if let Some(origin) = super::web_url(&page_url).map(|u| u.origin().ascii_serialization()) {
-                let zoom = super::SHELL.with_borrow(|slot| slot.as_ref().and_then(|sh| sh.zoom_by_origin.get(&origin).copied()));
+                let zoom = super::peek(|slot| slot.as_ref().and_then(|sh| sh.zoom_by_origin.get(&origin).copied()));
                 if let Some(pct) = zoom {
                     if let Some(host) = browser.host() {
                         host.set_zoom_level((f64::from(pct) / 100.0).log(1.2));
@@ -985,7 +996,10 @@ wrap_context_menu_handler! {
                 CTX_PASTE => { if let Some(f) = frame { f.paste(); } }
                 CTX_RELOAD => { if let Some(b) = browser { b.reload(); } }
                 CTX_VIEW_SOURCE => { if let Some(f) = browser.and_then(|b| b.main_frame()) { f.view_source(); } }
-                CTX_SAVE_IMAGE => { if let Some(host) = browser.and_then(|b| b.host()) { host.start_download(Some(&image.as_str().into())); } }
+                CTX_SAVE_IMAGE => { if let Some(host) = browser.and_then(|b| b.host()) {
+                    SAVE_AS.with_borrow_mut(|wanted| *wanted = Some(image.clone()));
+                    host.start_download(Some(&image.as_str().into()));
+                } }
                 CTX_INSPECT => {
                     if let Some(host) = browser.and_then(|b| b.host()) {
                         let at = Point { x: params.xcoord(), y: params.ycoord() };

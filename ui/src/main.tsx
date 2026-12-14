@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
-import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, FolderOpen, History, Home, Keyboard, MoreHorizontal, PanelLeft, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, VolumeX, Minus, Square, Copy, X, Pin } from 'lucide-react';
+import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, FolderOpen, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, VolumeX, Minus, Square, Copy, X, Pin } from 'lucide-react';
 import type { Ask, BrowserBridge, PopoverKind, Tab } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
@@ -605,6 +605,20 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     };
   }, [native, isSurface, browser.extPopupOpen, bridge]);
 
+  // Cards follow the same rule: a click anywhere in the toolbar closes them.
+  // Their own buttons toggle, and the page side is the shell's (focus).
+  const pageMenu = browser.ask?.type === 'menu' ? browser.ask.id : null;
+  useEffect(() => {
+    if (!native || isSurface || (pageMenu === null && (popoverKind === null || popoverKind === 'suggestions' || tabMenuKind !== null))) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (pageMenu !== null) { bridge.dispatch({type: 'answer', id: pageMenu, ok: false, text: '', item: 0}); return; }
+      if ((event.target as HTMLElement | null)?.closest('[aria-expanded], [aria-pressed]')) return;
+      setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [native, isSurface, bridge, popoverKind, tabMenuKind, pageMenu]);
+
   // The tracked popup dir only lives while its popup is open (any close
   // path — toggle, Escape, outside click — clears extPopupOpen).
   useEffect(() => {
@@ -1121,10 +1135,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             setTabMenuId(tab.id);
             setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
           }}>
-          <button aria-current={tab.id === active.id ? 'page' : undefined} data-tab-id={tab.id} title={`${tabLabel(tab)} — ${tab.url}${tab.failedUrl ? ' — failed to load' : ''}${tab.frozen ? ' — frozen to save resources' : ''}`}
+          <button aria-current={tab.id === active.id ? 'page' : undefined} data-tab-id={tab.id} title={`${tabLabel(tab)} — ${tab.url}${tab.crashed ? ' — stopped working' : tab.failedUrl ? ' — failed to load' : ''}${tab.frozen ? ' — frozen to save resources' : ''}`}
             onClick={() => { setTabMenuId(null); navigate(() => bridge.dispatch({type: 'activate', id: tab.id})); }}>
             {tab.loading ? <span className="tab-spinner" aria-hidden="true" />
-              : tab.failedUrl ? <span className="tab-failed" aria-hidden="true">!</span>
+              : tab.failedUrl || tab.crashed ? <span className="tab-failed" aria-hidden="true">!</span>
               : tab.favicon ? <img className="tab-favicon" src={tab.favicon} alt="" /> : <span className="tab-slot tab-letter" aria-hidden="true">{tabInitial(tab)}</span>}<span className="tab-label">{tabLabel(tab)}</span>
           </button>
           {tab.muted && <button type="button" className="tab-pin muted" aria-label={`Unmute ${tabLabel(tab)}`}
@@ -1266,9 +1280,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // Surface cards other than suggestions take focus: their first control gets it.
   useEffect(() => {
     if (!isSurface || !popoverKind || popoverKind === 'suggestions' || popoverKind.startsWith('ask:')) return;
-    const frame = requestAnimationFrame(() =>
-      autoFocus(document.querySelector<HTMLElement>('.chrome-popover :is(button, input, select, a[href]):not([disabled])')));
-    return () => cancelAnimationFrame(frame);
+    // Focusing a button takes the keyboard from the page. The shell hands it to
+    // cards the user opened; one that opened by itself (a download) waits for a click.
+    const first = () => autoFocus(document.querySelector<HTMLElement>('.chrome-popover :is(button, input, select, a[href]):not([disabled])'));
+    const frame = requestAnimationFrame(() => { if (popoverKind !== 'downloads' || document.hasFocus()) first(); });
+    if (popoverKind === 'downloads') addEventListener('focus', first, {once: true});
+    return () => { cancelAnimationFrame(frame); removeEventListener('focus', first); };
   }, [isSurface, popoverKind]);
   // More menu: focus its first item on open (its Glass also carries the
   // ArrowUp/Down cycling handler, mirroring the tab menu).
@@ -1843,7 +1860,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <div className="setting"><span>Bookmarks, history, cookies and passwords</span>
             <Button size="sm" disabled={!importSource || importing}
               onClick={() => { setImporting(true); bridge.dispatch({type: 'importFromBrowser', source: importSource}); }}>{importing ? 'Importing…' : 'Import'}</Button></div>
-          <p className="settings-note">Passwords are decrypted with the source browser's own keyring entry (or its Linux fallback) and stored in this profile only. Imported logins autofill on their sites.</p>
+          <p className="settings-note">Passwords are decrypted with the source browser's own keyring entry (or its Linux fallback) and stored in this profile only. On a site with a saved login, the key in the address bar fills it in.</p>
         </> : <p className="settings-note">No Chromium or Firefox profiles found on this system.</p>}
         {browser.importResult && <p className="settings-note import-result" role="status">{browser.importResult}</p>}
         {(browser.passwords ?? []).length > 0 && <>
@@ -2246,6 +2263,14 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                     : browser.appInstall?.state === 'error' ? browser.appInstall.text
                     : appInstalled ? 'Open app window' : 'Install app'}
                     icon={<AppWindow />} disabled={browser.appInstall?.state === 'installing'} onClick={() => bridge.dispatch({type: 'installWebApp'})} />}
+                {(browser.logins ?? []).length > 0 && <Tool label="Saved logins" icon={<KeyRound />} popupKind="dialog" expanded={showSiteInfo} controlsId="popover-siteinfo"
+                  onClick={event => {
+                    // The card opens under the key, not at the field's start.
+                    const key = event.currentTarget.getBoundingClientRect();
+                    lastOmniRect.current = '';
+                    if (native) bridge.dispatch({type: 'popoverPlace', x: Math.max(0, Math.round(key.right - 350 * UI_SCALE)), width: Math.round(350 * UI_SCALE), y: Math.round(key.bottom + 10 * UI_SCALE)});
+                    setShowSiteInfo(value => !value); setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false);
+                  }} />}
                 {!isStartUrl(active.url) && /^https?:\/\//.test(active.url) &&
                   <Tool label={isBookmarked ? 'Remove bookmark' : 'Bookmark page'} hint={combo('bookmark')}
                     icon={<Star className={isBookmarked ? 'bookmarked-star' : undefined} />} pressed={isBookmarked} onClick={toggleBookmarkActive} />}
@@ -2509,6 +2534,13 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       </Glass>}
       {cardShown('siteinfo', siteinfoPopover) && <Glass id="popover-siteinfo" className={`chrome-popover siteinfo-popover${cardClosing(siteinfoPopover) ? ' closing' : ''}`} variant="regular" role="dialog" aria-label="Site information" style={{position: 'fixed'}}>
         <div className="extensions-head"><strong>Site information</strong></div>
+        {(browser.logins ?? []).map(username => <div key={username} className="setting login">
+          <span>{username || 'No username'}</span>
+          <Button size="sm" aria-label={`Fill login ${username}`} onClick={() => {
+            bridge.dispatch({type: 'fillLogin', origin: new URL(active.url).origin, username});
+            setShowSiteInfo(false);
+          }}>Fill</Button>
+        </div>)}
         <p className="settings-note">{active.url}</p>
         <p className="settings-note">{active.url.startsWith('https://') ? 'Secure connection (HTTPS).' : active.url.startsWith('http://') ? 'Not secure (HTTP) — this site is served over plain HTTP.' : 'Internal or non-web page.'}</p>
         <p className="settings-note">{browser.blockedRequests ?? 0} {(browser.blockedRequests ?? 0) === 1 ? 'request' : 'requests'} blocked on this page.</p>
@@ -2594,6 +2626,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <Tool label="Next match" hint="Enter" icon={<ChevronDown />} disabled={!findText.trim()}
           onClick={() => bridge.dispatch({type: 'find', text: findText, direction: 'next'})} />
         <Tool label="Close find" icon={<X />} onClick={() => stopFind(true)} />
+      </Glass>}
+      {active.crashed && <Glass className="chrome-prompt" variant="regular" role="alert" aria-label="Page stopped working">
+        <span>This page stopped working.</span>
+        <Button size="sm" onClick={() => bridge.dispatch({type: 'reload'})}>Reload</Button>
       </Glass>}
       {permission && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Site permission">
         <span><strong>{permission.origin}</strong> requests access to {/camera|microphone/.test(permission.kind) ? `your ${permission.kind}` : permission.kind}.</span>

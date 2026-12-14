@@ -12,7 +12,7 @@ means no code for it was found, not that it was tested and failed.
 | Screen sharing | `getDisplayMedia` is refused: there is no picker to choose a window or screen. Camera and microphone work. |
 | Reading the clipboard from a page | `navigator.clipboard.readText()` is refused without asking. Ctrl+V and writing to the clipboard work. |
 | Bookmark folders | Bookmarks have a full page but are one flat list (no folders). |
-| Saving new passwords | Passwords can be imported and listed, but sites don't get a "Save password?" prompt or autofill. |
+| Saving new passwords | Passwords can be imported, listed and filled in from the key in the address bar, but there is no "Save password?" prompt. |
 | Address and card autofill | Turned off (privacy settings) with no Browsella replacement. |
 | Normal (non-private) second window | Only private windows and web-app windows open separately; no "New window" for the same profile. |
 | Glass everywhere | The site-login (HTTP password) box is Chromium's: this CEF never calls its login hook. So are dialogs and right-click menus inside pop-up windows, and drop-down lists in pages. |

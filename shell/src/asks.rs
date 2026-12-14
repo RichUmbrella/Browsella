@@ -13,7 +13,7 @@ use std::{cell::RefCell, sync::atomic::{AtomicI32, Ordering}};
 pub static ACTIVE_TAB: AtomicI32 = AtomicI32::new(-1);
 
 #[derive(Clone)]
-enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback) }
+enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, super::leave::Closing) }
 
 #[derive(Clone, Default)]
 pub struct Answer { pub text: String, pub item: i32 }
@@ -34,6 +34,7 @@ wrap_task! {
                 (Reply::Menu(menu), None) => menu.cancel(),
                 (Reply::Dialog(dialog), Some(a)) => dialog.cont(1, Some(&a.text.as_str().into())),
                 (Reply::Dialog(dialog), None) => dialog.cont(0, None),
+                (Reply::Leave(tab, closing), answer) => super::leave::decided(*tab, *closing, answer.is_some()),
             }
         }
     }
@@ -68,6 +69,12 @@ pub fn kind() -> Option<String> { ASK.with_borrow(|slot| slot.as_ref().map(|ask|
 pub fn tab() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask.tab)) }
 pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask.card.clone())) }
 
+/// Closing this tab or the window would lose what the user typed here.
+pub fn leave(tab: i32, closing: super::leave::Closing) {
+    show(tab, json!({"type": "leave"}), None, Reply::Leave(tab, closing));
+}
+pub fn leaving() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Leave(..)))) }
+
 /// Where a menu opens: `ask:<id>:<x>:<y>`. Dialogs (`ask:<id>`) are centred.
 pub fn anchor(kind: &str) -> Option<(i32, i32)> {
     let mut parts = kind.strip_prefix("ask:")?.splitn(3, ':').skip(1);
@@ -100,6 +107,8 @@ wrap_jsdialog_handler! {
         fn on_before_unload_dialog(&self, browser: Option<&mut Browser>, _message_text: Option<&CefString>, is_reload: i32,
                                    callback: Option<&mut JsdialogCallback>) -> i32 {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
+            // The window is already closing: `leave` asked before it started.
+            if super::CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 { callback.cont(1, None); return 1; }
             if !on_screen(browser) { return 0; }
             show(browser.identifier(), json!({"type": if is_reload != 0 { "reload" } else { "leave" }}), None, Reply::Dialog(callback.clone()));
             1

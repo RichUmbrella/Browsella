@@ -95,7 +95,7 @@ wrap_string_visitor! {
     impl CefStringVisitor {
         fn visit(&self, source: Option<&CefString>) {
             let Some(source) = source else { return };
-            let current = super::SHELL.with_borrow(|shell| shell.as_ref().and_then(|shell| {
+            let current = super::peek(|shell| shell.as_ref().and_then(|shell| {
                 let active = shell.tabs.get(shell.active)?.browser()?;
                 let url = CefString::from(&active.main_frame()?.url()).to_string();
                 Some(active.identifier() == self.tab && url == self.url)
@@ -180,7 +180,7 @@ wrap_window_delegate! {
                 window.add_child_view(Some(&mut View::from(&reader)));
                 window.set_title(Some(&"Browsella Reader".into()));
                 // Fit and centre on the browser window, not the screen.
-                let parent = super::SHELL.with_borrow(|slot| slot.as_ref().map(|sh| sh.window.bounds()));
+                let parent = super::peek(|slot| slot.as_ref().map(|sh| sh.window.bounds()));
                 match parent {
                     Some(p) if p.width > 0 && p.height > 0 => {
                         let (w, h) = ((p.width * 9 / 10).clamp(440, 880), (p.height * 9 / 10).clamp(360, 760));
@@ -190,7 +190,7 @@ wrap_window_delegate! {
                 }
                 // Reader toggle follows the user's binding (default Ctrl+Alt+R);
                 // Escape always closes as a fallback if the page JS misses it.
-                let binding = super::SHELL.with_borrow(|slot| slot.as_ref()
+                let binding = super::peek(|slot| slot.as_ref()
                     .and_then(|sh| sh.shortcuts.get("reader").cloned()))
                     .and_then(|combo| super::accelerator(&combo));
                 match binding {

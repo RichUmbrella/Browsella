@@ -231,9 +231,28 @@ pub fn save_passwords(path: &Path, entries: &[StoredPassword]) -> io::Result<()>
     result
 }
 
+/// Far above what a full session holds (1000 visits, 5000 bookmarks, 80 icons).
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 impl Session {
-    pub fn load(path: &Path) -> Option<Self> {
-        if fs::metadata(path).ok()?.len() > 2 * 1024 * 1024 {
+    /// The saved session for this launch. A good file is copied to `.bak`; one
+    /// that can't be read is kept as `.bad` (the next save would overwrite it)
+    /// and the last good copy is used.
+    pub fn open(path: &Path) -> Option<Self> {
+        let backup = path.with_extension("json.bak");
+        if let Some(session) = Self::load(path) {
+            if let Err(error) = fs::copy(path, &backup) { eprintln!("Unable to back up the Browsella session: {error}"); }
+            return Some(session);
+        }
+        if path.exists() {
+            eprintln!("Browsella session is unreadable; using the last good copy");
+            let _ = fs::rename(path, path.with_extension("json.bad"));
+        }
+        Self::load(&backup)
+    }
+
+    fn load(path: &Path) -> Option<Self> {
+        if fs::metadata(path).ok()?.len() > MAX_BYTES {
             return None;
         }
         let mut session: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
@@ -289,11 +308,17 @@ impl Session {
             valid_value && valid_key
         });
         while session.site_permissions.len() > 200 { session.site_permissions.pop_first(); }
-        session.saved_tab_urls.retain(|url| url.len() <= 8192 && super::web_url(url).is_some());
-        session.saved_tab_urls.truncate(32);
-        session.saved_active_tab = session.saved_active_tab.min(session.saved_tab_urls.len().saturating_sub(1));
-        let tab_count = session.saved_tab_urls.len();
-        session.saved_pinned_tabs.retain(|i| *i < tab_count);
+        // Dropping a bad address moves the ones after it: move the pins and the active tab along.
+        let (active, pins) = (session.saved_active_tab, std::mem::take(&mut session.saved_pinned_tabs));
+        session.saved_active_tab = 0;
+        let mut urls = Vec::new();
+        for (i, url) in std::mem::take(&mut session.saved_tab_urls).into_iter().enumerate() {
+            if url.len() > 8192 || super::web_url(&url).is_none() || urls.len() >= 128 { continue; }
+            if i == active { session.saved_active_tab = urls.len(); }
+            if pins.contains(&i) { session.saved_pinned_tabs.push(urls.len()); }
+            urls.push(url);
+        }
+        session.saved_tab_urls = urls;
         for app in &mut session.web_apps {
             app.name = app.name.trim().chars().take(80).collect();
         }
@@ -307,6 +332,7 @@ impl Session {
     pub fn save(&self, path: &Path) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        let _ = fs::remove_file(&temporary); // left by a crash under the same process id
         let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
         let result = (|| {
             serde_json::to_writer(&mut file, self)?;
@@ -318,5 +344,58 @@ impl Session {
             let _ = fs::remove_file(temporary);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("browsella-session-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn sample() -> Session {
+        serde_json::from_str(r#"{"width":900,"height":700,"maximized":false,"bookmarks":[{"url":"https://example.com/","title":"Kept"}],
+            "saved_tab_urls":["https://a.test/","ftp://bad/","https://b.test/","https://c.test/"],"saved_active_tab":3,"saved_pinned_tabs":[0,2]}"#).unwrap()
+    }
+
+    #[test]
+    fn a_damaged_session_is_kept_and_the_backup_used() {
+        let dir = folder("damaged");
+        let path = dir.join("browsella-session.json");
+        assert!(Session::open(&path).is_none());
+        sample().save(&path).unwrap();
+        assert_eq!(Session::open(&path).unwrap().bookmarks.len(), 1);
+        fs::write(&path, b"{\"width\":900,").unwrap();
+        let session = Session::open(&path).unwrap();
+        assert_eq!(session.bookmarks[0].title, "Kept");
+        assert_eq!(fs::read(dir.join("browsella-session.json.bad")).unwrap(), b"{\"width\":900,");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_session_over_two_megabytes_still_loads() {
+        let dir = folder("big");
+        let path = dir.join("browsella-session.json");
+        let mut session = sample();
+        for i in 0..80 { session.favicons.insert(format!("host{i}.test"), format!("data:image/png;base64,{}", "A".repeat(32000))); }
+        session.save(&path).unwrap();
+        assert!(fs::metadata(&path).unwrap().len() > 2 * 1024 * 1024);
+        assert_eq!(Session::open(&path).unwrap().favicons.len(), 80);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pins_and_active_tab_follow_dropped_addresses() {
+        let dir = folder("pins");
+        let path = dir.join("browsella-session.json");
+        sample().save(&path).unwrap();
+        let session = Session::open(&path).unwrap();
+        assert_eq!(session.saved_tab_urls, ["https://a.test/", "https://b.test/", "https://c.test/"]);
+        assert_eq!((session.saved_active_tab, session.saved_pinned_tabs), (2, vec![0, 1]));
+        let _ = fs::remove_dir_all(dir);
     }
 }

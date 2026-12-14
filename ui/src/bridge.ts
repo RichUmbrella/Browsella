@@ -19,6 +19,8 @@ export interface Tab {
   loading?: boolean;
   favicon?: string | null;
   failedUrl?: string | null;
+  /** The page's process ended; it shows its last picture until reloaded. */
+  crashed?: boolean;
 }
 
 export interface Bookmark {
@@ -98,6 +100,8 @@ export interface BrowserState {
   /** Last web-app install outcome reported by the shell. */
   appInstall?: {state: 'installing' | 'installed' | 'warning' | 'error'; text: string} | null;
   passwords?: readonly {origin: string; username: string; password: string}[];
+  /** Usernames saved for the active https site (never the passwords). */
+  logins?: readonly string[];
   sitePermissions?: Partial<Record<SitePermissionKind, string | null>>;
   restoreTabs?: boolean;
   autoUpdate?: boolean;
@@ -123,6 +127,7 @@ export type BrowserCommand =
   | { type: 'closeExtensionPopup' | 'cancelExtensionInstall' | 'dismissExtensionInstall' | 'restart' }
   | { type: 'removeWebApp'; slug: string }
   | { type: 'getPasswords' }
+  | { type: 'fillLogin'; origin: string; username: string }
   | { type: 'setSitePermission'; kind: SitePermissionKind; decision: 'allow' | 'deny' | null }
   | { type: 'setRestoreTabs'; enabled: boolean }
   | { type: 'setAutoUpdate'; enabled: boolean }

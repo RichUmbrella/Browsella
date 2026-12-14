@@ -57,6 +57,9 @@ export function createCefBridge(): BrowserBridge {
     if (listeners.size > 0) setTimeout(refresh, 250);
   }
 
+  // A tab closes after its page agreed, not in the reply to the command.
+  globalThis.addEventListener?.('browsella-state', () => void submit({type: 'state'}));
+
   // App.fit owns layout measurement (including Find, Sidebar, suggestions,
   // tab-menu, and `overlayHeight`); duplicate observers would overwrite it.
   // The popover surface is separately size-to-content.

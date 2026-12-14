@@ -32,7 +32,10 @@ pub fn apply(command: &CommandLine) {
 pub fn apply_preferences(preferences: &PreferenceManager) {
     for key in ["safebrowsing.enabled", "safebrowsing.enhanced", "search.suggest_enabled",
                 "translate.enabled", "credentials_enable_service", "autofill.profile_enabled",
-                "autofill.credit_card_enabled"] {
+                "autofill.credit_card_enabled",
+                // Chromium's own download bubble opened over the first tab and
+                // took the keyboard; Browsella has its Downloads card.
+                "download_bubble.partial_view_enabled"] {
         set(preferences, key, |value| value.set_bool(0));
     }
     // Block third-party cookies (1 = kBlockThirdParty) like Helium's default.

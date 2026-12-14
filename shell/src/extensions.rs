@@ -78,6 +78,17 @@ fn parse_content_length(headers_path: &Path) -> Option<u64> {
     len
 }
 
+/// Puts a verified unpack in place. Whatever was there goes to `scratch`, and
+/// comes back if the swap fails.
+fn replace_dir(fresh: &Path, destination: &Path, scratch: &Path) -> bool {
+    let old = scratch.join("previous");
+    let had = destination.symlink_metadata().is_ok();
+    if had && std::fs::rename(destination, &old).is_err() { return false; }
+    if std::fs::rename(fresh, destination).is_ok() { return true; }
+    if had { let _ = std::fs::rename(&old, destination); }
+    false
+}
+
 pub fn start_webstore_install(
     id: String,
     ext_root: PathBuf,
@@ -120,21 +131,6 @@ pub fn start_webstore_install(
         };
         let _ = std::fs::create_dir_all(&ext_root);
         let destination = ext_root.join(&id);
-        if destination.join("manifest.json").is_file() {
-            let final_dir = destination.canonicalize().unwrap_or(destination).to_string_lossy().into_owned();
-            let meta = read_extension_meta(&final_dir);
-            update_install(&mut |p| {
-                p.name = meta.name.clone();
-                p.icon = meta.icon.clone();
-                p.permissions = meta.permissions.clone();
-                p.dir = Some(final_dir.clone());
-                p.stage = "permissions";
-            });
-            if !cancel.load(Ordering::Relaxed) { on_unpacked(final_dir); }
-            on_update();
-            return;
-        }
-
         let url = format!(
             "https://clients2.google.com/service/update2/crx?response=redirect&acceptformat=crx3&prodversion=156.0.8078.129&x=id%3D{id}%26installsource%3Dondemand%26uc"
         );
@@ -155,7 +151,7 @@ pub fn start_webstore_install(
         }
         let temporary = transfer.join(format!("{id}.crx"));
         let headers_tmp = transfer.join(format!("{id}.headers"));
-        let _cleanup = TransferDir(transfer);
+        let _cleanup = TransferDir(transfer.clone());
         let Ok(mut child) = std::process::Command::new("curl")
             .arg("-fsSL").arg("--max-time").arg("120")
             .arg("-D").arg(&headers_tmp)
@@ -242,7 +238,7 @@ pub fn start_webstore_install(
         update_install(&mut |p| { p.stage = "unpacking"; });
         on_update();
 
-        let Some(unpacked) = crate::content_requests::unpack_crx(&temporary, &ext_root) else {
+        let Some(unpacked) = crate::content_requests::unpack_crx(&temporary, &transfer).filter(|fresh| replace_dir(fresh, &destination, &transfer)) else {
             let _ = std::fs::remove_file(&temporary);
             update_install(&mut |p| {
                 p.stage = "failed";
@@ -251,7 +247,8 @@ pub fn start_webstore_install(
             on_update();
             return;
         };
-        let final_dir = unpacked.canonicalize().unwrap_or(unpacked).to_string_lossy().into_owned();
+        drop(unpacked); // moved into place
+        let final_dir = destination.canonicalize().unwrap_or(destination).to_string_lossy().into_owned();
         let meta = read_extension_meta(&final_dir);
         update_install(&mut |p| {
             p.name = meta.name.clone();
@@ -500,4 +497,29 @@ pub fn read_extension_meta(dir: &str) -> ExtensionMeta {
         }
     }
     ExtensionMeta { id, name, version, icon, popup, options, permissions }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_install_replaces_what_was_there() {
+        let root = std::env::temp_dir().join(format!("browsella-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (fresh, destination, scratch) = (root.join("t/new"), root.join("id"), root.join("t"));
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(fresh.join("manifest.json"), "verified").unwrap();
+        std::fs::write(destination.join("manifest.json"), "planted").unwrap();
+        std::fs::write(destination.join("extra.js"), "planted").unwrap();
+        assert!(replace_dir(&fresh, &destination, &scratch));
+        assert_eq!(std::fs::read_to_string(destination.join("manifest.json")).unwrap(), "verified");
+        assert!(!destination.join("extra.js").exists());
+        // Nothing to put in place: the installed copy survives.
+        std::fs::remove_dir_all(scratch.join("previous")).unwrap();
+        assert!(!replace_dir(&fresh, &destination, &scratch));
+        assert!(destination.join("manifest.json").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
