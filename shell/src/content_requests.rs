@@ -120,8 +120,11 @@ fn offer_external(browser: Option<&Browser>, url: &str, gesture: bool) -> bool {
 }
 
 /// Answers from memory, or puts the question to the user.
+/// Never remembered: a page changing files, and sharing the screen.
+fn asked_every_time(kind: &str) -> bool { matches!(kind, "files" | "screen" | "screen with sound") }
+
 fn ask(tab: i32, id: u64, origin: String, kind: &'static str, callback: Answer) {
-    if let Some(allow) = remembered(&origin, kind) {
+    if let Some(allow) = remembered(&origin, kind).filter(|_| !asked_every_time(kind)) {
         return callback.give(if allow { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
     }
     let previous = PROMPTS.with_borrow_mut(|prompts| {
@@ -351,7 +354,7 @@ pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()
     let result = if !current { PermissionRequestResult::DISMISS }
         else if allow { PermissionRequestResult::ACCEPT }
         else { PermissionRequestResult::DENY };
-    if current && prompt.kind != "files" {
+    if current && !asked_every_time(prompt.kind) {
         for kind in prompt.kind.split(" and ") { set_chromium_permission(browser, &prompt.origin, kind, Some(allow)); }
         // Persist via the Pending queue: resolve_permission runs inside
         // dispatch (SHELL already mutably borrowed there).
@@ -508,11 +511,16 @@ wrap_permission_handler! {
             let Some(callback) = callback else { return 1; };
             let mic = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw() as u32;
             let camera = MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw() as u32;
-            // Screen capture stays refused: there is no picker to choose what to share.
+            // Screen sharing, asked every time: on Wayland the desktop's own picker follows (PipeWire);
+            // on plain X11 Chromium shares the whole screen.
+            let screen = MediaAccessPermissionTypes::DESKTOP_VIDEO_CAPTURE.get_raw() as u32;
+            let sound = MediaAccessPermissionTypes::DESKTOP_AUDIO_CAPTURE.get_raw() as u32;
             let kind = match requested {
                 only if only == mic => Some("microphone"),
                 only if only == camera => Some("camera"),
                 both if both == mic | camera => Some("camera and microphone"),
+                only if only == screen => Some("screen"),
+                both if both == screen | sound => Some("screen with sound"),
                 _ => None,
             };
             let details = browser.zip(origin).zip(kind).and_then(|((browser, origin), kind)| {

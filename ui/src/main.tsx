@@ -2594,7 +2594,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       {/* Always present, so screen readers announce a prompt when its text arrives. */}
       <div className="visually-hidden" role="status" aria-live="polite">{permission ? `${permission.origin} asks for permission: ${permission.kind}. Allow or Block buttons are in the toolbar.` : ''}</div>
       {permission && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Site permission">
-        <span><strong>{permission.origin}</strong> wants to {permission.kind === 'files' ? 'view and change files or folders you picked' : permission.kind.split(' and ').map(kind => SITE_PERMISSIONS[kind as keyof typeof SITE_PERMISSIONS]?.[1] ?? kind).join(' and ')}.</span>
+        <span><strong>{permission.origin}</strong> wants to {permission.kind === 'files' ? 'view and change files or folders you picked'
+          : permission.kind === 'screen' ? 'see your screen'
+          : permission.kind === 'screen with sound' ? 'see your screen and hear its sound' : permission.kind.split(' and ').map(kind => SITE_PERMISSIONS[kind as keyof typeof SITE_PERMISSIONS]?.[1] ?? kind).join(' and ')}.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: false})}>Block</Button>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: true})}>Allow</Button>
       </Glass>}
