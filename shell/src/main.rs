@@ -338,8 +338,19 @@ fn place_popup_cards(window: &Window, raise: bool) {
     let active = asks::ACTIVE_TAB.load(Ordering::Relaxed);
     let split = asks::SPLIT_TAB.load(Ordering::Relaxed);
     let placed = POPUP_ADDRESSES.with(|cell| cell.try_borrow().is_ok_and(|all| {
+        let client = window.client_area_bounds_in_screen();
         for entry in all.iter() {
-            let Some(page) = &entry.page else { continue };
+            let Some(page) = &entry.page else {
+                // The first tab's pop-up, a window of its own: keep it over the page like a card, and hide it with its tab.
+                let Some(own) = entry.popup.window() else { continue };
+                let b = own.bounds();
+                let (x, y) = (client.x + (size.width - b.width) / 2, client.y + top + (size.height - top - b.height).max(0) / 2);
+                if (b.x, b.y) != (x, y) { own.set_position(Some(&Point { x, y })); }
+                shape_popup_window(&own);
+                let shown = (entry.opener == active || entry.opener == split) as i32;
+                if entry.shown.replace(shown) != shown { if shown != 0 { own.show(); } else { own.hide(); } }
+                continue;
+            };
             let (strip, frame) = ((44.0 * entry.scale).round() as i32, (6.0 * entry.scale).round() as i32);
             let w = (entry.width.max((240.0 * entry.scale) as i32) + 2 * frame).min((size.width - 32).max(1));
             let h = (entry.height + strip + frame).min((size.height - top - 32).max(strip + frame + 1));
@@ -390,6 +401,11 @@ wrap_window_delegate! {
             1
         }
         fn can_resize(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        // A child of the browser window, without a frame: no taskbar entry, and it stays over Browsella like a card.
+        fn parent_window(&self, _w: Option<&mut Window>, _menu: Option<&mut i32>, _activate: Option<&mut i32>) -> Option<Window> {
+            peek(|slot| slot.as_ref().map(|shell| shell.window.clone()))
+        }
+        fn is_frameless(&self, _w: Option<&mut Window>) -> i32 { 1 }
         // The page closes first, and may ask to stay: not when its tab or Browsella is closing.
         fn can_close(&self, _w: Option<&mut Window>) -> i32 {
             let ending = POPUP_ADDRESSES.with(|cell| cell.try_borrow().is_ok_and(|all| all.iter().any(|e| e.ending.get() && e.popup.is_same(Some(&mut View::from(&self.popup))) != 0)));
@@ -432,10 +448,13 @@ wrap_window_delegate! {
                     opener: self.opener, width: self.width, height: strip, scale, url, shown: 1.into(), ending: false.into() }));
             }
             window.show();
+            shape_popup_window(window);
             popup.request_focus();
         }
         fn on_window_bounds_changed(&self, window: Option<&mut Window>, _bounds: Option<&Rect>) {
-            let Some(width) = window.map(|w| w.client_area_bounds_in_screen().width.max(1)) else { return };
+            let Some(window) = window else { return };
+            shape_popup_window(window);
+            let width = window.client_area_bounds_in_screen().width.max(1);
             refresh_popup_addresses(|entry| {
                 let ours = entry.popup.is_same(Some(&mut View::from(&self.popup))) != 0;
                 if ours { entry.overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height: entry.height })); }
@@ -444,6 +463,24 @@ wrap_window_delegate! {
         }
         fn on_window_destroyed(&self, _w: Option<&mut Window>) {
             POPUP_ADDRESSES.with_borrow_mut(|all| all.retain(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) == 0));
+        }
+    }
+}
+
+/// The first tab's pop-up window: rounded like the pages, without the line Chromium draws round a frameless window (its outer 2 px).
+fn shape_popup_window(window: &Window) {
+    let size = window.size();
+    window_shape::shape_rounded_inset(window.window_handle(), size.width, size.height, layout::PAGE_CORNER_RADIUS as f64, true, true, 2);
+    // CEF puts back a plain rectangle after its own layout: shape again once that has run.
+    post_delayed_task(ThreadId::UI, Some(&mut ShapePopupWindow::new(window.clone())), 120);
+}
+
+wrap_task! {
+    struct ShapePopupWindow { window: Window }
+    impl Task {
+        fn execute(&self) {
+            let size = self.window.size();
+            window_shape::shape_rounded_inset(self.window.window_handle(), size.width, size.height, layout::PAGE_CORNER_RADIUS as f64, true, true, 2);
         }
     }
 }

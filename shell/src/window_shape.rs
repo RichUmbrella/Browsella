@@ -219,6 +219,11 @@ fn rounded_rects(width: i32, height: i32, radius: i32, top: bool, bottom: bool) 
 /// `dip_height` are the view bounds in DIP; `radius_dip` is the corner
 /// radius in DIP. A radius of 0 (or maximized windows) shapes square.
 pub fn shape_rounded(handle: c_ulong, dip_width: i32, dip_height: i32, radius_dip: f64, round_top: bool, round_bottom: bool) {
+    shape_rounded_inset(handle, dip_width, dip_height, radius_dip, round_top, round_bottom, 0);
+}
+
+/// `shape_rounded`, `inset_px` device pixels inside the window's edge (trims a frame line Chromium draws there).
+pub fn shape_rounded_inset(handle: c_ulong, dip_width: i32, dip_height: i32, radius_dip: f64, round_top: bool, round_bottom: bool, inset_px: i32) {
     if handle == 0 {
         return;
     }
@@ -228,7 +233,8 @@ pub fn shape_rounded(handle: c_ulong, dip_width: i32, dip_height: i32, radius_di
     if ok == 0 || attrs.width <= 0 || attrs.height <= 0 {
         return;
     }
-    let (width_px, height_px) = (attrs.width, attrs.height);
+    let inset = inset_px.clamp(0, attrs.width.min(attrs.height) / 4);
+    let (width_px, height_px) = (attrs.width - 2 * inset, attrs.height - 2 * inset);
     let scale = if dip_width > 0 {
         width_px as f64 / dip_width as f64
     } else if dip_height > 0 {
@@ -245,6 +251,7 @@ pub fn shape_rounded(handle: c_ulong, dip_width: i32, dip_height: i32, radius_di
     } else {
         vec![XRectangle { x: 0, y: 0, width: width_px as u16, height: height_px as u16 }]
     };
+    let rects: Vec<XRectangle> = rects.into_iter().map(|r| XRectangle { x: r.x + inset as i16, y: r.y + inset as i16, ..r }).collect();
     if rects.is_empty() {
         return;
     }
