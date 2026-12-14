@@ -370,6 +370,8 @@ impl Shell {
             _ => return,
         }
         self.layout_views();
+        // The window changing size can leave the page without the keyboard (Space to pause, Esc).
+        post_delayed_task(ThreadId::UI, Some(&mut Refocus::new()), 400);
     }
 
     /// Leaving the fullscreen tab (switch/close) ends its page fullscreen.
