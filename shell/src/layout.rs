@@ -220,6 +220,7 @@ impl Shell {
         if relayout {
             if self.popover_shown.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
             if self.ext_shown.get() { if let Some(o) = &self.ext_popup_overlay { o.set_visible(1); } }
+            self.raise_ext_card();
             // Re-showing an activatable tab overlay takes focus; give it back to the chrome if it owned it.
             if self.chrome_focus && self.ext_popup.is_none() { self.focus_chrome(); }
             let _ = post_delayed_task(ThreadId::UI, Some(&mut Refocus::new()), 30);

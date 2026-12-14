@@ -18,6 +18,9 @@ thread_local! {
 /// The last picture of tab `id`, as a `data:` URL.
 pub fn picture(id: i32) -> Option<String> { PICTURES.with_borrow(|all| all.get(&id).cloned()) }
 
+/// Performance-saving mode came on: old pictures would only go stale.
+pub fn clear() { PICTURES.with_borrow_mut(BTreeMap::clear); }
+
 pub fn forget(id: i32) {
     PICTURES.with_borrow_mut(|all| { all.remove(&id); });
     OBSERVERS.with_borrow_mut(|all| { all.remove(&id); });

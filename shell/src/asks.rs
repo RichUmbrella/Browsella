@@ -26,9 +26,11 @@ enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, 
 #[derive(Clone, Default)]
 pub struct Answer { pub text: String, pub item: i32 }
 
-struct Ask { id: u64, tab: i32, kind: String, card: Value, reply: Reply }
+/// `page` asked; `tab` is what on screen it belongs to (`owner`).
+struct Ask { id: u64, tab: i32, page: i32, kind: String, card: Value, reply: Reply }
 thread_local! {
     static ASK: RefCell<Option<Ask>> = const { RefCell::new(None) };
+    static LAST_PAGE: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
@@ -62,13 +64,28 @@ fn owner(browser: &Browser) -> Option<i32> {
     on_screen(tab).then_some(tab)
 }
 
-fn show(tab: i32, mut card: Value, at: Option<(i32, i32)>, reply: Reply) {
+fn show(tab: i32, page: i32, mut card: Value, at: Option<(i32, i32)>, reply: Reply) {
     cancel();
     let id = NEXT.with(|next| next.replace(next.get() + 1));
     card["id"] = id.into();
+    LAST_PAGE.set(page);
     let kind = at.map_or(format!("ask:{id}"), |(x, y)| format!("ask:{id}:{x}:{y}"));
-    ASK.with_borrow_mut(|slot| *slot = Some(Ask { id, tab, kind: kind.clone(), card, reply }));
+    ASK.with_borrow_mut(|slot| *slot = Some(Ask { id, tab, page, kind: kind.clone(), card, reply }));
     defer(Pending::Ask(kind));
+}
+
+/// True while another page waits for an answer here: a second question would cancel the first, typed text and all.
+fn taken(browser: &Browser) -> bool {
+    ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| ask.page != browser.identifier() && !matches!(ask.reply, Reply::Menu(_))))
+}
+
+/// The page behind the last card, when that isn't the active tab: it gets the keyboard back.
+pub fn other_page() -> Option<BrowserView> {
+    let page = LAST_PAGE.get();
+    if page == ACTIVE_TAB.load(Ordering::Relaxed) { return None; }
+    let mut browser = browser_host_get_browser_by_identifier(page)?;
+    owner(&browser)?;
+    browser_view_get_for_browser(Some(&mut browser))
 }
 
 /// Drops the open card, answering it as the user pressing Escape would.
@@ -84,6 +101,7 @@ pub fn answer(id: u64, answer: Option<Answer>) -> Option<()> {
 
 /// The open card: its popover kind, tab, and what the popover view draws.
 pub fn kind() -> Option<String> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask.kind.clone())) }
+pub fn page() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask.page)) }
 pub fn tab() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask.tab)) }
 pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask.card.clone())) }
 
@@ -91,34 +109,34 @@ pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| 
 /// `stored`: where a save goes (`vault::Store::label`), so the card doesn't promise more.
 pub fn save_password(tab: i32, site: &str, login: super::session::StoredPassword, stored: &str) {
     if ASK.with_borrow(|slot| slot.is_some()) || !on_screen(tab) { return; }
-    show(tab, json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored}), None, Reply::SavePassword(login));
+    show(tab, tab, json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored}), None, Reply::SavePassword(login));
 }
 /// The sign-in's own page load resets its dialogs; the save card outlives that.
 pub fn saving_password() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SavePassword(_)))) }
 
 /// Closing this tab or the window would lose what the user typed here.
 pub fn leave(tab: i32, closing: super::leave::Closing) {
-    show(tab, json!({"type": "leave"}), None, Reply::Leave(tab, closing));
+    show(tab, tab, json!({"type": "leave"}), None, Reply::Leave(tab, closing));
 }
 pub fn leaving() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Leave(..)))) }
 
 /// `pip` got no answer from the tab on screen for a while: wait for it, or stop it?
 pub fn stuck(browser: &Browser) {
-    if let Some(tab) = owner(browser) { show(tab, json!({"type": "hung"}), None, Reply::Stuck(browser.clone())); }
+    if let Some(tab) = owner(browser) { show(tab, browser.identifier(), json!({"type": "hung"}), None, Reply::Stuck(browser.clone())); }
 }
 pub fn open() -> bool { ASK.with_borrow(|slot| slot.is_some()) }
 
 /// The same from Chromium, which reports it only for pages without a DevTools observer (pop-up cards).
 pub fn hung(browser: Option<&mut Browser>, callback: Option<&mut UnresponsiveProcessCallback>) -> i32 {
     let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
-    let Some(tab) = owner(browser) else { return 0 };
-    show(tab, json!({"type": "hung"}), None, Reply::Hung(callback.clone()));
+    let Some(tab) = owner(browser).filter(|_| !taken(browser)) else { return 0 };
+    show(tab, browser.identifier(), json!({"type": "hung"}), None, Reply::Hung(callback.clone()));
     1
 }
 /// The page answers again: its card goes.
 pub fn recovered(browser: Option<&mut Browser>) {
     if !ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Hung(_) | Reply::Stuck(_)))) { return; }
-    if let Some(tab) = browser.and_then(|b| owner(b)) { defer(Pending::AskGone(tab)); }
+    if let Some(browser) = browser { defer(Pending::AskGone(browser.identifier())); }
 }
 
 /// Where a menu opens: `ask:<id>:<x>:<y>`. Dialogs (`ask:<id>`) are centred.
@@ -145,9 +163,9 @@ wrap_jsdialog_handler! {
                        message_text: Option<&CefString>, default_prompt_text: Option<&CefString>,
                        callback: Option<&mut JsdialogCallback>, _suppress_message: Option<&mut i32>) -> i32 {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
-            let Some(tab) = owner(browser) else { return 0 };
+            let Some(tab) = owner(browser).filter(|_| !taken(browser)) else { return 0 };
             let kind = if dialog_type == JsdialogType::ALERT { "alert" } else if dialog_type == JsdialogType::CONFIRM { "confirm" } else { "prompt" };
-            show(tab, json!({"type": kind, "site": site(&clip(origin_url)), "text": clip(message_text), "value": clip(default_prompt_text)}),
+            show(tab, browser.identifier(), json!({"type": kind, "site": site(&clip(origin_url)), "text": clip(message_text), "value": clip(default_prompt_text)}),
                 None, Reply::Dialog(callback.clone()));
             1
         }
@@ -156,12 +174,15 @@ wrap_jsdialog_handler! {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
             // The window is already closing: `leave` asked before it started.
             if super::CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 { callback.cont(1, None); return 1; }
-            let Some(tab) = owner(browser) else { return 0 };
-            show(tab, json!({"type": if is_reload != 0 { "reload" } else { "leave" }}), None, Reply::Dialog(callback.clone()));
+            let Some(tab) = owner(browser).filter(|_| !taken(browser)) else { return 0 };
+            show(tab, browser.identifier(), json!({"type": if is_reload != 0 { "reload" } else { "leave" }}), None, Reply::Dialog(callback.clone()));
             1
         }
+        fn on_dialog_closed(&self, browser: Option<&mut Browser>) {
+            if browser.is_some_and(|b| page() != Some(b.identifier())) { post_delayed_task(ThreadId::UI, Some(&mut super::RaiseAsk::new()), 100); }
+        }
         fn on_reset_dialog_state(&self, browser: Option<&mut Browser>) {
-            if let Some(tab) = browser.and_then(|b| owner(b)) { defer(Pending::AskGone(tab)); }
+            if let Some(browser) = browser { defer(Pending::AskGone(browser.identifier())); }
         }
     }
 }
@@ -177,7 +198,7 @@ pub fn menu(browser: Option<&mut Browser>, params: Option<&mut ContextMenuParams
         if model.type_at(at) == MenuItemType::SEPARATOR { return Value::Null; }
         json!({"id": model.command_id_at(at), "label": CefString::from(&model.label_at(at)).to_string(), "enabled": model.is_enabled_at(at) != 0})
     }).collect();
-    show(tab, json!({"type": "menu", "items": items}), Some((x, y)), Reply::Menu(callback.clone()));
+    show(tab, browser.identifier(), json!({"type": "menu", "items": items}), Some((x, y)), Reply::Menu(callback.clone()));
     1
 }
 

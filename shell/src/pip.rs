@@ -20,8 +20,8 @@ const TOGGLE: &str = "(() => { if (document.pictureInPictureElement) return void
 thread_local! {
     /// The tab whose video is playing (or in picture-in-picture), if it is the one on screen.
     static PLAYING_TAB: Cell<Option<i32>> = const { Cell::new(None) };
-    static PROBE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
-    static MISSED: Cell<u32> = const { Cell::new(0) };
+    /// For each page on screen: the probe it still has to answer (0: none), and how many in a row it left unanswered.
+    static PROBES: RefCell<BTreeMap<i32, (i32, u32)>> = const { RefCell::new(BTreeMap::new()) };
     static OBSERVERS: RefCell<BTreeMap<i32, Registration>> = const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -30,6 +30,7 @@ pub fn playing(tab: i32) -> bool { PLAYING_TAB.get() == Some(tab) }
 
 pub fn forget(tab: i32) {
     OBSERVERS.with_borrow_mut(|all| { all.remove(&tab); });
+    PROBES.with_borrow_mut(|all| { all.remove(&tab); });
     if PLAYING_TAB.get() == Some(tab) { PLAYING_TAB.set(None); }
 }
 
@@ -48,31 +49,35 @@ pub fn stop(browser: &Browser) {
     if let Some(host) = browser.host() { host.execute_dev_tools_method(0, Some(&"Page.crash".into()), None); }
 }
 
-/// Counts probes in a row the tab on screen left unanswered (one every `PROBE_MS`), and asks about the page after `STUCK_AFTER`.
+/// Counts the probes in a row a page on screen left unanswered (one every `PROBE_MS`), and asks about it after `STUCK_AFTER`.
 fn watch(browser: &Browser, can_answer: bool) {
-    let waiting = can_answer && PROBE.get().is_some_and(|(tab, _)| tab == browser.identifier());
-    let missed = if waiting { MISSED.get() + 1 } else { 0 };
-    MISSED.set(if missed == STUCK_AFTER { 0 } else { missed });
-    if missed == STUCK_AFTER { super::asks::stuck(browser); }
+    let stuck = PROBES.with_borrow_mut(|all| {
+        let Some((message, missed)) = all.get_mut(&browser.identifier()) else { return false };
+        *missed = if can_answer && *message != 0 { *missed + 1 } else { 0 };
+        let stuck = *missed == STUCK_AFTER;
+        if stuck { *missed = 0; }
+        stuck
+    });
+    if stuck { super::asks::stuck(browser); }
 }
 
 /// Starts picture-in-picture in `browser`, or ends it.
 pub fn toggle(browser: &Browser) { let _ = evaluate(browser, TOGGLE, true); }
 
-/// Asks the tab on screen whether it plays a video; the answer arrives in `PipObserver`.
+/// Asks a page on screen whether it plays a video; the answer arrives in `PipObserver`.
 fn probe(browser: &Browser) {
     let id = browser.identifier();
     let url = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        PROBE.set(None);
-        if PLAYING_TAB.replace(None).is_some() { super::changed(); }
+        PROBES.with_borrow_mut(|all| { all.remove(&id); });
+        if PLAYING_TAB.get() == Some(id) { PLAYING_TAB.set(None); super::changed(); }
         return;
     }
     if !OBSERVERS.with_borrow(|all| all.contains_key(&id)) {
         let registration = browser.host().and_then(|host| host.add_dev_tools_message_observer(Some(&mut PipObserver::new())));
         if let Some(registration) = registration { OBSERVERS.with_borrow_mut(|all| { all.insert(id, registration); }); }
     }
-    if let Some(message) = evaluate(browser, PLAYING, false) { PROBE.set(Some((id, message))); }
+    if let Some(message) = evaluate(browser, PLAYING, false) { PROBES.with_borrow_mut(|all| all.entry(id).or_default().0 = message); }
 }
 
 wrap_dev_tools_message_observer! {
@@ -81,9 +86,11 @@ wrap_dev_tools_message_observer! {
         fn on_dev_tools_method_result(&self, browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
             let Some(browser) = browser else { return };
             let id = browser.identifier();
-            if PROBE.get() != Some((id, message_id)) { return; }
-            PROBE.set(None);
+            let ours = PROBES.with_borrow_mut(|all| all.get_mut(&id).filter(|probe| probe.0 == message_id).map(|probe| *probe = (0, 0)));
+            if ours.is_none() { return; }
             super::asks::recovered(Some(browser));
+            // The address-bar button is the active tab's.
+            if super::asks::ACTIVE_TAB.load(std::sync::atomic::Ordering::Relaxed) != id { return; }
             let playing = success != 0 && result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())
                 .and_then(|v| v.pointer("/result/value").and_then(serde_json::Value::as_bool)) == Some(true);
             let now = playing.then_some(id);
@@ -97,15 +104,25 @@ wrap_task! {
     pub struct PipWatch;
     impl Task {
         fn execute(&self) {
-            let active = super::peek(|slot| slot.as_ref().and_then(|shell| shell.tabs.get(shell.active)?.browser()));
-            // A page also waits while a dialog of ours, the system's (print) or a DevTools breakpoint holds it.
-            let front = super::peek(|slot| slot.as_ref().is_some_and(|shell| shell.window.is_active() != 0));
-            if let Some(page) = &active {
+            // The active tab first, then the other half of a split view.
+            let (pages, front) = super::peek(|slot| slot.as_ref().map(|shell| {
+                let split = shell.split_shown();
+                let other = shell.tabs.iter().filter_map(|t| t.browser()).find(|b| split == Some(b.identifier()));
+                let active = shell.tabs.get(shell.active).and_then(|t| t.browser());
+                (active.into_iter().chain(other).collect::<Vec<_>>(), shell.window.is_active() != 0)
+            })).unwrap_or_default();
+            PROBES.with_borrow_mut(|all| all.retain(|id, _| pages.iter().any(|page| page.identifier() == *id)));
+            for page in &pages {
+                // A page also waits while a dialog of ours, the system's (print) or a DevTools breakpoint holds it.
                 watch(page, front && !super::asks::open() && !super::content_requests::crashed(page.identifier())
                     && page.host().is_some_and(|host| host.has_dev_tools() == 0));
+                probe(page);
             }
-            match active {
-                Some(browser) => { probe(&browser); super::tab_preview::tick(&browser); }
+            match pages.first() {
+                Some(active) => {
+                    if PLAYING_TAB.get().is_some_and(|tab| tab != active.identifier()) { PLAYING_TAB.set(None); super::changed(); }
+                    super::tab_preview::tick(active);
+                }
                 None => if PLAYING_TAB.replace(None).is_some() { super::changed(); },
             }
             let _ = post_delayed_task(ThreadId::UI, Some(&mut PipWatch::new()), PROBE_MS);

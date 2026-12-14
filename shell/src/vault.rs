@@ -83,10 +83,11 @@ fn key_from(raw: &[u8]) -> Option<LessSafeKey> { Some(LessSafeKey::new(UnboundKe
 
 /// The keyring entry's name for this profile (a hash: no folder names in the keyring).
 /// A vault started over gets a new name (`ENTRY`), so the old vault's key is never replaced.
-fn keyring_id(profile: &Path) -> String {
+fn keyring_id(profile: &Path) -> String { entry_id(profile, &std::fs::read(profile.join(ENTRY)).unwrap_or_default()) }
+
+fn entry_id(profile: &Path, entry: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    let entry = std::fs::read(profile.join(ENTRY)).unwrap_or_default();
-    Sha256::digest([profile.as_os_str().as_encoded_bytes(), &entry].concat()).iter().take(12).map(|b| format!("{b:02x}")).collect()
+    Sha256::digest([profile.as_os_str().as_encoded_bytes(), entry].concat()).iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Long enough to answer an unlock prompt. A keyring that never answers (no prompter on the bus)
@@ -134,20 +135,31 @@ fn set_aside(profile: &Path) -> Option<PathBuf> {
     std::fs::rename(profile.join(FILE), &kept).ok().map(|()| kept)
 }
 
-/// Starts an empty vault under a new keyring entry, or puts everything back if the keyring refuses.
-fn start_over(profile: &Path, load: impl Fn(&Path) -> (Contents, Store)) -> Option<(Contents, Store)> {
+/// A new random key, stored in the keyring under `id` and read back: one that drops entries must not lock passwords away.
+fn new_key(id: &str) -> Option<LessSafeKey> {
+    let mut raw = [0u8; 32];
+    let made = SystemRandom::new().fill(&mut raw).is_ok() && keyring_store(id, &raw) && keyring_lookup(id).is_some_and(|back| back == raw);
+    let key = key_from(&raw).filter(|_| made);
+    raw.fill(0);
+    key
+}
+
+/// Starts a new vault under a new keyring entry, keeping the old file and its key.
+/// The slow part (the keyring) comes first, and stopping at any later point leaves
+/// a vault that the next start sets aside itself.
+fn start_over(profile: &Path, new_key: impl Fn(&str) -> Option<LessSafeKey>) -> Option<Store> {
     let mut name = [0u8; 16];
     SystemRandom::new().fill(&mut name).ok()?;
+    let key = new_key(&entry_id(profile, &name))?;
     let entry = profile.join(ENTRY);
     let before = std::fs::read(&entry).ok();
-    let kept = set_aside(profile)?;
-    if write_atomic(&entry, &name).is_ok() {
-        let loaded = load(profile);
-        if matches!(loaded.1, Store::Sealed { .. }) { return Some(loaded); }
-    }
-    let _ = match before { Some(name) => write_atomic(&entry, &name), None => std::fs::remove_file(&entry) };
-    let _ = std::fs::rename(kept, profile.join(FILE));
-    None
+    write_atomic(&entry, &name).ok()?;
+    let Some(kept) = set_aside(profile) else {
+        let _ = match before { Some(name) => write_atomic(&entry, &name), None => std::fs::remove_file(&entry) };
+        return None;
+    };
+    if let Some(name) = before { let _ = write_atomic(&PathBuf::from(format!("{}.entry", kept.display())), &name); }
+    Some(Store::Sealed { path: profile.join(FILE), key })
 }
 
 /// Opens (or creates) the profile's vault. Can wait on a keyring unlock prompt: run off the UI thread.
@@ -174,16 +186,7 @@ pub fn load(profile: &Path) -> (Contents, Store) {
         (Some(_), None) => (Contents::default(), Store::SessionOnly { reason: "keyring-locked" }),
         (None, Some(key)) => (Contents::default(), Store::Sealed { path: path.clone(), key }),
         (None, None) => {
-            let mut raw = [0u8; 32];
-            let made = SystemRandom::new().fill(&mut raw).is_ok() && keyring_store(&id, &raw)
-                // Read back: a keyring that drops entries must not lock away saved passwords.
-                && keyring_lookup(&id).is_some_and(|back| back == raw);
-            let store = match key_from(&raw).filter(|_| made) {
-                Some(key) => Store::Sealed { path: path.clone(), key },
-                None => Store::SessionOnly { reason: "no-keyring" },
-            };
-            raw.fill(0);
-            (Contents::default(), store)
+            (Contents::default(), new_key(&id).map_or(Store::SessionOnly { reason: "no-keyring" }, |key| Store::Sealed { path: path.clone(), key }))
         }
     };
     // Plain-text logins from older versions: move them in, check, then delete the old file.
@@ -232,7 +235,10 @@ pub fn reopen(profile: PathBuf, fresh: bool) {
     std::thread::spawn(move || {
         let mut loaded = load(&profile);
         if fresh && matches!(loaded.1, Store::SessionOnly { .. }) && profile.join(FILE).exists() {
-            if let Some(new) = start_over(&profile, load) { loaded = new; }
+            if let Some(store) = start_over(&profile, new_key) {
+                if let Err(error) = store.save(&loaded.0) { eprintln!("Unable to save passwords: {error}"); }
+                loaded.1 = store;
+            }
         }
         if let Ok(mut slot) = LOADED.lock() { *slot = Some(loaded); }
         BUSY.store(false, SeqCst);
@@ -278,9 +284,9 @@ mod tests {
         std::fs::write(dir.join(FILE), b"old").unwrap();
         let id = keyring_id(&dir);
         // The keyring refuses: everything is as it was.
-        assert!(start_over(&dir, |_| (Contents::default(), Store::SessionOnly { reason: "no-keyring" })).is_none());
+        assert!(start_over(&dir, |_| None).is_none());
         assert_eq!((std::fs::read(dir.join(FILE)).unwrap(), keyring_id(&dir)), (b"old".to_vec(), id.clone()));
-        let made = start_over(&dir, |p| (Contents::default(), Store::Sealed { path: p.join(FILE), key: key_from(&[1u8; 32]).unwrap() }));
+        let made = start_over(&dir, |_| key_from(&[1u8; 32]));
         assert!(made.is_some());
         assert_eq!(std::fs::read(dir.join("passwords.vault.bad")).unwrap(), b"old");
         assert_ne!(keyring_id(&dir), id);

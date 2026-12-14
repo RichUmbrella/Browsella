@@ -34,11 +34,10 @@ impl Shell {
                 self.tab_group.remove(&id);
                 // Leave the run: step past the group's remaining tabs.
                 if let Some(from) = find_after(&self.tabs, id) {
-                    let left = from.checked_sub(1).and_then(|i| self.group_of_index(i));
-                    if let Some(g) = left.filter(|g| self.group_of_index(from + 1) == Some(*g)) {
-                        let end = (from + 1..self.tabs.len()).take_while(|&i| self.group_of_index(i) == Some(g)).last().unwrap_or(from);
-                        self.move_tab(from, end);
-                    }
+                    let here = |i: &usize| self.workspace_at(*i) == self.workspace_at(from);
+                    let left = (0..from).rev().find(here).and_then(|i| self.group_of_index(i));
+                    let end = left.and_then(|g| (from + 1..self.tabs.len()).filter(here).take_while(|&i| self.group_of_index(i) == Some(g)).last());
+                    if let Some(end) = end { self.move_tab(from, end); }
                 }
             }
         }
@@ -55,7 +54,8 @@ impl Shell {
         let right = (at + 1..self.tabs.len()).find(here).and_then(|i| self.group_of_index(i));
         let own = self.tab_group.get(&id).copied();
         if left.is_some() && left == right { self.tab_group.insert(id, left.unwrap()); }
-        else if own.is_some() && left != own && right != own { self.tab_group.remove(&id); }
+        // A group of one has nothing to leave: it moves with its tab.
+        else if own.is_some() && left != own && right != own && self.tab_group.values().filter(|g| Some(**g) == own).count() > 1 { self.tab_group.remove(&id); }
         else { return; }
         self.tabs_dirty.set(true);
         self.prune_groups();

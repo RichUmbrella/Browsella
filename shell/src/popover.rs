@@ -253,6 +253,13 @@ impl Shell {
         Some(())
     }
 
+    /// Puts the open extension pop-up's own menu or dialog above it again; false when it has none.
+    pub(super) fn raise_ext_card(&self) -> bool {
+        if !ext_asks(&self.popover_kind) { return false; }
+        if self.popover_shown.get() { if let Some(card) = &self.popover_overlay { card.set_visible(1); } }
+        true
+    }
+
     /// Open (or switch) the popover view, or hide it when `kind` is `None`.
     /// The main chrome view renders no popovers in native mode; it only sends
     /// the kind and mirrors the pressed state we echo back.
@@ -277,6 +284,8 @@ impl Shell {
             None => {
                 // Closing a focused popover (Escape, a menu item) hands focus back to the chrome.
                 if let Some(ext) = self.ext_popup.as_ref().filter(|_| was_ask) { ext.request_focus(); }
+                // The page that asked gets it, unless a click on a page closed the card.
+                else if let Some(page) = asks::other_page().filter(|_| was_ask) { if !self.tab_focused() { page.request_focus(); } }
                 else if was_ask { self.refocus(); }
                 else if self.popover.as_ref().is_some_and(|view| View::from(view).has_focus() != 0) {
                     self.chrome.request_focus();

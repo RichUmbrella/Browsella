@@ -18,10 +18,11 @@ wrap_task! {
                 shell.vault.as_ref()?;
                 let mut login = self.login.clone();
                 // A password page on its own: the name came from the page before it.
+                // Kept after use, for a second try at a mistyped password.
                 if login.username.is_empty() {
-                    login.username = NAME.with_borrow_mut(|last| last.take()).filter(|(tab, origin, _, at)| *tab == self.tab && *origin == login.origin && at.elapsed().as_secs() < 600)
-                        .map(|(_, _, name, _)| name).unwrap_or_default();
-                }
+                    login.username = NAMES.with_borrow(|all| all.get(&self.tab).filter(|(origin, _, at)| *origin == login.origin && at.elapsed().as_secs() < 600)
+                        .map(|(_, name, _)| name.clone())).unwrap_or_default();
+                } else { forget(self.tab); }
                 if shell.never_save.contains(&login.origin) { return None; }
                 if shell.passwords.iter().any(|p| p.origin == login.origin && p.username == login.username && p.password == login.password) { return None; }
                 shell.pending_login = Some((self.tab, login.clone()));
@@ -37,10 +38,12 @@ wrap_task! {
     // The first page of a sign-in split over two: only a name so far.
     struct NameSeen { tab: i32, origin: String, name: String }
     impl Task {
-        fn execute(&self) { NAME.with_borrow_mut(|last| *last = Some((self.tab, self.origin.clone(), self.name.clone(), std::time::Instant::now()))); }
+        fn execute(&self) { NAMES.with_borrow_mut(|all| { all.insert(self.tab, (self.origin.clone(), self.name.clone(), std::time::Instant::now())); }); }
     }
 }
-thread_local! { static NAME: RefCell<Option<(i32, String, String, std::time::Instant)>> = const { RefCell::new(None) }; }
+type NameFrom = (String, String, std::time::Instant);
+thread_local! { static NAMES: RefCell<std::collections::BTreeMap<i32, NameFrom>> = const { RefCell::new(std::collections::BTreeMap::new()) }; }
+pub fn forget(tab: i32) { NAMES.with_borrow_mut(|all| { all.remove(&tab); }); }
 
 wrap_task! {
     struct OfferSave { tab: i32 }
@@ -82,7 +85,9 @@ pub fn capture(request: &Request, top: &str, initiator: &str, tab: i32) {
     if web_url(initiator).map(|url| url.origin().ascii_serialization()).as_deref() != Some(origin.as_str()) { return; }
     let Some(body) = request.post_data().and_then(|data| post_bytes(&data)) else { return };
     let Some((username, password)) = login_fields(&body) else {
-        if let Some(name) = name_only(&body) { post_task(ThreadId::UI, Some(&mut NameSeen::new(tab, origin, name))); }
+        // A page's own form, or an address that says sign-in: not a search or a newsletter sent in the background.
+        let signs_in = request.resource_type() == ResourceType::MAIN_FRAME || sign_in_address(&CefString::from(&request.url()).to_string());
+        if let Some(name) = name_only(&body).filter(|_| signs_in) { post_task(ThreadId::UI, Some(&mut NameSeen::new(tab, origin, name))); }
         return;
     };
     post_task(ThreadId::UI, Some(&mut LoginSeen::new(tab, session::StoredPassword { origin, username, password })));
@@ -121,6 +126,11 @@ fn body_fields(body: &[u8]) -> Vec<(String, String)> {
         }
         _ => url::form_urlencoded::parse(body).into_owned().collect(),
     }
+}
+
+fn sign_in_address(url: &str) -> bool {
+    let path = url::Url::parse(url).map(|u| u.path().to_ascii_lowercase()).unwrap_or_default();
+    ["login", "logon", "signin", "sign-in", "sign_in", "auth", "identif", "session", "sso"].iter().any(|word| path.contains(word))
 }
 
 const NAME_FIELDS: [&str; 7] = ["username", "email", "user", "login", "identifier", "log", "account"];
@@ -163,9 +173,10 @@ impl Shell {
         let Some((contents, store)) = vault::take_loaded() else { return };
         let early = std::mem::replace(&mut self.passwords, contents.logins);
         let added = vault::merge(&mut self.passwords, early);
+        let chosen = self.never_save.iter().any(|origin| !contents.never.contains(origin));
         for origin in contents.never { if !self.never_save.contains(&origin) { self.never_save.push(origin); } }
         self.vault = Some(store);
-        if added > 0 { self.save_vault(); }
+        if added > 0 || chosen { self.save_vault(); }
     }
 
     /// What Settings lists: names only. A password leaves this process only through `reveal`.
@@ -215,6 +226,7 @@ mod tests {
         assert_eq!(name_only(b"csrf=1&identifier=me%40a.test"), Some("me@a.test".into()));
         assert_eq!(name_only(b"email=me&password=x"), None);
         assert_eq!(name_only(b"q=search"), None);
+        assert!(super::sign_in_address("https://a.test/api/v1/SignIn/start") && !super::sign_in_address("https://a.test/newsletter?next=/login"));
     }
 
     #[test]

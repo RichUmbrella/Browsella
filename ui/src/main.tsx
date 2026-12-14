@@ -2536,7 +2536,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <Button size="sm" onClick={() => bridge.dispatch({type: 'reload'})}>Reload</Button>
       </Glass>}
       {permission && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Site permission">
-        <span><strong>{permission.origin}</strong> wants to {permission.kind === 'files' ? 'change files you picked' : permission.kind.split(' and ').map(kind => SITE_PERMISSIONS[kind as SitePermissionKind]?.[1] ?? kind).join(' and ')}.</span>
+        <span><strong>{permission.origin}</strong> wants to {permission.kind === 'files' ? 'view and change files or folders you picked' : permission.kind.split(' and ').map(kind => SITE_PERMISSIONS[kind as SitePermissionKind]?.[1] ?? kind).join(' and ')}.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: false})}>Block</Button>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: true})}>Allow</Button>
       </Glass>}

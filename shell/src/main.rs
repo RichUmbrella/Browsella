@@ -485,8 +485,8 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             // Refused (fullscreen, or already replaced): the page must not wait for it.
             if asks::kind().as_ref() == Some(&kind) && shell.set_popover(Some(kind)).is_none() { asks::cancel(); }
         }
-        Pending::AskGone(tab) => {
-            if asks::tab() == Some(tab) && !asks::saving_password() { let _ = shell.set_popover(None); }
+        Pending::AskGone(page) => {
+            if asks::page() == Some(page) && !asks::saving_password() { let _ = shell.set_popover(None); }
         }
         Pending::DesktopLaunch(urls) => {
             // The launcher starts a second process even if this profile is
@@ -523,9 +523,8 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
         }
         Pending::PersistPermission { origin, kind, allow } => {
             for kind in kind.split(" and ") {
-                shell.site_permissions.insert(format!("{origin}|{kind}"), if allow { "allow" } else { "deny" }.to_owned());
+                shell.keep_permission(format!("{origin}|{kind}"), if allow { "allow" } else { "deny" }.to_owned());
             }
-            while shell.site_permissions.len() > 200 { shell.site_permissions.pop_first(); }
             shell.save_session(false);
         }
         Pending::Visit { tab, url, title } => {
@@ -652,7 +651,9 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             if let Some(from) = find_after(&shell.tabs, opener) {
                 let opened_by = |t: &BrowserView| t.browser().is_some_and(|b| shell.openers.get(&b.identifier()) == Some(&opener));
                 let mut to = from + 1;
-                while to < index && opened_by(&shell.tabs[to]) { to += 1; }
+                // Not past one that has left the opener's group: the group would break in two.
+                let group = shell.tab_group.get(&opener).copied();
+                while to < index && opened_by(&shell.tabs[to]) && shell.group_of_index(to) == group { to += 1; }
                 let to = to.max(shell.pinned_count());
                 let new_id = shell.tabs[index].browser().map(|b| b.identifier());
                 if let Some(id) = new_id {
@@ -1506,6 +1507,8 @@ wrap_task! {
                 shell.layout_views();
                 if let Some(overlay) = &shell.ext_popup_overlay { overlay.set_visible(1); }
                 if let Some(window) = view.window() { window.activate(); }
+                // Its own menu or dialog stays on top, with the keyboard.
+                if shell.raise_ext_card() { return; }
                 view.request_focus();
                 // Restart the outside-focus grace from show time so the poll
                 // cannot close it at once.
@@ -2100,6 +2103,8 @@ impl Shell {
         // Through the page on purpose: the toolbar already counts as focused,
         // so asking for it directly changes nothing.
         if toolbar { self.focus_chrome(); }
+        // As in `focus_chrome`: re-shown, the view keeps its focus while the page inside has lost it.
+        else if let Some(host) = tab.browser().and_then(|b| b.host()) { host.set_focus(1); }
     }
 
     fn apply_appearance_vars(&self) {
@@ -2134,6 +2139,19 @@ impl Shell {
             |dir| { post_task(ThreadId::UI, Some(&mut RegisterUnpackedExtension::new(dir))); },
         );
         Some(())
+    }
+
+    /// Remembers a site's answer. Past the limit an old one goes, in Chromium too:
+    /// it would otherwise stay in force with nothing here to show it.
+    fn keep_permission(&mut self, key: String, answer: String) {
+        self.site_permissions.insert(key.clone(), answer);
+        while self.site_permissions.len() > 200 {
+            let Some(old) = self.site_permissions.keys().find(|k| **k != key).cloned() else { return };
+            self.site_permissions.remove(&old);
+            if let (Some((origin, kind)), Some(browser)) = (old.rsplit_once('|'), self.tabs.get(self.active).and_then(|t| t.browser())) {
+                content_requests::set_chromium_permission(&browser, origin, kind, None);
+            }
+        }
     }
 
     fn chrome_event(&self, name: &str) -> Option<()> {
@@ -2173,6 +2191,8 @@ impl Shell {
         if !matches!(command, Command::Popover { .. }) && self.popover_shown.get() && !self.popover_quiet.get()
             && self.popover_kind.as_ref().is_some_and(|kind| (!kind.starts_with("ask:") || asks::anchor(kind).is_some()) && !kind.starts_with("tabpreview:")) && self.tab_focused()
             && !self.popover_shown_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) {
+            // A click on the page closes an extension pop-up together with its menu.
+            if self.ext_popup.is_some() { self.close_ext_popup(); }
             let _ = self.set_popover(None);
         }
         if self.tab_menu_open.get() && self.tab_focused() {
@@ -2270,7 +2290,7 @@ impl Shell {
                 network_blocker::set_enabled(enabled).ok()?;
             }
             Command::SetTabFreezing { minutes } => { tab_freezer::set_minutes(minutes).ok()?; }
-            Command::SetPerformanceSaver { enabled } => { tab_freezer::set_saver(enabled).ok()?; }
+            Command::SetPerformanceSaver { enabled } => { tab_freezer::set_saver(enabled).ok()?; if enabled { tab_preview::clear(); } }
             Command::SetFreezeExclusion { site, excluded } => { if !tab_freezer::set_excluded(&site, excluded) { return None; } }
             Command::NewWorkspace { name } => {
                 let name: String = name.trim().chars().take(40).collect();
@@ -2289,8 +2309,13 @@ impl Shell {
             }
             Command::DeleteWorkspace { id } => {
                 let at = self.workspaces.iter().position(|w| w.id == id)?;
+                // A split waiting in another workspace must not open around the tab that moves there.
+                if self.split_shown().is_none() { self.split_id = None; self.split_left = None; }
                 self.workspaces.remove(at);
+                let moved: Vec<i32> = self.tab_workspace.iter().filter(|(_, space)| **space == id).map(|(tab, _)| *tab).collect();
                 self.tab_workspace.retain(|_, space| *space != id);
+                // They can land inside a group of the main workspace.
+                for tab in moved { self.regroup_moved(tab); }
                 for closed in &mut self.closed_tabs { if closed.3 == id { closed.3 = 0; } }
                 self.unsaved = true;
                 self.tabs_dirty.set(true);
@@ -2302,6 +2327,7 @@ impl Shell {
                 if workspace == 0 { self.tab_workspace.remove(&tab); } else { self.tab_workspace.insert(tab, workspace); }
                 // Its group stays behind: groups live in one workspace.
                 if self.tab_group.remove(&tab).is_some() { self.prune_groups(); }
+                self.regroup_moved(tab);
                 if self.split_id == Some(tab) || index == self.active { self.split_id = None; self.split_left = None; }
                 self.tabs_dirty.set(true);
                 // The tab on screen left: stay in this workspace (or follow, when it was the last one here).
@@ -2321,7 +2347,10 @@ impl Shell {
             Command::Stop => {
                 active.stop_load();
             }
-            Command::ResolvePermission { id, allow } => self.askers().iter().find_map(|page| content_requests::resolve_permission(page, &id, allow))?,
+            Command::ResolvePermission { id, allow } => self.askers().iter().find_map(|page| content_requests::resolve_permission(page, &id, allow)).map(|()| {
+                // The page gets the keyboard back (`GivePermission`): a relayout must not return it to the toolbar.
+                self.chrome_focus = false;
+            })?,
             Command::ResolveDownload { id, allow } => content_requests::resolve_download(id, allow)?,
             Command::PauseDownload { id } => content_requests::pause_download(id, true)?,
             Command::ResumeDownload { id } => content_requests::pause_download(id, false)?,
@@ -2518,15 +2547,16 @@ impl Shell {
             Command::InstallWebStoreExtension { id } => {
                 self.install_webstore_extension(&id)?;
             }
+            Command::Activate { id } if self.split_shown() == Some(id) => { self.activate_half(id); self.remember_tab(id); self.show_active(); }
             Command::Activate { id } => { self.active = find(id)?; self.tabs_dirty.set(true); self.remember_tab(id); self.show_active(); }
             Command::Close { id } => {
                 leave::close_tab(&self.tabs[find(id)?].browser()?);
             }
             Command::CloseLeft => {
                 // Pinned tabs sit first (as the UI draws them) and are kept.
-                for (i, tab) in self.tabs.iter().enumerate().take(self.active).skip(self.pinned_count()) {
+                for (i, tab) in self.tabs.iter().enumerate().take(self.active) {
                     if self.workspace_at(i) != self.workspace.get() { continue; }
-                    if let Some(browser) = tab.browser() { leave::close_tab(&browser); }
+                    if let Some(browser) = tab.browser().filter(|b| !self.pinned.contains(&b.identifier())) { leave::close_tab(&browser); }
                 }
             }
             Command::Cycle { direction } => {
@@ -2796,7 +2826,7 @@ impl Shell {
                 let options = meta.options?;
                 let url = format!("chrome-extension://{}/{}", meta.id, options);
                 if self.tabs.len() >= 128 { return None; }
-                let index = (self.active + 1).min(self.tabs.len());
+                let index = (self.active + 1).max(self.pinned_count()).min(self.tabs.len());
                 let tab = view(&url, ContentClient::new(), RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
                 tab.set_visible(0);
                 let overlay = self.adopt_tab(&tab, false);
@@ -2807,7 +2837,7 @@ impl Shell {
                 self.tab_rects.insert(index, std::cell::Cell::new(-1));
                 self.tab_bg_colours.insert(index, std::cell::Cell::new(if url == START { current_start_bg() } else { 0xff444d59 }));
                 self.active = index;
-                if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); }
+                if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); self.regroup_moved(browser.identifier()); }
                 self.close_ext_popup();
                 let _ = self.set_popover(None);
                 self.show_active();
@@ -2940,10 +2970,9 @@ impl Shell {
                 let key = format!("{origin}|{kind}");
                 content_requests::set_chromium_permission(&active, &origin, &kind, decision.as_deref().map(|value| value == "allow"));
                 match decision {
-                    Some(value) => { self.site_permissions.insert(key, value); }
+                    Some(value) => self.keep_permission(key, value),
                     None => { self.site_permissions.remove(&key); }
                 }
-                while self.site_permissions.len() > 200 { self.site_permissions.pop_first(); }
                 self.save_session(false);
             }
             Command::SetRestoreTabs { enabled } => {
@@ -3145,6 +3174,7 @@ impl Shell {
         // Saved tab urls for opt-in session restore (web tabs only).
         let mut saved_tab_urls: Vec<String> = Vec::new();
         let mut saved_active_tab = 0usize;
+        let mut saved_from: Vec<usize> = Vec::new();
         let mut saved_pinned_tabs: Vec<usize> = Vec::new();
         let mut saved_tab_groups: Vec<Option<u32>> = Vec::new();
         let mut saved_tab_workspaces: Vec<Option<u32>> = Vec::new();
@@ -3157,9 +3187,15 @@ impl Shell {
                         saved_tab_groups.push(self.tab_group.get(&browser.identifier()).copied());
                         saved_tab_workspaces.push(self.tab_workspace.get(&browser.identifier()).copied());
                         saved_tab_urls.push(url);
+                        saved_from.push(i);
                     }
                 }
             }
+        }
+        // On a start page, which is not saved: come back to the nearest saved tab of this workspace.
+        if !saved_from.contains(&self.active) {
+            saved_active_tab = (0..saved_from.len()).filter(|&k| saved_tab_workspaces[k].unwrap_or(0) == self.workspace.get())
+                .min_by_key(|&k| saved_from[k].abs_diff(self.active)).unwrap_or(0);
         }
         if saved_active_tab >= saved_tab_urls.len() { saved_active_tab = 0; }
         // Preserve the restore basis when this session never touched tabs
@@ -3511,6 +3547,25 @@ wrap_task! {
     impl Task {
         fn execute(&self) {
             SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() { shell.refocus(); } });
+        }
+    }
+}
+
+wrap_task! {
+    // Chromium's own dialog closed and its page took the keyboard, above our card.
+    struct RaiseAsk;
+    impl Task {
+        fn execute(&self) {
+            SHELL.with(|cell| {
+                let Ok(slot) = cell.try_borrow() else { return };
+                let Some(shell) = slot.as_ref().filter(|shell| asks::open() && shell.popover_shown.get()) else { return };
+                let (Some(overlay), Some(view)) = (&shell.popover_overlay, &shell.popover) else { return };
+                overlay.set_visible(0);
+                overlay.set_visible(1);
+                if let Some(window) = view.window() { window.activate(); }
+                view.request_focus();
+                if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
+            });
         }
     }
 }

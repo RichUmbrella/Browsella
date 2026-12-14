@@ -232,9 +232,12 @@ impl Shell {
             self.closing_tabs.push((id, view, tab_overlay));
             if let Some(host) = browser.host() { host.close_browser(1); }
         }
-        if self.split_id == Some(id) { self.split_id = None; self.split_left = None; }
+        // One half of a split closed: the other half is what stays on screen.
+        let partner = if index == self.active { self.split_shown().filter(|p| *p != id) } else { None };
+        if self.split_id == Some(id) || partner.is_some() { self.split_id = None; self.split_left = None; }
         let space = self.workspace.get();
-        if index < self.active { self.active -= 1; }
+        if let Some(i) = partner.and_then(|p| self.tab_index(p)) { self.active = i; }
+        else if index < self.active { self.active -= 1; }
         else if self.active >= self.tabs.len() { self.active = self.tabs.len() - 1; }
         // Stay in the workspace: its nearest tab, or a new start page if this was its last.
         if self.workspace_at(self.active) != space {
@@ -262,6 +265,7 @@ impl Shell {
         close_popups_of(id);
         AWAITED.with_borrow_mut(|all| { all.remove(&id); });
         page_traits::forget(id);
+        passwords::forget(id);
         leave::forget(id);
         self.pinned.remove(&id);
         if self.tab_group.remove(&id).is_some() { self.prune_groups(); }
@@ -332,6 +336,14 @@ impl Shell {
         }
     }
 
+    /// Makes the other half of the split on screen the active tab; both stay where they are.
+    pub(super) fn activate_half(&mut self, id: i32) {
+        let (Some(i), Some(active)) = (self.tab_index(id), self.tabs.get(self.active).and_then(|t| t.browser())) else { return };
+        self.active = i;
+        self.split_id = Some(active.identifier());
+        self.tabs_dirty.set(true);
+    }
+
     /// Page video fullscreen follows the page: the window enters fullscreen
     /// with it and leaves it again on exit (unless it was fullscreen before).
     pub(super) fn set_page_fullscreen(&mut self, id: i32, on: bool) {
@@ -339,6 +351,8 @@ impl Shell {
             (true, None) => {
                 self.close_ext_popup();
                 let _ = self.set_popover(None);
+                // From the other half of a split view: that half becomes the active one.
+                if self.split_shown() == Some(id) { self.activate_half(id); }
                 self.page_fullscreen.set(Some((id, self.window.is_fullscreen() != 0)));
                 FULLSCREEN_REACHED.set(false);
                 self.window.set_fullscreen(1);

@@ -7,7 +7,8 @@ struct Prompt {
     id: u64,
     origin: String,
     kind: &'static str,
-    expires: Instant,
+    /// Counts from when the question is first on screen: a background tab's can wait for its tab.
+    expires: Option<Instant>,
     callback: Answer,
 }
 
@@ -74,7 +75,7 @@ fn ask(tab: i32, id: u64, origin: String, kind: &'static str, callback: Answer) 
         return callback.give(if allow { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
     }
     let previous = PROMPTS.with_borrow_mut(|prompts| {
-        prompts.insert(tab, Prompt { id, origin, kind, expires: Instant::now() + Duration::from_secs(45), callback })
+        prompts.insert(tab, Prompt { id, origin, kind, expires: None, callback })
     });
     if let Some(previous) = previous { previous.callback.give(PermissionRequestResult::DISMISS); }
 }
@@ -245,13 +246,14 @@ fn dismiss(tab: i32) {
 pub fn prompts(browser: &Browser) -> Value {
     let tab = browser.identifier();
     let stale = PROMPTS.with_borrow(|prompts| prompts.get(&tab).is_some_and(|prompt|
-        Instant::now() >= prompt.expires || browser_origin(browser).as_ref() != Some(&prompt.origin)
+        prompt.expires.is_some_and(|at| Instant::now() >= at) || browser_origin(browser).as_ref() != Some(&prompt.origin)
     ));
     if stale {
         dismiss(tab);
     }
-    PROMPTS.with_borrow(|prompts| {
-        prompts.get(&tab).map_or(Value::Null, |p| {
+    PROMPTS.with_borrow_mut(|prompts| {
+        prompts.get_mut(&tab).map_or(Value::Null, |p| {
+            p.expires.get_or_insert_with(|| Instant::now() + Duration::from_secs(45));
             json!({"id": p.id.to_string(), "origin": p.origin, "kind": p.kind})
         })
     })
@@ -272,8 +274,17 @@ pub fn set_chromium_permission(browser: &Browser, origin: &str, kind: &str, allo
 }
 
 wrap_task! {
-    struct GivePermission { callback: Answer, result: PermissionRequestResult }
-    impl Task { fn execute(&self) { self.callback.give(self.result); } }
+    // The click on Allow took the keyboard, and some answers (the clipboard) only work in the page that has it.
+    // So once the toolbar has closed its question and the page is laid out again: focus, then the answer.
+    struct GivePermission { callback: Answer, result: PermissionRequestResult, page: Browser, focused: bool }
+    impl Task {
+        fn execute(&self) {
+            if self.focused { return self.callback.give(self.result); }
+            if let Some(view) = browser_view_get_for_browser(Some(&mut self.page.clone())) { view.request_focus(); }
+            if let Some(host) = self.page.host() { host.set_focus(1); }
+            post_delayed_task(ThreadId::UI, Some(&mut GivePermission::new(self.callback.clone(), self.result, self.page.clone(), true)), 40);
+        }
+    }
 }
 
 pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()> {
@@ -283,7 +294,7 @@ pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()
         if prompts.get(&tab)?.id != key { return None; }
         prompts.remove(&tab)
     })?;
-    let current = Instant::now() < prompt.expires
+    let current = prompt.expires.is_some_and(|at| Instant::now() < at)
         && browser_origin(browser).as_ref() == Some(&prompt.origin);
     let result = if !current { PermissionRequestResult::DISMISS }
         else if allow { PermissionRequestResult::ACCEPT }
@@ -296,9 +307,7 @@ pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()
             origin: prompt.origin.clone(), kind: prompt.kind.to_owned(), allow,
         });
     }
-    // The click on Allow took the keyboard; some answers (the clipboard) only work in the page that has it.
-    if let Some(view) = browser_view_get_for_browser(Some(&mut browser.clone())) { view.request_focus(); }
-    post_delayed_task(ThreadId::UI, Some(&mut GivePermission::new(prompt.callback, result)), 60);
+    post_delayed_task(ThreadId::UI, Some(&mut GivePermission::new(prompt.callback, result, browser.clone(), false)), 120);
     Some(())
 }
 
