@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
 import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, FolderOpen, History, Home, Keyboard, MoreHorizontal, PanelLeft, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, VolumeX, Minus, Square, Copy, X, Pin } from 'lucide-react';
-import type { BrowserBridge, PopoverKind, Tab } from './bridge';
+import type { Ask, BrowserBridge, PopoverKind, Tab } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
 import { createMockBridge } from './mock';
@@ -12,12 +12,13 @@ import { BANG_DATA, DEFAULT_ENGINE, ENGINES, allEngines, isValidEngineUrl, loadC
 import type { Engine } from './bangs';
 import { SHORTCUTS, comboFromEvent, defaultBindings, formatCombo, loadBindings, matchesBinding, normalizeBindings, sameBindings, saveBindings } from './shortcuts';
 import type { Bindings, ShortcutAction } from './shortcuts';
-import { THEMES, applyAccent, applyAppearance, bindGlisseTheme, loadAppearance, saveAppearance } from './appearance';
+import { THEMES, applyAccent, applyAppearance, bindGlisseTheme, loadAppearance, noPageMenu, saveAppearance } from './appearance';
 import type { Appearance } from './appearance';
 import { backgroundLayers, loadBackground, loadCustomBackground, quantizedDisp, saveBackground, saveCustomBackground, searchForm, startAppearance } from './backgrounds';
 import type { BackgroundSettings } from './backgrounds';
 import { AppearancePanel, BackgroundPanel, GlassPanel, ThemePanel } from './appearance-settings';
 import { createCefBridge } from './cef';
+import { AskCard } from './ask';
 import 'glisse/styles.css';
 import './style.css';
 
@@ -218,10 +219,18 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const kind = surfaceTabMenuHash();
     return kind ? Number(kind.split(':')[1]) : null;
   });
+  // A page dialog or menu (`ask:<id>…`); its contents come with the state.
+  const surfaceAskHash = () => isSurface && location.hash.startsWith('#ask:') ? location.hash.slice(1) as PopoverKind : null;
+  const [surfaceAsk, setSurfaceAsk] = useState<PopoverKind | null>(surfaceAskHash);
+  const lastAsk = useRef<Ask | null>(null);
+  const lastAskKind = useRef(surfaceAsk); // kept for the closing animation
+  if (surfaceAsk) lastAskKind.current = surfaceAsk;
+  if (browser.ask) lastAsk.current = browser.ask;
+  const ask = lastAsk.current && (surfaceAsk ?? lastAskKind.current)?.split(':')[1] === String(lastAsk.current.id) ? lastAsk.current : null;
   const [tabMenuPos, setTabMenuPos] = useState<{x: number; y: number} | null>(null);
   const tabMenuKind = tabMenuId === null ? null : isSurface ? surfaceTabMenu
     : native && tabMenuPos ? `tabmenu:${tabMenuId}:${Math.round(tabMenuPos.x)}:${Math.round(tabMenuPos.y)}` as const : null;
-  const popoverKind: PopoverKind | null = tabMenuKind ??
+  const popoverKind: PopoverKind | null = tabMenuKind ?? surfaceAsk ??
     (showMore ? 'more' : showExtensions ? 'extensions' : showBookmarks ? 'bookmarks'
     : showHistory ? 'history' : showDownloads ? 'downloads' : showSiteInfo ? 'siteinfo'
     : (isSurface ? showSuggestions : suggestionsOpen) ? 'suggestions' : null);
@@ -256,7 +265,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const prevSurfaceKind = useRef<string | null | undefined>(undefined);
   // The kind the shell last set through location.hash: echoing it back is
   // redundant and, arriving late, reopened a menu the header just closed.
-  const shellKind = useRef<string | null>(null);
+  // The view is created already showing a kind, so that one came from the shell
+  // too: without it the first close was never reported, and the next click on the
+  // toolbar button only closed a menu nobody could see.
+  const shellKind = useRef<string | null>(isSurface ? location.hash.replace(/^#/, '') || null : null);
   useEffect(() => {
     if (!isSurface || !native) return;
     if (prevSurfaceKind.current === undefined) { prevSurfaceKind.current = popoverKind; return; }
@@ -275,7 +287,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   }, [isSurface, surfacePresence.present, bridge]);
   const lastSurfaceKind = useRef(popoverKind);
   if (popoverKind) lastSurfaceKind.current = popoverKind;
-  const cardShown = (kind: NonNullable<typeof popoverKind> | 'tabmenu', presence: {present: boolean}) =>
+  const cardShown = (kind: NonNullable<typeof popoverKind> | 'tabmenu' | 'ask', presence: {present: boolean}) =>
     isSurface ? surfacePresence.present && (lastSurfaceKind.current === kind || !!lastSurfaceKind.current?.startsWith(`${kind}:`))
       : presence.present && !native;
   const cardClosing = (presence: {closing: boolean}) =>
@@ -417,16 +429,19 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // can paint with the same material (they are separate documents).
   useEffect(() => {
     if (!native || isSurface) return;
-    const cs = getComputedStyle(document.documentElement);
     const fixed = ['--ui-scale', '--tab-radius', '--btn-radius', '--sidebar-w', '--omnibox-h', '--radius-scale', '--space-scale', '--density-scale', '--anim-scale', '--accent', '--accent-soft', '--focus-edge', '--caret'];
-    const vars: Record<string, string> = {};
-    for (const name of [...cs]) {
-      if (name.startsWith('--k-') || name.startsWith('--r-') || name.startsWith('--sp-') || name.startsWith('--dur') || name.startsWith('--ease-') || fixed.includes(name)) {
-        const value = cs.getPropertyValue(name).trim();
-        if (value) vars[name] = value;
+    // All of it after the last step: reading every variable per slider step made dragging lag.
+    const timer = window.setTimeout(() => {
+      const cs = getComputedStyle(document.documentElement);
+      const vars: Record<string, string> = {};
+      for (const name of [...cs]) {
+        if (name.startsWith('--k-') || name.startsWith('--r-') || name.startsWith('--sp-') || name.startsWith('--dur') || name.startsWith('--ease-') || fixed.includes(name)) {
+          const value = cs.getPropertyValue(name).trim();
+          if (value) vars[name] = value;
+        }
       }
-    }
-    const timer = window.setTimeout(() => bridge.dispatch({type: 'setAppearanceVars', vars}), 200);
+      bridge.dispatch({type: 'setAppearanceVars', vars});
+    }, 200);
     return () => window.clearTimeout(timer);
   }, [native, isSurface, bridge, appearance, reduced]);
   useEffect(() => { saveBackground(background); }, [background]);
@@ -456,8 +471,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (boxW <= 0 || boxH <= 0) return;
     const {dispW, dispH, pctX, pctY} = quantizedDisp(background.fit,
       backgroundLayers(background, customBackground).position, imgSize[0], imgSize[1], boxW, boxH);
-    const size = `${dispW}px ${dispH}px`;
-    const position = `${Math.round((boxW - dispW) * pctX / 100)}px ${Math.round((boxH - dispH) * pctY / 100)}px`;
+    // These are toolbar CSS px (zoomed by UI_SCALE); start.html has its own
+    // fixed 1.2 zoom. Same 32px bleed on both sides, each in its own px.
+    const k = UI_SCALE / 1.2;
+    const size = `${Math.round(dispW * k)}px ${Math.round(dispH * k)}px`;
+    const at = (free: number, pct: number) => Math.round((free * pct / 100 - 32) * k + 32);
+    const position = `${at(boxW - dispW, pctX)}px ${at(boxH - dispH, pctY)}px`;
     const key = `${size}|${position}`;
     if (key === lastStartGeom.current) return;
     lastStartGeom.current = key;
@@ -482,10 +501,13 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       const paddingBottom = (chrome ? parseFloat(getComputedStyle(chrome).paddingBottom) || 0 : 0) * UI_SCALE;
       // Measure actual rendered content, never `.chrome`'s current (already
       // expanded) height, which would feed stale `innerHeight` back into fit.
-      // The find bar sits under the toolbar and pushes the page down while open:
-      // anything below the header is covered by the page view.
-      const headerBottom = Math.max(rectBottom('.title-row'), rectBottom('.browser-toolbar'), rectBottom('.find-bar'));
-      const height = tallPage ? Math.round(window.outerHeight) : zen ? Math.round(38 * UI_SCALE)
+      // The find bar and the permission/download questions sit under the toolbar
+      // and push the page down while open: anything below the header is covered
+      // by the page view.
+      const promptBottom = Math.max(0, ...[...document.querySelectorAll('.chrome-prompt')].map(node => node.getBoundingClientRect().bottom));
+      const headerBottom = Math.max(rectBottom('.title-row'), rectBottom('.browser-toolbar'), rectBottom('.find-bar'), promptBottom);
+      const height = tallPage ? Math.round(window.outerHeight)
+        : zen ? Math.max(Math.round(38 * UI_SCALE), promptBottom && Math.ceil(promptBottom + 5 * UI_SCALE))
         : Math.ceil((headerBottom || 0) + paddingBottom + 5 * UI_SCALE);
       if (height <= 0) return;
       let overlayHeight = height;
@@ -502,7 +524,6 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           ['.tab-menu', 5 * UI_SCALE],
           ['.omnibox-suggestions', 5 * UI_SCALE],
           ['.chrome-popover', 5 * UI_SCALE],
-          ['.chrome-prompt', 5 * UI_SCALE],
         ] as const;
         for (const [selector, allowance] of extraBottoms) {
           const bottom = rectBottom(selector);
@@ -604,6 +625,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       setShowSiteInfo(kind === 'siteinfo');
       const menu = kind.startsWith('tabmenu:') ? kind as PopoverKind : null;
       setSurfaceTabMenu(menu);
+      setSurfaceAsk(surfaceAskHash());
+      if (kind.startsWith('ask:')) bridge.dispatch({type: 'state'});
       setTabMenuId(menu ? Number(menu.split(':')[1]) : null);
     };
     addEventListener('hashchange', apply);
@@ -633,7 +656,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(report);
     const attach = () => {
-      const next = document.querySelector('.chrome-popover');
+      const next = document.querySelector('.suggestions-room, .chrome-popover');
       if (next === card) return;
       if (card) observer.unobserve(card);
       card = next;
@@ -799,8 +822,17 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // when the suggestions popover is created).
   useEffect(() => {
     if (isSurface || !isStartUrl(active.url)) return;
-    const frame = requestAnimationFrame(() => { address.current?.focus(); address.current?.select(); });
-    return () => cancelAnimationFrame(frame);
+    // The new tab's view takes the keyboard, even from a toolbar that had it, and
+    // asking for it back does nothing until that view is on screen: check and retry.
+    let timer = 0;
+    const claim = (tries: number) => {
+      if (!native || document.activeElement !== address.current) return;
+      if (!document.hasFocus()) bridge.dispatch({type: 'chromeFocus', owned: false}); // the shell acts on a change
+      bridge.dispatch({type: 'chromeFocus', owned: true});
+      if (tries) timer = window.setTimeout(() => { if (!document.hasFocus()) claim(tries - 1); }, 60);
+    };
+    const frame = requestAnimationFrame(() => { address.current?.focus(); address.current?.select(); claim(10); });
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [active.id, active.url]);
   const pendingDownload = browser.downloads?.find(item => item.state === 'pending');
   const permission = browser.permission;
@@ -889,7 +921,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       if (event.key === 'Escape') {
         // One layer per press, topmost first; layer-local handlers also
         // stopPropagation when they consume Escape.
-        if (tabMenuId !== null) { setTabMenuId(null); setTabMenuPos(null); }
+        if (surfaceAsk) bridge.dispatch({type: 'answer', id: Number(surfaceAsk.split(':')[1]), ok: false, text: '', item: 0});
+        else if (tabMenuId !== null) { setTabMenuId(null); setTabMenuPos(null); }
         else if (showSuggestions) setShowSuggestions(false);
         else if (showMore) setShowMore(false);
         else if (showExtensions) setShowExtensions(false);
@@ -935,7 +968,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     // own suggestion closure for that index.
     const suggestionRun = (event: Event) => {
       const index = (event as CustomEvent<number>).detail;
-      suggestionsRef.current[index]?.run();
+      if (index < 0) { setOmniOpen(false); address.current?.blur(); }
+      else suggestionsRef.current[index]?.run();
     };
     const focusSearch = () => { address.current?.focus(); address.current?.select(); };
     addEventListener('keydown', shortcuts);
@@ -967,7 +1001,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       removeEventListener('browsella-extension-progress', installProgress);
       removeEventListener('browsella-suggestion-run', suggestionRun as EventListener);
     };
-  }, [browser.readable, bridge, native, finding, settings, fullPage, showHistory, showBookmarks, showDownloads, showExtensions, showMore, showSuggestions, tabMenuId, bindings, capturing, confirming, active.url, active.title]);
+  }, [browser.readable, bridge, native, finding, settings, fullPage, showHistory, showBookmarks, showDownloads, showExtensions, showMore, showSiteInfo, showSuggestions, tabMenuId, surfaceAsk, bindings, capturing, confirming, active.id, active.url, active.title]);
 
   // Capture the next key chord while the Settings shortcut row is armed.
   useEffect(() => {
@@ -1228,10 +1262,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   useEffect(() => {
     document.querySelectorAll<HTMLElement>('nav.tabs .tab[data-selected="true"]')
       .forEach(tab => tab.scrollIntoView({block: 'nearest', inline: 'nearest'}));
-  }, [active.id, browser.tabs.length]);
+  }, [active.id, browser.tabs.length, windowSize.width]);
   // Surface cards other than suggestions take focus: their first control gets it.
   useEffect(() => {
-    if (!isSurface || !popoverKind || popoverKind === 'suggestions') return;
+    if (!isSurface || !popoverKind || popoverKind === 'suggestions' || popoverKind.startsWith('ask:')) return;
     const frame = requestAnimationFrame(() =>
       autoFocus(document.querySelector<HTMLElement>('.chrome-popover :is(button, input, select, a[href]):not([disabled])')));
     return () => cancelAnimationFrame(frame);
@@ -2457,8 +2491,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         </button>)}
       </Glass>}
       {/* Pixels behind the card, from the shell: the glass's backdrop. */}
-      {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <div className="popover-backdrop" data-glisse-backdrop="" aria-hidden="true" />}
-      {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <Glass id="popover-suggestions" className={`chrome-popover omnibox-suggestions omnibox-suggestions-card${cardClosing(suggestionsPopover) ? ' closing' : ''}`} variant="regular" role="listbox" aria-label="Omnibox suggestions" style={{position: 'fixed'}}>
+      {isSurface && <div className="popover-backdrop" data-glisse-backdrop="" aria-hidden="true" />}
+      {/* The view opens at its full height and never resizes while typing (a
+          growing view shows a blank strip); clicking below the card closes it. */}
+      {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <div className="suggestions-room" aria-hidden="true"
+        onMouseDown={event => { event.preventDefault(); bridge.dispatch({type: 'suggestionRun', index: -1}); }} />}
+      {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <Glass id="popover-suggestions" className={`chrome-popover omnibox-suggestions omnibox-suggestions-card${cardClosing(suggestionsPopover) ? ' closing' : ''}`} variant="regular" role="listbox" aria-label="Omnibox suggestions" style={{position: 'fixed', '--rows': suggestions.length} as CSSProperties}>
         {suggestions.map((item, idx) => <button key={item.key} id={`suggestion-${idx}`} type="button" role="option" aria-selected={idx === omniIdx}
           data-kind={item.kind} title={item.title}
           className={idx === omniIdx || (omniIdx < 0 && idx === 0 && item.kind === 'search') ? 'suggestion active' : 'suggestion'}
@@ -2475,10 +2513,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <p className="settings-note">{active.url.startsWith('https://') ? 'Secure connection (HTTPS).' : active.url.startsWith('http://') ? 'Not secure (HTTP) — this site is served over plain HTTP.' : 'Internal or non-web page.'}</p>
         <p className="settings-note">{browser.blockedRequests ?? 0} {(browser.blockedRequests ?? 0) === 1 ? 'request' : 'requests'} blocked on this page.</p>
         {(/^https?:\/\//.test(active.url)) && <>
-          {(['notifications', 'location'] as const).map(kind => {
+          {(['notifications', 'location', 'camera', 'microphone'] as const).map(kind => {
             const current = browser.sitePermissions?.[kind] ?? null;
             return <div key={kind} className="setting">
-              <span>{kind === 'notifications' ? 'Notifications' : 'Location'}</span>
+              <span>{kind[0].toUpperCase() + kind.slice(1)}</span>
               <span className="actions">
                 {(['allow', 'deny', null] as const).map(decision => <Button key={decision ?? 'ask'} size="sm"
                   aria-pressed={current === decision}
@@ -2488,6 +2526,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           })}
         </>}
       </Glass>}
+      {ask && cardShown('ask', {present: true}) && <AskCard key={ask.id} ask={ask} closing={surfacePresence.closing} bridge={bridge} focus={autoFocus} />}
       {menuTab && !zen && (isSurface ? cardShown('tabmenu', {present: true}) : !native) &&
         <Glass className={`tab-menu${isSurface ? ' chrome-popover' : ''}`} variant="regular" role="menu" aria-label="Tab actions"
         style={isSurface ? {position: 'fixed'} : tabMenuPos ? {left: tabMenuPos.x / UI_SCALE, top: tabMenuPos.y / UI_SCALE} : undefined}
@@ -2557,7 +2596,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <Tool label="Close find" icon={<X />} onClick={() => stopFind(true)} />
       </Glass>}
       {permission && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Site permission">
-        <span><strong>{permission.origin}</strong> requests access to {permission.kind}.</span>
+        <span><strong>{permission.origin}</strong> requests access to {/camera|microphone/.test(permission.kind) ? `your ${permission.kind}` : permission.kind}.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: false})}>Block</Button>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: true})}>Allow</Button>
       </Glass>}
@@ -2842,5 +2881,6 @@ const surface: 'chrome' | 'popover' = document.documentElement.dataset.surface =
 const native = typeof window.cefQuery === 'function'
   && (location.href === 'browsella://chrome/' || location.href.startsWith('browsella://popover/'));
 bindGlisseTheme();
+if (native) noPageMenu();
 createRoot(document.getElementById('root')!).render(
   <App bridge={native ? createCefBridge() : createMockBridge()} native={native} surface={surface} />);

@@ -15,6 +15,10 @@ if ! diff -q <(hash "$pinned") <(hash "$cef") >/dev/null; then
   echo "CEF API hash differs from $pinned: rebuild against it instead" >&2
   exit 1
 fi
+version() { awk '/define CHROME_VERSION_(MAJOR|MINOR|BUILD|PATCH)/ {printf "%s%s", s, $3; s="."}' "$1/include/cef_version.h"; }
+if [[ "$(version "$cef")" != "$(version "$pinned")" ]]; then
+  echo "warning: codec CEF is Chromium $(version "$cef"), the official build is $(version "$pinned"); an older one lacks security fixes" >&2
+fi
 [[ -x "$runtime/browsella" ]] || { echo "no runtime at $runtime (run scripts/build-cef.sh)" >&2; exit 1; }
 rm -rf "$out"
 cp -a "$runtime" "$out"

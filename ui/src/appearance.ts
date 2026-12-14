@@ -280,6 +280,14 @@ export function bindGlisseTheme(doc: Document = document): void {
   new MutationObserver(sync).observe(doc.documentElement, {attributes: true, attributeFilter: ['data-theme']});
 }
 
+/** Browsella's own surfaces are not pages: Chromium's menu there offers Back,
+ * which navigates the card away. Text fields keep it for cut, copy and paste. */
+export function noPageMenu(): void {
+  addEventListener('contextmenu', event => {
+    if (!(event.target as Element | null)?.closest?.('input, textarea')) event.preventDefault();
+  });
+}
+
 /** Lighten a hex colour towards white by `amount` (0..1). */
 function lighten(hex: string, amount: number): string {
   const match = /^#([0-9a-f]{6})$/i.exec(hex);

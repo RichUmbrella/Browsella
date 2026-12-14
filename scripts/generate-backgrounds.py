@@ -253,8 +253,10 @@ def finish(img: np.ndarray, name: str, exposure: float = 1.0, contrast: float = 
     dither = (rng.random((H, W, 1)).astype(np.float32) - 0.5) * (1.2 / 255)
     out = np.clip(img + grain + dither, 0, 1)
     OUT.mkdir(parents=True, exist_ok=True)
-    Image.fromarray((out * 255 + 0.5).astype(np.uint8)).save(
-        OUT / f"{name}.webp", quality=92, method=6)
+    image = Image.fromarray((out * 255 + 0.5).astype(np.uint8))
+    image.save(OUT / f"{name}.webp", quality=92, method=6)
+    image.thumbnail((480, 480))  # Settings gallery
+    image.save(OUT / f"{name}-thumb.webp", quality=82, method=6)
     print(f"  {name}.webp")
 
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![recursion_limit = "256"] // the state message is one long json!
 mod privacy;
 mod updater;
 mod reader_view;
@@ -6,8 +7,10 @@ mod window_shape;
 mod network_blocker;
 mod tab_freezer;
 mod page_traits;
+mod asks;
 mod content_requests;
 mod extensions;
+mod file_picker;
 mod session;
 mod web_app;
 use session::{Session, StartAppearance, Visit};
@@ -24,6 +27,8 @@ const START: &str = "browsella://start";
 /// leaves a white band across the page. Giving the popover its own view that is
 /// only as large as the card keeps the page visible around it.
 const POPOVER: &str = "browsella://popover/";
+/// The header of a pop-up window (ui/src/popup.tsx).
+const POPUP_BAR: &str = "browsella://popup/";
 const EXT_POPUP_WIDTH: i32 = 472;
 const EXT_POPUP_HEIGHT: i32 = 550;
 const EXT_POPUP_HEIGHT_PREFIX: &str = "__BROWSELLA_EXT_POPUP_HEIGHT__";
@@ -284,8 +289,12 @@ pub(crate) enum Pending {
     DesktopLaunch(Vec<String>),
     ShowDownloads,
     PopoverLoaded,
+    /// Show the card `asks` just queued.
+    Ask(String),
+    /// A tab dropped its dialogs (it navigated).
+    AskGone(i32),
     /// A tab's main frame started loading: match its cleared colour to it.
-    PageBase(i32),
+    PageBase(i32, bool),
     TabClosed(i32),
     Visit { tab: i32, url: String, title: Option<String> },
     AddExtension(String),
@@ -326,33 +335,194 @@ fn size_popup(features: Option<&PopupFeatures>, window_info: Option<&mut WindowI
 
 thread_local! { static POPUP_SIZE: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) }; }
 
+/// The header above a pop-up's page, with the page's last committed URL.
+struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayController, height: i32, scale: f64, controls: bool, url: String }
+/// Browser ids of those headers: pages are served on the IO thread.
+static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::collections::BTreeSet::new());
+thread_local! { static POPUP_ADDRESSES: std::cell::RefCell<Vec<PopupAddress>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+/// What a pop-up's header says: the site only, so nothing the page
+/// controls (title, path) can pose as it. A host that does not fit loses its
+/// start, never its end: the end names who owns the site. `room` is in ems.
+fn popup_address(url: &str, room: f64) -> String {
+    let Ok(parsed) = Url::parse(url) else { return "about:blank".into() };
+    let site = match (parsed.scheme(), parsed.host_str()) {
+        ("http" | "https", Some(host)) => parsed.port().map_or(host.to_owned(), |port| format!("{host}:{port}")),
+        ("about", _) => return "about:blank".into(),
+        (scheme, _) => return format!("{scheme}: page"),
+    };
+    // The header's shield says it too when there is no room for the words.
+    let (prefix, room) = if parsed.scheme() == "http" && room >= 16.0 { ("Not secure · ", room - 6.5) } else { ("", room) };
+    // Widest case per letter, so the label never cuts the end itself.
+    let em = |c: char| if matches!(c, 'm' | 'w') { 1.0 } else { 0.65 };
+    if site.chars().map(em).sum::<f64>() <= room { return format!("{prefix}{site}"); }
+    let mut left = room.max(6.0) - 1.0;
+    let start = site.char_indices().rev().take_while(|(_, c)| { left -= em(*c); left >= 0.0 }).last().map_or(site.len(), |(at, _)| at);
+    format!("{prefix}…{}", &site[start..])
+}
+
+/// True for a browser in a pop-up window rather than a tab.
+fn is_popup(id: i32) -> bool {
+    POPUP_ADDRESSES.with_borrow(|all| all.iter().any(|entry| entry.popup.browser().is_some_and(|b| b.identifier() == id)))
+}
+
+/// Redraws the header of every pop-up `pick` accepts; `pick` may update its URL.
+fn refresh_popup_addresses(pick: impl Fn(&mut PopupAddress) -> bool) {
+    let vars = SHELL.with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|shell| shell.appearance_vars.clone()))).unwrap_or_default();
+    let background = START_APPEARANCE.lock().ok().and_then(|slot| slot.clone());
+    POPUP_ADDRESSES.with(|cell| if let Ok(mut all) = cell.try_borrow_mut() { for entry in all.iter_mut() {
+        if !pick(entry) { continue; }
+        let Some(window) = entry.popup.window() else { continue };
+        let Some(frame) = entry.bar.browser().and_then(|b| b.main_frame()) else { continue };
+        let width = window.client_area_bounds_in_screen().width.max(1);
+        entry.overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height: entry.height }));
+        // What the logo, shield, padding and window buttons leave for the name.
+        // A narrow window keeps only Close (see .popup-bar in style.css).
+        let wide = f64::from(width) / entry.scale;
+        let room = wide - if !entry.controls { 100.0 } else if wide < 340.0 { 142.0 } else { 206.0 };
+        let detail = json!({
+            "site": popup_address(&entry.url, room / 13.0), "secure": entry.url.starts_with("https://"),
+            "maximized": window.is_maximized() != 0, "controls": entry.controls, "narrow": wide < 340.0, "theme": start_theme_name(), "vars": vars,
+            "background": background.as_ref().map(|a| json!({"background": a.background, "image": a.image, "filter": a.filter, "overlay": a.overlay})),
+        });
+        let script = format!("dispatchEvent(new CustomEvent('browsella-bar', {{detail: {detail}}}));");
+        frame.execute_java_script(Some(&script.as_str().into()), Some(&POPUP_BAR.into()), 0);
+    } });
+}
+
+/// A page now shows `url`: name its site, if it is a pop-up's.
+pub(crate) fn popup_went_to(id: i32, url: &str) {
+    refresh_popup_addresses(|entry| {
+        let ours = entry.popup.browser().is_some_and(|b| b.identifier() == id);
+        if ours {
+            entry.url = url.to_owned();
+            // A Chrome-style pop-up takes its page base from the view colour.
+            entry.popup.set_background_color(0xffff_ffff);
+        }
+        ours
+    });
+}
+
+wrap_life_span_handler! {
+    struct PopupBarLife;
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let (Some(browser), Ok(mut bars)) = (browser, POPUP_BARS.lock()) { bars.insert(browser.identifier()); }
+        }
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let (Some(browser), Ok(mut bars)) = (browser, POPUP_BARS.lock()) { bars.remove(&browser.identifier()); }
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct PopupBarLoad { popup: BrowserView }
+    impl LoadHandler {
+        fn on_load_end(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _http_status_code: i32) {
+            refresh_popup_addresses(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) != 0);
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct PopupBarNavigation { popup: BrowserView }
+    impl RequestHandler {
+        fn on_before_browse(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>, r: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
+            let url = r.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
+            let action = match url.strip_prefix(POPUP_BAR) {
+                Some("") => return 0,
+                Some("minimize") => WindowAction::Minimize,
+                Some("maximize") => WindowAction::ToggleMaximize,
+                Some("close") => WindowAction::Close,
+                _ => return 1,
+            };
+            if let Some(window) = self.popup.window() { post_task(ThreadId::UI, Some(&mut PerformWindowAction::new(window, action))); }
+            1
+        }
+    }
+}
+
+wrap_drag_handler! {
+    struct PopupBarDrag { popup: BrowserView }
+    impl DragHandler {
+        fn on_draggable_regions_changed(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, regions: Option<&[DraggableRegion]>) {
+            if let Some(window) = self.popup.window() { window.set_draggable_regions(regions); }
+        }
+    }
+}
+
+wrap_client! {
+    struct PopupBarClient { popup: BrowserView }
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(PopupBarLife::new()) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(PopupBarLoad::new(self.popup.clone())) }
+        fn request_handler(&self) -> Option<RequestHandler> { Some(PopupBarNavigation::new(self.popup.clone())) }
+        fn drag_handler(&self) -> Option<DragHandler> { Some(PopupBarDrag::new(self.popup.clone())) }
+    }
+}
+
 wrap_window_delegate! {
-    struct PopupWindow { popup: BrowserView, width: i32, height: i32 }
+    struct PopupWindow { popup: BrowserView, width: i32, height: i32, frameless: bool }
     impl ViewDelegate {
         fn preferred_size(&self, _view: Option<&mut View>) -> Size { Size { width: self.width, height: self.height } }
     }
     impl PanelDelegate {}
     impl WindowDelegate {
+        fn linux_window_properties(&self, _w: Option<&mut Window>, properties: Option<&mut LinuxWindowProperties>) -> i32 {
+            // Browsella's taskbar entry and logo, not Chromium's.
+            let Some(properties) = properties else { return 0 };
+            set_window_identity(properties);
+            1
+        }
+        fn is_frameless(&self, _w: Option<&mut Window>) -> i32 { self.frameless as i32 }
         fn can_resize(&self, _w: Option<&mut Window>) -> i32 { 1 }
         fn can_close(&self, _w: Option<&mut Window>) -> i32 { 1 }
         fn can_minimize(&self, _w: Option<&mut Window>) -> i32 { 1 }
         fn can_maximize(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        fn on_window_bounds_changed(&self, _w: Option<&mut Window>, _bounds: Option<&Rect>) {
+            refresh_popup_addresses(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) != 0);
+        }
+        fn on_window_destroyed(&self, _w: Option<&mut Window>) {
+            POPUP_ADDRESSES.with_borrow_mut(|all| all.retain(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) == 0));
+        }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
-            if let Some(mut icon) = window_icon_image() { window.set_window_icon(Some(&mut icon)); }
-            window.set_to_fill_layout();
-            let mut popup = self.popup.clone();
+            if let Some(mut icon) = window_icon_image() {
+                window.set_window_icon(Some(&mut icon));
+                window.set_window_app_icon(Some(&mut icon));
+            }
+            let (parent, scale) = SHELL.with_borrow(|slot| slot.as_ref().map(|sh| (sh.window.bounds(), sh.ui_scale()))).unzip();
+            let scale = scale.unwrap_or(1.1);
+            // Who the page belongs to, in a view of its own the page cannot draw over.
+            let strip = (44.0 * scale).round() as i32;
+            let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
+                horizontal: 0,
+                cross_axis_alignment: cef::sys::cef_axis_alignment_t::CEF_AXIS_ALIGNMENT_STRETCH.into(),
+                inside_border_insets: Insets { top: strip, ..Default::default() },
+                ..Default::default()
+            }));
+            window.set_background_color(window_bg_color());
+            let popup = self.popup.clone();
             window.add_child_view(Some(&mut View::from(&popup)));
+            if let Some(layout) = layout { layout.set_flex_for_view(Some(&mut View::from(&popup)), 1); }
             window.set_title(Some(&"Browsella".into()));
-            // Centre on the browser window at the size the page asked for.
-            let parent = SHELL.with_borrow(|slot| slot.as_ref().map(|sh| sh.window.bounds()));
-            let (w, h) = (self.width, self.height);
+            // Centre on the browser window; the page keeps the size it asked for.
+            // Never so narrow that the site's name would not fit.
+            let (w, h) = (self.width.max((240.0 * scale) as i32), self.height + strip);
             match parent {
                 Some(p) if p.width > 0 && p.height > 0 =>
                     window.set_bounds(Some(&Rect { x: p.x + (p.width - w) / 2, y: p.y + (p.height - h) / 2, width: w, height: h })),
                 _ => window.center_window(Some(&Size { width: w, height: h })),
             }
+            // Not activatable: the page keeps the keyboard.
+            let bar = chrome_view(POPUP_BAR, PopupBarClient::new(popup.clone()));
+            if let Some(overlay) = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0) {
+                let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+                overlay.set_visible(1);
+                POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, height: strip, scale, controls: self.frameless, url }));
+            }
             window.show();
+            refresh_popup_addresses(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) != 0);
             popup.request_focus();
         }
     }
@@ -379,6 +549,8 @@ fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: W
         (false, true)
     };
     let Some(url) = target_url.map(|u| u.to_string()) else { return 1 };
+    // Sign-in buttons often open a blank pop-up, then send it to the provider.
+    if disposition == WindowOpenDisposition::NEW_POPUP && matches!(url.as_str(), "" | "about:blank") { return 0; }
     if url.is_empty() || url.len() > 8192 { return 1; }
     if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("chrome-extension://") {
         return 1;
@@ -459,6 +631,13 @@ fn drain_pending() {
 
 fn apply_pending(shell: &mut Shell, event: Pending) {
     match event {
+        Pending::Ask(kind) => {
+            // Refused (fullscreen, or already replaced): the page must not wait for it.
+            if asks::kind().as_ref() == Some(&kind) && shell.set_popover(Some(kind)).is_none() { asks::cancel(); }
+        }
+        Pending::AskGone(tab) => {
+            if asks::tab() == Some(tab) { let _ = shell.set_popover(None); }
+        }
         Pending::DesktopLaunch(urls) => {
             // The launcher starts a second process even if this profile is
             // open. CEF forwards the request here on the UI thread.
@@ -493,7 +672,9 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             shell.window.activate();
         }
         Pending::PersistPermission { origin, kind, allow } => {
-            shell.site_permissions.insert(format!("{origin}|{kind}"), if allow { "allow" } else { "deny" }.to_owned());
+            for kind in kind.split(" and ") {
+                shell.site_permissions.insert(format!("{origin}|{kind}"), if allow { "allow" } else { "deny" }.to_owned());
+            }
             while shell.site_permissions.len() > 200 { shell.site_permissions.pop_first(); }
             shell.save_session(false);
         }
@@ -539,12 +720,10 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             }
         }
         Pending::PopoverLoaded => shell.apply_appearance_vars(),
-        Pending::PageBase(id) => {
+        Pending::PageBase(id, is_start) => {
             // The Chrome-style tab takes its page base from the view colour,
             // so a link or Back away from Start kept Start's dark colour.
             let Some(i) = shell.tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id)) else { return };
-            let is_start = shell.tabs[i].browser().and_then(|b| b.main_frame())
-                .is_some_and(|f| CefString::from(&f.url()).to_string().starts_with("browsella://start"));
             let desired = if is_start { START_BG.load(Ordering::Relaxed) } else { 0xffff_ffff };
             if let Some(cell) = shell.tab_bg_colours.get(i) {
                 if cell.get() != desired { shell.tabs[i].set_background_color(desired); cell.set(desired); }
@@ -555,15 +734,14 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
         }
         Pending::ExtPopupLoaded(browser_id) => {
             // Frame (re)loaded: corner vars set pre-navigation are gone and
-            // patches were just injected — force bounds+resample on the
-            // next layout (the measurement report triggers it).
+            // patches were just injected: take the photo and lay out again.
             if shell.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier()) == Some(browser_id) {
-                shell.ext_corner_rect.set(None);
+                shell.ext_photo.set(None);
                 shell.ext_bounds_key.set(-1);
-                // A popup that waits for visibility before rendering may
-                // have no measurable body yet. Show it at the initial size.
-                shell.ext_ready.set(true);
                 shell.layout_views();
+                shell.sample_ext_photo();
+                // Normally its first size report settles it sooner.
+                shell.settle_ext(400);
             }
         }
         Pending::ResizeExtPopup(browser_id, width, height) => {
@@ -573,26 +751,20 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             // own viewport forever and never grows back.
             if width < 10 || height < 10 { return; }
             if shell.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier()) != Some(browser_id) { return; }
-            // First real report: the page exists and has measured itself.
-            // Mark ready BEFORE the deadband so a report equal to the
-            // default bounds still unblocks the first show.
-            let first_report = !shell.ext_ready.replace(true);
+            // Under the page until its size stops changing, but not for long.
+            if !shell.ext_shown.get() {
+                let late = shell.ext_opened_at.get().is_some_and(|t| t.elapsed().as_millis() > 600);
+                shell.settle_ext(if late { 0 } else { 70 });
+            }
             // Store the preferred size. Only layout clamps it to the current
             // window so widening the window restores the full popup.
             let width = width.clamp(25, 800);
             let height = height.clamp(25, 600);
             // Content measurement feeds the view size and vice versa: ignore
             // sub-pixel jitter so the popup cannot creep or oscillate.
-            if width.abs_diff(shell.ext_popup_width) <= 2 && height.abs_diff(shell.ext_popup_height) <= 2 {
-                if first_report && !shell.ext_shown.get() {
-                    shell.ext_corner_rect.set(None);
-                    shell.layout_views();
-                }
-                return;
-            }
+            if width.abs_diff(shell.ext_popup_width) <= 2 && height.abs_diff(shell.ext_popup_height) <= 2 { return; }
             shell.ext_popup_width = width;
             shell.ext_popup_height = height;
-            if !shell.ext_shown.get() { shell.ext_corner_rect.set(None); }
             shell.layout_views();
         }
         Pending::OpenPopupTab { url, foreground, current, opener } => {
@@ -698,6 +870,7 @@ wrap_scheme_handler_factory! {
             let start = url.starts_with(START);
             let reader = url.starts_with(reader_view::READER);
             let popover = url.starts_with(POPOVER);
+            let popup = url.starts_with(POPUP_BAR);
             let relative = if start {
                 if id == UI_BROWSER.load(Ordering::Relaxed) { return None; }
                 // Standard schemes are canonicalized to `browsella://start/`, so
@@ -709,6 +882,9 @@ wrap_scheme_handler_factory! {
             } else if popover {
                 if id != POPOVER_BROWSER.load(Ordering::Relaxed) { return None; }
                 url.strip_prefix(POPOVER)?
+            } else if popup {
+                if !POPUP_BARS.lock().is_ok_and(|bars| bars.contains(&id)) { return None; }
+                url.strip_prefix(POPUP_BAR)?
             } else {
                 if id != UI_BROWSER.load(Ordering::Relaxed) { return None; }
                 url.strip_prefix(CHROME)?
@@ -742,7 +918,7 @@ wrap_scheme_handler_factory! {
                 return Some(StreamResourceHandler::new(200, "OK".into(), mime.into(), None, Some(stream)));
             }
             let (file, mime) = if relative.is_empty() {
-                (if start { "start.html" } else if reader { "reader.html" } else { "index.html" }, "text/html")
+                (if start { "start.html" } else if reader { "reader.html" } else if popup { "popup.html" } else { "index.html" }, "text/html")
             } else if reader && relative == "article.json" {
                 ("", "application/json")
             } else if start {
@@ -894,8 +1070,8 @@ wrap_drag_handler! {
         fn on_draggable_regions_changed(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, regions: Option<&[DraggableRegion]>) {
             if !browser.is_some_and(|browser| browser.identifier() == UI_BROWSER.load(Ordering::Relaxed))
                 || !frame.as_deref().is_some_and(ui_frame) { return; }
-            SHELL.with_borrow(|state| {
-                if let Some(shell) = state {
+            SHELL.with(|cell| if let Ok(state) = cell.try_borrow() {
+                if let Some(shell) = state.as_ref() {
                     if shell.frameless { shell.window.set_draggable_regions(regions); }
                 }
             });
@@ -1101,6 +1277,11 @@ wrap_display_handler! {
                 if let Some(shell) = slot.as_mut() { shell.set_page_fullscreen(id, fullscreen != 0); }
             });
         }
+        fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            let (Some(browser), Some(frame), Some(url)) = (browser, frame, url) else { return };
+            if frame.is_main() == 0 { return; }
+            popup_went_to(browser.identifier(), &url.to_string());
+        }
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let (Some(browser), Some(title)) = (browser, title) {
                 let title = title.to_string().chars().take(200).collect();
@@ -1137,6 +1318,8 @@ wrap_client! {
         fn download_handler(&self) -> Option<DownloadHandler> { Some(content_requests::ContentDownloads::new()) }
         fn find_handler(&self) -> Option<FindHandler> { Some(PageFind::new()) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(PageDisplay::new()) }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(asks::PageDialogs::new()) }
+        fn dialog_handler(&self) -> Option<DialogHandler> { Some(file_picker::FilePicker::new()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(content_requests::PageMenu::new()) }
         fn on_process_message_received(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>, _source: ProcessId, _m: Option<&mut ProcessMessage>) -> i32 {
             0
@@ -1151,6 +1334,8 @@ enum Command {
     Activate { id: i32 }, Close { id: i32 },
     Navigate { input: String },
     Resize { height: i32, #[serde(default, skip_serializing_if = "Option::is_none")] overlay_height: Option<i32>, #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_width: Option<i32> },
+    /// The user's answer to the open card (see asks).
+    Answer { id: u64, ok: bool, text: String, item: i32 },
     /// Show one chrome popover in its own size-to-content view (`None` hides).
     Popover { kind: Option<String> },
     /// The popover view measured its card; position and show the view at it.
@@ -1320,43 +1505,34 @@ wrap_task! {
     }
 }
 
-// Sample ext-popup corner colours after the hidden overlay has repainted
-// away (hide+sample in the same call reads the stale composite, whose
-// white corners would be sampled as the "page" colour), then re-show.
+// An extension popup loads, sizes and paints itself underneath the page view,
+// then is raised: no hide, no resize, so nothing flashes.
 wrap_task! {
-    struct SampleExtCorners { browser_id: i32, x: i32, y: i32, width: i32, height: i32 }
+    struct SettleExt { generation: u64 }
     impl Task {
         fn execute(&self) {
             SHELL.with_borrow(|slot| {
-                if let Some(shell) = slot {
-                    let current = shell.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier());
-                    if shell.ext_popup.is_some() && current == Some(self.browser_id)
-                        && shell.ext_corner_rect.get() == Some((self.x, self.y, self.width, self.height))
-                        && shell.ext_ready.get() {
-                        shell.sample_ext_corners();
-                        if let Some(view) = &shell.ext_popup { view.set_visible(1); }
-                        if let Some(overlay) = &shell.ext_popup_overlay { overlay.set_visible(1); }
-                        if let Some(view) = &shell.ext_popup {
-                            if let Some(window) = view.window() { window.activate(); }
-                            view.request_focus();
-                        }
-                        shell.ext_shown.set(true);
-                        // Focus was requested at open while the view was still
-                        // hidden (pre-hide) and never took; re-assert now that
-                        // it is shown, and restart the outside-focus grace
-                        // from show time so the poll cannot close it at once.
-                        shell.ext_opened_at.set(Some(std::time::Instant::now()));
-                        if let Some(view) = &shell.ext_popup {
-                            if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
-                        }
-                    }
+                let Some(shell) = slot.as_ref().filter(|shell| self.generation == shell.ext_gen.get() && !shell.ext_shown.get()) else { return };
+                let Some(view) = &shell.ext_popup else { return };
+                if !shell.ext_photo_current() {
+                    shell.sample_ext_photo();
+                    return shell.settle_ext(40); // let the page paint it
                 }
+                shell.ext_shown.set(true);
+                shell.layout_views();
+                if let Some(overlay) = &shell.ext_popup_overlay { overlay.set_visible(1); }
+                if let Some(window) = view.window() { window.activate(); }
+                view.request_focus();
+                // Restart the outside-focus grace from show time so the poll
+                // cannot close it at once.
+                shell.ext_opened_at.set(Some(std::time::Instant::now()));
+                if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
             });
         }
     }
 }
 
-// Popover equivalent of SampleExtCorners: sample after the hidden overlay
+// Sample the popover's corners after the hidden overlay
 // has repainted away, then re-show (and re-assert omnibox host focus for
 // suggestions, whose showing otherwise steals it).
 wrap_task! {
@@ -1388,9 +1564,7 @@ wrap_task! {
                     shell.popover_up.set(true);
                     shell.popover_shown_at.set(Some(std::time::Instant::now()));
                     if shell.popover_kind.as_deref() == Some("suggestions") && shell.chrome_focus {
-                        shell.chrome.request_focus();
-                        if let Some(host) = shell.chrome.browser().and_then(|b| b.host()) { host.set_focus(1); }
-                        if let Some(win) = shell.chrome.window() { win.activate(); }
+                        shell.focus_chrome();
                     } else if let Some(view) = &shell.popover {
                         // Menus and dialogs take keyboard focus so arrows and Escape work.
                         if let Some(window) = view.window() { window.activate(); }
@@ -1423,28 +1597,6 @@ wrap_task! {
                         shell.popover_sample_pending.set(true);
                         post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.generation, 0)), 30);
                     }
-                }
-            });
-        }
-    }
-}
-
-// Ext-popup settle step (see ResamplePopover): hide once at the final
-// rect, lay out (its mismatch path applies bounds + posts the sample).
-wrap_task! {
-    struct ResampleExt { generation: u64 }
-    impl Task {
-        fn execute(&self) {
-            SHELL.with_borrow(|slot| {
-                if let Some(shell) = slot {
-                    if self.generation != shell.ext_gen.get() { return; }
-                    if shell.ext_popup.is_none() || !shell.ext_shown.get() { return; }
-                    if let Some(overlay) = &shell.ext_popup_overlay { overlay.set_visible(0); }
-                    shell.ext_shown.set(false);
-                    // Forget the last shown rect: a size that bounced back to it
-                    // during the debounce otherwise left the popup hidden for good.
-                    shell.ext_corner_rect.set(None);
-                    shell.layout_views();
                 }
             });
         }
@@ -1524,15 +1676,33 @@ wrap_browser_view_delegate! {
             }
             Size::default()
         }
+        fn on_theme_changed(&self, view: Option<&mut View>) {
+            // CEF resets a view's colour on theme changes, which the
+            // Chrome-style tab gets on window activation: put the page base
+            // back (Start's colour, white for web pages).
+            let Some(view) = view else { return };
+            let Some(browser_view) = view.as_browser_view() else { return };
+            let Some(frame) = browser_view.browser().and_then(|b| b.main_frame()) else { return };
+            let url = CefString::from(&frame.url()).to_string();
+            if url.is_empty() || url == CHROME || url.starts_with("browsella://popover") { return; }
+            view.set_background_color(if url.starts_with(START) { START_BG.load(Ordering::Relaxed) } else { 0xffff_ffff });
+        }
     }
     impl BrowserViewDelegate {
         fn browser_runtime_style(&self) -> RuntimeStyle { self.style }
         fn chrome_toolbar_type(&self, _unused: Option<&mut BrowserView>) -> ChromeToolbarType { self.toolbar }
+        fn delegate_for_popup_browser_view(&self, _view: Option<&mut BrowserView>, _settings: Option<&BrowserSettings>,
+                                           _client: Option<&mut Client>, is_devtools: i32) -> Option<BrowserViewDelegate> {
+            // A pop-up opened from a pop-up gets the same window.
+            (is_devtools == 0).then(|| ViewStyle::new(self.style, ChromeToolbarType::NONE))
+        }
         fn on_popup_browser_view_created(&self, _view: Option<&mut BrowserView>, popup: Option<&mut BrowserView>, is_devtools: i32) -> i32 {
-            // Sized window.open popups get our own window at that size;
-            // anything else keeps CEF's default window.
-            let (Some(popup), 0, Some((width, height))) = (popup, is_devtools, POPUP_SIZE.with(|cell| cell.take())) else { return 0 };
-            window_create_top_level(Some(&mut PopupWindow::new(popup.clone(), width, height)));
+            // Our own window, which shows the site's address; CEF's default
+            // one (DevTools) does not.
+            let (Some(popup), 0) = (popup, is_devtools) else { return 0 };
+            let (width, height) = POPUP_SIZE.with(|cell| cell.take()).unwrap_or((800, 600));
+            let frameless = SHELL.with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|shell| shell.frameless))).unwrap_or(true);
+            window_create_top_level(Some(&mut PopupWindow::new(popup.clone(), width, height, frameless)));
             1
         }
     }
@@ -1652,7 +1822,7 @@ wrap_dev_tools_message_observer! {
             if success == 0 || !current_corners(job.tab, job.generation) { return; }
             let Some(data) = result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())
                 .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(str::to_owned)) else { return; };
-            SHELL.with_borrow(|slot| if let Some(shell) = slot { shell.paint_corners(job, &data); });
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() { shell.paint_corners(job, &data); } });
         }
     }
 }
@@ -1864,13 +2034,14 @@ struct Shell {
     ext_popup: Option<BrowserView>,
     ext_popup_overlay: Option<OverlayController>,
     ext_popup_dir: Option<String>,
+    ext_unfocused: Option<(String, std::time::Instant)>,
     /// (browser id, overlay, view) for popups whose browser is closing;
     /// destroyed once that browser reports closed (see close_ext_popup).
     retired_ext_popups: Vec<(i32, OverlayController, BrowserView)>,
     ext_popup_x: i32,
     ext_popup_y: Option<i32>,
     /// Last bounds for which ext-popup corner colors were sampled.
-    ext_corner_rect: std::cell::Cell<Option<(i32, i32, i32, i32)>>,
+    ext_photo: std::cell::Cell<Option<(i32, i32, i32)>>,
     /// Rect-key guard for ext-popup overlay bounds (see popover_rect).
     ext_bounds_key: std::cell::Cell<i64>,
     ext_anchor_right: std::cell::Cell<Option<i32>>,
@@ -1881,9 +2052,8 @@ struct Shell {
     ext_had_focus: std::cell::Cell<bool>,
     /// A ResizeExtPopup content report has arrived for the current popup
     /// (its page exists and has measured itself); never show before it.
-    ext_ready: std::cell::Cell<bool>,
     ext_shown: std::cell::Cell<bool>,
-    /// Generation for ext settle tasks (see ResampleExt).
+    /// Generation for ext settle tasks (see SettleExt).
     ext_gen: std::cell::Cell<u64>,
     ext_popup_height: i32,
     ext_popup_width: i32,
@@ -2146,7 +2316,7 @@ impl Shell {
 
     fn show_active(&self) {
         self.end_page_fullscreen_if_inactive();
-        if self.ext_shown.get() { self.ext_corner_rect.set(None); }
+        if self.ext_shown.get() { self.ext_photo.set(None); }
         let active_id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
         for (index, tab) in self.tabs.iter().enumerate() {
             let id = tab.browser().map(|b| b.identifier());
@@ -2212,6 +2382,34 @@ impl Shell {
             self.popover_sample_pending.set(true);
             post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
         }
+    }
+
+    /// Gives the toolbar the keyboard.
+    fn focus_chrome(&self) {
+        // Even when the view already owns the Views-level focus: CEF can leave
+        // the renderer unfocused (document.hasFocus() false, keys dropped)
+        // after the window is reactivated or another tab had focus.
+        self.chrome.request_focus();
+        // The chrome view is an overlay in its own sub-window (see
+        // CefOverlayController::GetWindow), which can stay inactive while a
+        // tab overlay is up, and then every key is lost.
+        if let Some(host) = self.chrome.browser().and_then(|b| b.host()) { host.set_focus(1); }
+        if let Some(win) = self.chrome.window() { win.activate(); }
+    }
+
+    /// Hands the keyboard back to whichever of toolbar and page had it.
+    fn refocus(&self) {
+        // Cards hold the keyboard themselves, except suggestions: the address bar keeps it.
+        let card = self.popover_shown.get() && self.popover_kind.as_deref() != Some("suggestions");
+        if self.ext_popup.is_some() || card || self.window.is_active() == 0 { return; }
+        // A full page (Settings, History) covers the tab.
+        if HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height { return; }
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        tab.request_focus();
+        if let Some(win) = tab.window() { win.activate(); }
+        // Through the page on purpose: the toolbar already counts as focused,
+        // so asking for it directly changes nothing.
+        if self.chrome_focus { self.focus_chrome(); }
     }
 
     fn layout_views(&self) {
@@ -2364,10 +2562,8 @@ impl Shell {
             if self.popover_shown.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
             if self.ext_shown.get() { if let Some(o) = &self.ext_popup_overlay { o.set_visible(1); } }
             // Re-showing an activatable tab overlay takes focus; give it back to the chrome if it owned it.
-            if self.chrome_focus && self.ext_popup.is_none() {
-                self.chrome.request_focus();
-                if let Some(win) = self.chrome.window() { win.activate(); }
-            }
+            if self.chrome_focus && self.ext_popup.is_none() { self.focus_chrome(); }
+            let _ = post_delayed_task(ThreadId::UI, Some(&mut Refocus::new()), 30);
         }
         self.shape_main_window(false);
         // The popover is a separate view so the opaque chrome base never shows
@@ -2396,7 +2592,10 @@ impl Shell {
                     // Under the shield at the omnibox's left end, not the toolbar's right.
                     if let Some(px) = self.popover_x { x = px.clamp(0, (win_w - width).max(0)); }
                     if let Some(py) = self.popover_y { y = py.clamp(1, (win_h - height).max(1)); }
-                } else if let Some((px, py)) = self.popover_kind.as_deref().and_then(tab_menu_anchor) {
+                } else if self.popover_kind.as_ref().is_some_and(|kind| kind.starts_with("ask:") && asks::anchor(kind).is_none()) {
+                    x = ((win_w - width) / 2).max(0);
+                    y = (toolbar_bottom + 24).min((win_h - height).max(1));
+                } else if let Some((px, py)) = self.popover_kind.as_deref().and_then(|kind| tab_menu_anchor(kind).or_else(|| asks::anchor(kind))) {
                     x = px.clamp(0, (win_w - width).max(0));
                     y = py.clamp(1, (win_h - height).max(1));
                 }
@@ -2407,7 +2606,13 @@ impl Shell {
                 let key = rect_key(x, y, bw, bh);
                 if self.popover_rect.get() != key {
                     let was_shown = self.popover_shown.get();
-                    if was_shown {
+                    let old = (self.popover_rect.get() >= 0).then(|| unpack_rect(self.popover_rect.get()));
+                    if was_shown && old.is_some_and(|(ox, oy, ow, _)| (ox, oy, ow) == (x, y, bw)) {
+                        // Only taller or shorter: the photo behind the card already
+                        // covers the new rows, so it resizes in place, never hiding.
+                        overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
+                        self.popover_rect.set(key);
+                    } else if was_shown {
                         // Moved/resized while shown: debounced settle — keep
                         // the card visible at its old rect and only
                         // hide->bounds->resample once changes stop for
@@ -2422,7 +2627,7 @@ impl Shell {
                 }
             }
         }
-        if let (Some(overlay), Some(_ext_popup)) = (&self.ext_popup_overlay, &self.ext_popup) {
+        if let (Some(overlay), Some(ext_popup)) = (&self.ext_popup_overlay, &self.ext_popup) {
             let width = popup_width(self.ext_popup_width, win_w);
             let y = self.ext_popup_y.map(|v| v.clamp(1, win_h.saturating_sub(1).max(1))).unwrap_or(toolbar_bottom);
             let height = self.ext_popup_height.min(win_h.saturating_sub(y)).max(1);
@@ -2432,29 +2637,20 @@ impl Shell {
             // set_bounds resizes/repaints and presents a cleared frame.
             let bw = (width - 1).max(1);
             let bh = (height - 1).max(1);
-            // Rect change while shown: debounced settle (see ResampleExt) —
-            // keep the popup visible at its old rect during a burst of
-            // size reports instead of hide/show blinking black each time.
-            // When not shown (first show / settling), hide BEFORE
-            // set_bounds (bounds-first presented a cleared frame), then
-            // the delayed sample task re-shows after the repaint lands.
-            let rect = (x, y, width, height);
-            if self.ext_corner_rect.get() != Some(rect) && self.ext_shown.get() {
-                let generation = self.ext_gen.get() + 1;
-                self.ext_gen.set(generation);
-                post_delayed_task(ThreadId::UI, Some(&mut ResampleExt::new(generation)), 120);
-            } else {
-                if self.ext_corner_rect.get() != Some(rect) {
-                    self.ext_corner_rect.set(Some(rect));
-                    overlay.set_visible(0);
-                    self.ext_shown.set(false);
-                    let bid = self.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier()).unwrap_or(-1);
-                    post_delayed_task(ThreadId::UI, Some(&mut SampleExtCorners::new(bid, x, y, width, height)), 30);
-                }
-                let key = rect_key(x, y, bw, bh);
-                if self.ext_bounds_key.get() != key {
-                    overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
-                    self.ext_bounds_key.set(key);
+            // The window changed under an open popup: step out, retake the photo.
+            if self.ext_shown.get() && !self.ext_photo_current() {
+                self.ext_shown.set(false);
+                self.raise_tabs();
+                self.settle_ext(70);
+            }
+            // The page must cover all of it until then.
+            let y = if self.ext_shown.get() { y } else { y.max(header_h + 1) };
+            let key = rect_key(x, y, bw, bh);
+            if self.ext_bounds_key.get() != key {
+                overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
+                self.ext_bounds_key.set(key);
+                if let (Some((px, ..)), Some(frame)) = (self.ext_photo.get(), ext_popup.browser().and_then(|b| b.main_frame())) {
+                    frame.execute_java_script(Some(&format!("document.documentElement.style.setProperty('--browsella-x','{}px')", px - x).as_str().into()), None, 0);
                 }
             }
         }
@@ -2578,37 +2774,24 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         self.sample_under_photo(&frame, x, y, w);
     }
 
-    /// The suggestions card is Glisse glass, but it lives in its own overlay
-    /// view and cannot see the page. Give it the real pixels behind it (taken
-    /// while it is hidden) as a marked backdrop to frost and bend. Taller than
-    /// the card so added rows stay covered; half resolution, as glass blurs it.
+    /// Cards are Glisse glass, but live in their own overlay view and cannot
+    /// see the page. Give them the real pixels behind them (taken while hidden)
+    /// as a marked backdrop to frost and bend. Taller than the card so added
+    /// rows stay covered, and sharp: around the card it stands in for the page.
+    /// shortcut: a still picture, so a video behind an open card looks paused; needs a live layer from CEF.
     fn sample_under_photo(&self, frame: &Frame, x: i32, y: i32, w: i32) {
         let clear = "document.documentElement.removeAttribute('data-under-photo');";
-        if self.popover_kind.as_deref() != Some("suggestions") {
-            frame.execute_java_script(Some(&clear.into()), None, 0);
-            return;
-        }
         let handle = self.window.window_handle();
         let scale = window_shape::scale_for(handle, self.window.size().width);
-        let h = (self.window.size().height - y).clamp(1, 420);
+        // Suggestions open at their full height; other cards can still grow.
+        let room = if self.popover_kind.as_deref() == Some("suggestions") { unpack_rect(self.popover_rect.get()).3 } else { 640 };
+        let h = (self.window.size().height - y).clamp(1, room.max(1));
         let px = |v: i32| (f64::from(v) * scale).round() as i32;
         let (pw, ph) = (px(w), px(h));
-        let photo = window_shape::rect_rgba(handle, px(x), px(y), pw, ph).and_then(|pixels| {
-            let (hw, hh) = (pw / 2, ph / 2);
-            if hw <= 0 || hh <= 0 { return None; }
-            let mut half = Vec::with_capacity((hw * hh * 4) as usize);
-            for row in 0..hh {
-                let start = ((row * 2 * pw) * 4) as usize;
-                for col in 0..hw {
-                    let i = start + (col * 2 * 4) as usize;
-                    half.extend_from_slice(&pixels[i..i + 4]);
-                }
-            }
-            bitmap_png(&half, hw, hh)
-        });
+        let photo = window_shape::rect_rgba(handle, px(x), px(y), pw, ph).and_then(|pixels| bitmap_png(&pixels, pw, ph));
         let script = match photo {
-            Some(png) => format!("const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
-                r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');"),
+            Some(png) => format!("{{const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
+                r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');}}"), // braces: a second top-level const would throw
             None => clear.to_owned(),
         };
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
@@ -2703,19 +2886,53 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         <[String; 4]>::try_from(colors).unwrap_or_else(|_| [fallback.clone(), fallback.clone(), fallback.clone(), fallback])
     }
 
-    fn sample_ext_corners(&self) {
+    /// Showing a shown overlay only puts it on top.
+    fn raise_tabs(&self) {
+        for (overlay, visible) in self.tab_overlays.iter().zip(&self.tab_visible) {
+            if let (Some(overlay), true) = (overlay, visible.get() != 0) { overlay.set_visible(1); }
+        }
+    }
+
+    fn settle_ext(&self, delay: i64) {
+        self.ext_gen.set(self.ext_gen.get() + 1);
+        post_delayed_task(ThreadId::UI, Some(&mut SettleExt::new(self.ext_gen.get())), delay);
+    }
+
+    fn ext_photo_current(&self) -> bool {
+        let size = self.window.size();
+        self.ext_photo.get().is_some_and(|(_, w, h)| (w, h) == (size.width, size.height))
+    }
+
+    /// The page pixels anywhere the popup can reach, for outside its rounded
+    /// corners at any size. Not while a closing card is still on screen.
+    fn sample_ext_photo(&self) {
+        let waited = self.ext_opened_at.get().is_some_and(|t| t.elapsed().as_millis() > 500);
+        if !waited && (self.popover_up.get() || self.composite_shows_ghost()) { return; }
         let Some(frame) = self.ext_popup.as_ref().and_then(|v| v.browser()).and_then(|b| b.main_frame()) else { return };
-        let key = self.ext_bounds_key.get();
-        if key < 0 { return; }
-        let (x,y,w,h) = unpack_rect(key);
-        let (crops, flat) = self.corner_layers(x,y,w,h);
-        let layers = if crops.is_empty() { flat } else { format!("{crops},{flat}") };
-        let script = format!("document.documentElement.style.setProperty('background', '{layers}', 'important');");
+        let size = self.window.size();
+        let y = self.ext_popup_y.unwrap_or(TOOLBAR_BOTTOM.load(Ordering::Relaxed)).clamp(1, (size.height - 1).max(1));
+        let w = 800.min(size.width);
+        let h = 600.min(size.height - y).max(1);
+        let center = self.ext_anchor_right.get().map_or(self.ext_popup_x, |off| size.width - off);
+        let x = (center - w / 2).clamp(0, size.width - w);
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, size.width);
+        let px = |v: i32| (f64::from(v) * scale).round() as i32;
+        let photo = window_shape::rect_rgba(handle, px(x), px(y), px(w), px(h)).and_then(|pixels| bitmap_png(&pixels, px(w), px(h)));
+        let flat = format!("#{:06x}", window_bg_color() & 0xffffff);
+        let layer = photo.map_or(String::new(), |png| format!("url(data:image/png;base64,{png}) var(--browsella-x, 0px) 0 / {w}px {h}px no-repeat fixed, "));
+        let script = format!("{{const s=document.documentElement.style;s.setProperty('--browsella-under','{flat}');s.setProperty('--browsella-x','{}px');s.setProperty('background','{layer}color-mix(in srgb, var(--accent, transparent) 30%, {flat})','important');}}", x - unpack_rect(self.ext_bounds_key.get().max(0)).0);
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+        self.ext_photo.set(Some((x, size.width, size.height)));
     }
 
     /// Push the chrome appearance variables (glass knobs) into the popover
     /// surface and ext-popup frames so they match the chrome's material.
+    /// Interface scale (Settings), 0.8 to 1.5.
+    fn ui_scale(&self) -> f64 {
+        self.appearance_vars.get("--ui-scale").and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.1).clamp(0.8, 1.5)
+    }
+
     fn apply_appearance_vars(&self) {
         if self.appearance_vars.is_empty() { return; }
         let mut script = String::new();
@@ -2744,7 +2961,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let overlay = self.ext_popup_overlay.take();
         self.ext_popup_dir = None;
         self.ext_popup_y = None;
-        self.ext_corner_rect.set(None);
+        self.ext_photo.set(None);
         self.ext_bounds_key.set(-1);
         self.ext_anchor_right.set(None);
         self.ext_opened_at.set(None);
@@ -2770,11 +2987,10 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             self.ext_popup_dir = None;
             self.window.remove_accelerator(4);
             self.ext_popup_y = None;
-            self.ext_corner_rect.set(None);
+            self.ext_photo.set(None);
             self.ext_bounds_key.set(-1);
             self.ext_anchor_right.set(None);
             self.ext_opened_at.set(None);
-            self.ext_ready.set(false);
             self.ext_shown.set(false);
         }
         let mut keep = Vec::new();
@@ -2803,6 +3019,9 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             || !self.loaded_extensions.contains(dir) {
             return None;
         }
+        // Pressing its button moves focus, which can close the popup before the
+        // click arrives: that click meant close, not open again.
+        if self.ext_unfocused.take().is_some_and(|(last, at)| last == dir && at.elapsed().as_millis() < 400) { return Some(()); }
         if self.ext_popup.is_some() { self.close_ext_popup(); }
         let meta = extensions::read_extension_meta(dir);
         let popup = meta.popup?;
@@ -2818,7 +3037,6 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         self.ext_popup_x = x.unwrap_or(self.window.size().width - 120);
         self.ext_anchor_right.set(x.map(|cx| self.window.size().width - cx));
         self.ext_opened_at.set(Some(std::time::Instant::now()));
-        self.ext_ready.set(false);
         self.ext_had_focus.set(false);
         self.ext_shown.set(false);
         self.ext_gen.set(self.ext_gen.get() + 1);
@@ -2828,9 +3046,13 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         self.ext_popup = Some(view);
         self.ext_popup_overlay = Some(overlay);
         self.ext_popup_dir = Some(dir.to_owned());
-        // Stay hidden until SampleExtCorners samples+shows (layout_views
-        // above posted it): showing here samples the popup's own corners.
+        // Underneath the page until SettleExt raises it.
         self.layout_views();
+        if let (Some(view), Some(overlay)) = (&self.ext_popup, &self.ext_popup_overlay) {
+            view.set_visible(1);
+            overlay.set_visible(1);
+        }
+        self.raise_tabs();
         if let Some(v) = &self.ext_popup { v.request_focus(); }
         // The popup page must receive keys (typing, Escape handling
         // in-page) while it is open. Positive set only — see ChromeFocus.
@@ -2999,6 +3221,10 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     fn set_popover(&mut self, kind: Option<String>) -> Option<()> {
         // Nothing opens over a fullscreen video.
         if kind.is_some() && self.page_fullscreen.get().is_some() { return None; }
+        if kind.as_ref().is_some_and(|name| !POPOVER_KINDS.contains(&name.as_str()) && tab_menu_anchor(name).is_none()
+            && asks::kind().as_ref() != Some(name)) { return None; }
+        let was_ask = self.popover_kind.as_ref().is_some_and(|name| name.starts_with("ask:"));
+        if asks::kind() != kind { asks::cancel(); }
         if self.popover_kind.as_deref() != kind.as_deref() {
             self.capture_popover_ghost();
             self.popover_gen.set(self.popover_gen.get() + 1);
@@ -3006,14 +3232,12 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             self.popover_shown.set(false);
             self.popover_ready.set(false);
         }
-        if let Some(name) = &kind {
-            if !POPOVER_KINDS.contains(&name.as_str()) && tab_menu_anchor(name).is_none() { return None; }
-            self.close_ext_popup();
-        }
+        if kind.is_some() { self.close_ext_popup(); }
         match &kind {
             None => {
                 // Closing a focused popover (Escape, a menu item) hands focus back to the chrome.
-                if self.popover.as_ref().is_some_and(|view| View::from(view).has_focus() != 0) {
+                if was_ask { self.refocus(); }
+                else if self.popover.as_ref().is_some_and(|view| View::from(view).has_focus() != 0) {
                     self.chrome.request_focus();
                 }
                 if let Some(frame) = self.popover_frame() {
@@ -3240,12 +3464,13 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         // OpenExtensionPopup itself is exempt so the toggle button (focused
         // chrome view at dispatch time) still closes-then-doesn't-reopen.
         if !matches!(command, Command::OpenExtensionPopup { .. }) && self.ext_outside_focused() {
+            self.ext_unfocused = self.ext_popup_dir.clone().map(|dir| (dir, std::time::Instant::now()));
             self.close_ext_popup();
         }
         // Ordinary popovers/tab menu: a page click moves focus to a tab
         // view (detected here on the next poll, like the ext popup).
         if !matches!(command, Command::Popover { .. }) && self.popover_shown.get()
-            && self.popover_kind.is_some() && self.tab_focused()
+            && self.popover_kind.as_ref().is_some_and(|kind| !kind.starts_with("ask:") || asks::anchor(kind).is_some()) && self.tab_focused()
             && !self.popover_shown_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) {
             let _ = self.set_popover(None);
         }
@@ -3254,6 +3479,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             self.chrome_event("close-tab-menu");
         }
         let active = self.tabs.get(self.active)?.browser()?;
+        asks::ACTIVE_TAB.store(active.identifier(), Ordering::Relaxed);
+        if asks::tab().is_some_and(|tab| tab != active.identifier()) { let _ = self.set_popover(None); }
         if matches!(command, Command::Navigate { .. } | Command::Stop | Command::Back | Command::Forward | Command::Reload)
             && self.startup_link.as_ref().and_then(|(tab, _)| tab.browser()).is_some_and(|b| b.identifier() == active.identifier()) {
             self.startup_link = None;
@@ -3408,9 +3635,9 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 CHROME_HEIGHT.store(overlay_h, Ordering::Relaxed);
                 SIDEBAR_WIDTH.store(sidebar_w, Ordering::Relaxed);
                 // Remember the collapsed toolbar bottom for popup anchoring;
-                // full-height pages (header_h == win_h) and zen (38) must not
-                // overwrite it.
-                if header_h >= 80 && header_h < win_h { TOOLBAR_BOTTOM.store(header_h, Ordering::Relaxed); }
+                // full-height pages (header_h == win_h) and zen (38 at scale 1)
+                // must not overwrite it.
+                if f64::from(header_h) >= 60.0 * self.ui_scale() && header_h < win_h { TOOLBAR_BOTTOM.store(header_h, Ordering::Relaxed); }
                 // Startup presentation: the first chrome Resize proves the
                 // chrome renderer is mounted and the window mapped (the
                 // state in which tab view bounds/visibility actually take).
@@ -3427,7 +3654,13 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 return Some("{}".into());
             }
             Command::Resize { .. } => return None,
+            // Only an answer closes an open card: a menu it replaced reports its own close late.
+            Command::Popover { kind: None } if asks::kind().is_some() => {}
             Command::Popover { kind } => { self.set_popover(kind)?; }
+            Command::Answer { id, ok, text, item } => {
+                asks::answer(id, ok.then_some(asks::Answer { text, item }))?;
+                let _ = self.set_popover(None);
+            }
             Command::PopoverSize { width, height } => {
                 // The card's edges arrive in device pixels. CEF sizes a view
                 // to round(DIP * scale) pixels: take the largest DIP size that
@@ -3513,26 +3746,9 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             Command::ChromeFocus { owned } => {
                 let rising = owned && !self.chrome_focus;
                 self.chrome_focus = owned;
-                // Re-assert keyboard focus even when the view already owns the
-                // Views-level focus: CEF can leave the renderer unfocused
-                // (document.hasFocus() false, keys dropped) after the window is
-                // reactivated or another tab had focus.
-                if owned {
-                    self.chrome.request_focus();
-                    // The chrome view is an overlay: its contents view lives
-                    // in its own sub-window (see CefOverlayController::
-                    // GetWindow), and that sub-window can stay inactive
-                    // while a visible activatable tab overlay exists — Views
-                    // focus and OnGotFocus fire, but the renderer never
-                    // host-focuses (document.hasFocus() false, keys lost).
-                    // Activate the contents view's own window, not the
-                    // top-level window (already active). Edge-detect the
-                    // ownership transition so repeat pointerdowns on an
-                    // already-focused omnibox don't re-activate per click.
-                    if rising {
-                        if let Some(win) = self.chrome.window() { win.activate(); }
-                    }
-                }
+                // Not on every pointerdown in an omnibox that already has the keys.
+                if rising || (owned && self.chrome.window().is_some_and(|w| w.is_active() == 0)) { self.focus_chrome(); self.refocus(); }
+                else if owned { self.chrome.request_focus(); }
             }
             Command::DefaultBrowser { .. } => return None, // async in Queries
             Command::OpenSettings { section } => {
@@ -3901,7 +4117,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 self.show_active();
             }
             Command::SetSitePermission { kind, decision } => {
-                if !matches!(kind.as_str(), "notifications" | "location") { return None; }
+                if !content_requests::is_permission_kind(&kind) { return None; }
                 if !matches!(decision.as_deref(), None | Some("allow") | Some("deny")) { return None; }
                 let url = CefString::from(&active.main_frame()?.url()).to_string();
                 let origin = web_url(&url)?.origin().ascii_serialization();
@@ -4125,6 +4341,8 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             json!({
                 "notifications": self.site_permissions.get(&format!("{origin}|notifications")),
                 "location": self.site_permissions.get(&format!("{origin}|location")),
+                "camera": self.site_permissions.get(&format!("{origin}|camera")),
+                "microphone": self.site_permissions.get(&format!("{origin}|microphone")),
             })
         };
         let traits = page_traits::get(&active);
@@ -4145,7 +4363,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             "autoUpdate": self.auto_update,
             "sitePermissions": site_permissions,
             "startShortcuts": self.start_shortcuts,
-            "extPopupOpen": self.ext_popup.is_some(),
+            "extPopupOpen": self.ext_popup.is_some(), "ask": asks::card(),
             "extPopupDir": if self.ext_popup.is_some() { self.ext_popup_dir.clone() } else { None },
             "activeId": active.identifier(), "downloadsDir": self.downloads_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
             "canGoBack": active.can_go_back()!=0,
@@ -5300,6 +5518,13 @@ fn web_url(input: &str) -> Option<Url> {
 
 const FREEZE_TICK_MS: i64 = 30_000;
 
+/// A point in `view`, in main-window DIP (overlays sit in windows of their own).
+fn in_window(view: &View, x: i32, y: i32) -> Option<(i32, i32)> {
+    let origin = view.bounds_in_screen();
+    let window = SHELL.with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|shell| shell.window.client_area_bounds_in_screen())))?;
+    Some((origin.x - window.x + x, origin.y - window.y + y))
+}
+
 /// `tabmenu:<tab id>:<x>:<y>`: the tab context menu, drawn by the popover view at (x, y).
 fn tab_menu_anchor(kind: &str) -> Option<(i32, i32)> {
     let mut parts = kind.strip_prefix("tabmenu:")?.split(':');
@@ -5408,6 +5633,26 @@ wrap_task! {
             if let Some((frame, url)) = navigation {
                 frame.load_url(Some(&url.as_str().into()));
             }
+        }
+    }
+}
+
+wrap_task! {
+    struct Reshape;
+    impl Task {
+        fn execute(&self) {
+            SHELL.with_borrow(|slot| if let Some(shell) = slot { shell.shape_main_window(true); });
+        }
+    }
+}
+
+wrap_task! {
+    // Re-showing the page's overlay takes the keyboard a moment after the
+    // relayout that did it, and leaves neither view with it.
+    struct Refocus;
+    impl Task {
+        fn execute(&self) {
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() { shell.refocus(); } });
         }
     }
 }
@@ -5572,8 +5817,8 @@ wrap_window_delegate! {
                 popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_ghost: RefCell::new(None), popover_up: std::cell::Cell::new(false), popover_ready: std::cell::Cell::new(false),
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
                 popover_x: None, popover_w: None, popover_y: None, omni_query: String::new(), omni_open: false, omni_index: -1,
-                ext_popup: None, ext_popup_overlay: None, ext_popup_dir: None, ext_popup_x: 0, ext_popup_y: None, ext_corner_rect: std::cell::Cell::new(None), ext_bounds_key: std::cell::Cell::new(-1),
-                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), ext_had_focus: std::cell::Cell::new(false), ext_ready: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
+                ext_popup: None, ext_popup_overlay: None, ext_popup_dir: None, ext_unfocused: None, ext_popup_x: 0, ext_popup_y: None, ext_photo: std::cell::Cell::new(None), ext_bounds_key: std::cell::Cell::new(-1),
+                ext_anchor_right: std::cell::Cell::new(None), ext_opened_at: std::cell::Cell::new(None), popover_shown_at: std::cell::Cell::new(None), ext_had_focus: std::cell::Cell::new(false), ext_shown: std::cell::Cell::new(false), ext_gen: std::cell::Cell::new(0), ext_popup_height: EXT_POPUP_HEIGHT, ext_popup_width: EXT_POPUP_WIDTH,
                 retired_ext_popups: Vec::new(),
                 content_panel, content_layout,
                 tabs: Vec::new(), tab_overlays: Vec::new(), active, split_id: None, split_left: None, private: self.private, style: self.style,
@@ -5698,9 +5943,9 @@ wrap_window_delegate! {
         }
 
         fn on_window_activation_changed(&self, _window: Option<&mut Window>, _active: i32) {
-            SHELL.with_borrow(|slot| {
-                if let Some(shell) = slot.as_ref() { shell.shape_main_window(true); }
-            });
+            // Posted: the shell's own activate() calls land here while it is
+            // borrowed, and a second borrow aborted the whole browser.
+            post_task(ThreadId::UI, Some(&mut Reshape::new()));
         }
 
         fn on_window_bounds_changed(&self, _window: Option<&mut Window>, _new_bounds: Option<&Rect>) {
@@ -5747,7 +5992,7 @@ wrap_window_delegate! {
             if command == 3 {
                 SHELL.with_borrow(|slot| {
                     if let Some(shell) = slot {
-                        shell.chrome.request_focus();
+                        shell.focus_chrome();
                         if let Some(frame) = shell.chrome.browser().and_then(|b| b.main_frame()) {
                             frame.execute_java_script(Some(&"dispatchEvent(new Event('browsella-search'))".into()),
                                 Some(&CHROME.into()), 0);
@@ -5826,7 +6071,7 @@ wrap_window_delegate! {
             if command != 1 { return 0; }
             SHELL.with_borrow(|slot| {
                 if let Some(shell) = slot {
-                    shell.chrome.request_focus();
+                    shell.focus_chrome();
                     if let Some(frame) = shell.chrome.browser().and_then(|b| b.main_frame()) {
                         frame.execute_java_script(Some(&"dispatchEvent(new Event('browsella-find'))".into()),
                             Some(&CHROME.into()), 0);
@@ -6021,7 +6266,7 @@ wrap_browser_process_handler! {
             if let Some(context) = request_context_get_global_context() {
                 privacy::apply_preferences(&PreferenceManager::from(&context));
             }
-            for host in ["chrome", "reader", "start", "popover"] {
+            for host in ["chrome", "reader", "start", "popover", "popup"] {
                 register_scheme_handler_factory(Some(&"browsella".into()), Some(&host.into()), Some(&mut Assets::new(self.root.join("ui"))));
             }
             window_create_top_level(Some(&mut WindowHost::new(self.style, self.frameless, self.toolbar, self.urls.clone(), self.session_path.clone(), self.private, self.loaded_extensions.clone(), self.app_name.clone(), self.restored_session.clone())));
@@ -6223,6 +6468,17 @@ fn sweep_private_profiles(root: &std::path::Path, alive: impl Fn(u32) -> bool) -
 mod import_decrypt_tests {
     use super::*;
 
+    #[test]
+    fn popup_address_keeps_the_end_of_the_host() {
+        assert_eq!(popup_address("https://accounts.google.com/ServiceLogin?x=1", 30.0), "accounts.google.com");
+        assert_eq!(popup_address("http://127.0.0.1:18765/a", 23.0), "Not secure · 127.0.0.1:18765");
+        assert_eq!(popup_address("http://127.0.0.1:18765/a", 13.0), "127.0.0.1:18765");
+        assert_eq!(popup_address("https://accounts.google.com.mmmmmmmmmmmmmmmmmmmm.evil.example/", 14.0), "…mmmm.evil.example");
+        assert_eq!(popup_address("https://accounts.google.com@evil.example/", 30.0), "evil.example");
+        assert_eq!(popup_address("https://g\u{43e}\u{43e}gle.com/", 30.0), "xn--ggle-55da.com");
+        assert_eq!(popup_address("", 30.0), "about:blank");
+        assert_eq!(popup_address("data:text/html,accounts.google.com", 30.0), "data: page");
+    }
     #[test]
     fn popover_view_ends_on_the_cards_last_pixel() {
         // Measured at 1.2: card edges 385.00 / 165.74 / 486.02 CSS px.

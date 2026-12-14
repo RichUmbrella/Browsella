@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+export type SitePermissionKind = 'notifications' | 'location' | 'camera' | 'microphone';
+/** A page dialog or page menu the shell wants drawn and answered. */
+export type Ask = { id: number } & (
+  | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
+  | { type: 'leave' } | { type: 'reload' }
+  | { type: 'menu'; items: readonly ({ id: number; label: string; enabled: boolean } | null)[] });
+
 export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo'
-  | `tabmenu:${number}:${number}:${number}`;
+  | `tabmenu:${number}:${number}:${number}` | `ask:${string}`;
 export interface Tab {
   id: number;
   url: string;
@@ -57,6 +64,7 @@ export interface BrowserState {
   zoomPercent?: number;
   findMatches?: readonly [number, number] | null;
   permission?: { id: string; origin: string; kind: string } | null;
+  ask?: Ask | null;
   blockingEnabled?: boolean;
   /** Minutes a background tab stays hidden before it is frozen; 0 = never. */
   tabFreezeMinutes?: number;
@@ -90,7 +98,7 @@ export interface BrowserState {
   /** Last web-app install outcome reported by the shell. */
   appInstall?: {state: 'installing' | 'installed' | 'warning' | 'error'; text: string} | null;
   passwords?: readonly {origin: string; username: string; password: string}[];
-  sitePermissions?: {notifications: string | null; location: string | null};
+  sitePermissions?: Partial<Record<SitePermissionKind, string | null>>;
   restoreTabs?: boolean;
   autoUpdate?: boolean;
 }
@@ -115,12 +123,13 @@ export type BrowserCommand =
   | { type: 'closeExtensionPopup' | 'cancelExtensionInstall' | 'dismissExtensionInstall' | 'restart' }
   | { type: 'removeWebApp'; slug: string }
   | { type: 'getPasswords' }
-  | { type: 'setSitePermission'; kind: 'notifications' | 'location'; decision: 'allow' | 'deny' | null }
+  | { type: 'setSitePermission'; kind: SitePermissionKind; decision: 'allow' | 'deny' | null }
   | { type: 'setRestoreTabs'; enabled: boolean }
   | { type: 'setAutoUpdate'; enabled: boolean }
   | { type: 'navigate'; input: string }
   | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number }
   | { type: 'popover'; kind: PopoverKind | null }
+  | { type: 'answer'; id: number; ok: boolean; text: string; item: number }
   | { type: 'popoverSize'; width: number; height: number }
   | { type: 'popoverGone' }
   | { type: 'popoverPlace'; x: number; width: number; y?: number }

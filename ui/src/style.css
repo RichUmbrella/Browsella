@@ -553,7 +553,9 @@ html[data-theme="night"] .private-pill { color: #c0bbfa; }
   box-shadow: var(--shadow-popover), inset 0 0 0 1px var(--glass-edge); }
 .chrome-popover > .settings-note { margin: 10px 0 6px; text-wrap: balance; }
 .chrome-popover > * { animation: popover-content-in var(--dur) ease-out .02s both; }
-.browser.native .chrome-popover { max-height: 360px; }
+.browser.native .chrome-popover { max-height: 376px; }
+/* One line per permission, so all four fit without scrolling. */
+.siteinfo-popover .setting { flex-wrap: nowrap; padding: 4px 0; }
 /* Native popovers live in their own window view (browsella://popover/) that is
    exactly the size of the card. Everything else is hidden so the page shows
    through around the card instead of the chrome page's opaque base. Windowed
@@ -1311,8 +1313,8 @@ html[data-theme] .browser.native[data-wallpaper="true"] { background: transparen
   background-image: var(--lg-rim, none);
   -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(160%) brightness(var(--k-bright));
   backdrop-filter: blur(var(--lg-blur)) saturate(160%) brightness(var(--k-bright));
-  box-shadow: var(--ctl-spec), var(--ctl-shade), var(--ctl-shadow-lg),
-    0 4px 18px color-mix(in srgb, var(--accent) calc(var(--k-glow) * 50%), transparent);
+  /* Flat: a card's shadow lifted the + off the bar, most visibly in Settings. */
+  box-shadow: inset 0 0 0 .5px var(--lg-edge), 0 1px 3px var(--lg-drop);
 }
 .browser .tab.lg-glass[data-selected="true"]:hover,
 .browser .tab-row > .lg-button:hover {
@@ -1805,7 +1807,9 @@ html body .browser.native:not([data-zen="true"]) .title-row {
 html body .browser-toolbar { height: auto; min-height: 0; padding-top: 0; padding-bottom: var(--nav-bottom); align-items: center; }
 /* Horizontal tabs: spec 28px surfaces, 88-208px, 36px pinned. */
 html body .tab-row { height: 28px; padding: 0; gap: 4px; align-self: center; background: transparent; }
-html body .tab-row .tab { height: 28px; flex: 1 1 208px; min-width: 88px; max-width: 208px; }
+/* A width, not a flex basis: the strip fits its content, which ignores a basis,
+   so tabs shrank to their average title and cut the longer ones. */
+html body .tab-row .tab { height: 28px; flex: 0 1 auto; width: 208px; min-width: 88px; max-width: 208px; }
 html body .tab-row .tab[data-pinned="true"] { flex: none; min-width: 36px; width: 36px; }
 html body .tab-row .lg-button { width: 28px; height: 28px; }
 /* Separate layout: the window controls float in the same band at the
@@ -1997,8 +2001,8 @@ html body .chrome-popover [data-autofocus]:focus-visible { outline: none; }
 html body .tab-row .tab { height: 28px; font-weight: 500; border-radius: 8px; }
 html body .tab-row .tab .tab-title { font-size: 12.5px; font-weight: 500; }
 html body .browser-toolbar .address-field { border-radius: 10px; font-size: 13.5px; }
-/* Suggestions card as real Glisse glass: the shell captures the page behind
-   it (--under-photo, half resolution, --under-w x --under-h DIP) into this
+/* Popover cards as real Glisse glass: the shell captures the page behind
+   it (--under-photo, --under-w x --under-h DIP) into this
    marked backdrop, and the card gets Glisse's own glass back instead of the
    solid popover surface. Without a capture the solid surface stays. */
 html[data-surface="popover"] .popover-backdrop { display: none; }
@@ -2007,7 +2011,7 @@ html[data-surface="popover"][data-under-photo] .popover-backdrop {
   width: calc(var(--under-w, 0px) / var(--ui-scale, 1)); height: calc(var(--under-h, 0px) / var(--ui-scale, 1));
   background: var(--under-photo, none) 0 0 / 100% 100% no-repeat;
 }
-html[data-surface="popover"][data-under-photo] body .omnibox-suggestions.lg-glass {
+html[data-surface="popover"][data-under-photo] body .chrome-popover.lg-glass {
   background-color: var(--lg-glass) !important; background-image: var(--lg-rim, none) !important; background-size: 100% 100% !important;
   -webkit-backdrop-filter: blur(var(--lg-blur, 3px)) var(--lg-filter, var(--lg-finish)) !important;
   backdrop-filter: blur(var(--lg-blur, 3px)) var(--lg-filter, var(--lg-finish)) !important;
@@ -2022,7 +2026,50 @@ html body .tab-row > .tabs { scrollbar-width: none; }
 /* Inactive tabs: the close button (hidden until hover) no longer reserves
    its 28px, so titles use the whole tab; on hover the title fades out under it. */
 html body .tab-row .tab:not([data-selected="true"]):not([data-pinned="true"]) > .tab-close { margin-left: -28px; position: relative; }
+/* Without hover (touch) the close button always shows, so it keeps its room. */
+@media (hover: none) { html body .tab-row .tab:not([data-selected="true"]):not([data-pinned="true"]) > .tab-close { margin-left: 0; } }
 html body .tab-row .tab:not([data-selected="true"]):not([data-pinned="true"]):is(:hover, :focus-within) > button[data-tab-id] {
   -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent calc(100% - 14px));
   mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent calc(100% - 14px));
 }
+/* Page dialogs and the page's right-click menu (ask.tsx). */
+html[data-surface="popover"] .chrome-popover.page-dialog { width: 380px; max-height: none; padding: 18px; box-sizing: border-box; }
+.page-dialog form { display: grid; gap: 12px; }
+.page-dialog strong { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.page-dialog p { margin: 0; font-size: 13px; line-height: 1.45; max-height: 220px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.page-dialog p:empty { display: none; }
+.page-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+html[data-surface="popover"] .chrome-popover.page-menu { width: 230px; }
+.page-menu-items { display: grid; gap: 2px; }
+.page-menu hr { width: 100%; height: 1px; margin: 4px 0; border: 0; background: color-mix(in srgb, currentColor 16%, transparent); }
+.page-menu button:disabled { opacity: .42; cursor: default; background: transparent; }
+/* Pop-up window header (popup.tsx). */
+.popup-bar { position: fixed; inset: 0; display: flex; align-items: center; gap: 10px; padding: 0 10px; background: var(--surface-base); color: var(--lg-foreground);
+  app-region: drag; -webkit-app-region: drag; overflow: hidden; }
+.popup-bar > :not(.app-background) { position: relative; z-index: 1; flex: none; }
+.popup-bar > .popup-site { flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0 12px;
+  border-radius: 10px; font-size: 13px; font-weight: 500; box-sizing: border-box; }
+.popup-site > svg { width: 14px; height: 14px; flex: none; }
+.popup-site > span { white-space: nowrap; overflow: hidden; display: flex; justify-content: flex-end; } /* too long: lose the start, never the end */
+.popup-bar[data-narrow] .window-controls > :not(.window-close) { display: none; }
+.popup-bar .window-controls { app-region: no-drag; -webkit-app-region: no-drag; }
+.page-dialog input:focus-visible { box-shadow: none; }
+.popup-bar > .app-background::after { content: ""; position: absolute; inset: 0; background: var(--bar-veil); }
+/* The photo already shows the page around the corners, at any card height. */
+html[data-surface="popover"][data-under-photo]::before { display: none; }
+/* Suggestions: rows swap in place and only the card's height moves. */
+html[data-surface="popover"] { --row: calc(var(--omnibox-h) + 4px); }
+html[data-surface="popover"] body .browser .suggestions-room { display: block !important; position: fixed; inset: 0 0 auto; z-index: 1; height: calc(6 * (var(--row) + 2px) + 22px); }
+html[data-surface="popover"] body .chrome-popover.omnibox-suggestions-card { box-sizing: border-box; overflow: hidden;
+  height: calc(var(--rows) * (var(--row) + 2px) + 22px); transition: height .12s cubic-bezier(.2, .8, .2, 1); }
+html[data-surface="popover"] body .omnibox-suggestions-card > .suggestion { flex: none; height: var(--row); animation: none; }
+@media (prefers-reduced-motion: reduce) { html[data-surface="popover"] body .chrome-popover.omnibox-suggestions-card { transition: none; } }
+/* Settings and full pages share a view with the toolbar, and a glass filter is
+   redrawn whenever anything in its view moves: each scrolled frame blurred
+   every toolbar control again. Behind them is a plain still surface, so the
+   filter changes nothing visible; same for buttons and resting slider knobs. */
+html:has(.settings-page) .chrome *,
+.settings-page .lg-button, .settings-page .lg-slider:not(:active) .lg-slider-thumb, .settings-page .lg-switch:not(:active) .lg-switch-thumb {
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+/* Sections out of sight are not laid out or painted. */
+.settings-content .settings-section { content-visibility: auto; contain-intrinsic-size: auto 500px; }

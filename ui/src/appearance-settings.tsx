@@ -187,7 +187,7 @@ export function BackgroundPanel({background, custom, onChange, onCustom}: {
       {shown.map(item => tile(item.id, item.name,
         background.mode === 'image' && background.builtin === item.id,
         () => onChange({...background, mode: 'image', builtin: item.id}),
-        `media/backgrounds/${item.id}.webp`, undefined, item.category))}
+        `media/backgrounds/${item.id}-thumb.webp`, undefined, item.category))}
     </div>
     <div className="bg-actions">
       <span className="bg-upload">

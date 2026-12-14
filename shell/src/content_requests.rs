@@ -8,7 +8,45 @@ struct Prompt {
     origin: String,
     kind: &'static str,
     expires: Instant,
-    callback: PermissionPromptCallback,
+    callback: Answer,
+}
+
+enum Answer { Prompt(PermissionPromptCallback), Media(MediaAccessCallback, u32) }
+impl Answer {
+    fn give(&self, result: PermissionRequestResult) {
+        match self {
+            Self::Prompt(callback) => callback.cont(result),
+            // Camera and microphone are granted exactly as asked or not at all.
+            Self::Media(callback, requested) if result == PermissionRequestResult::ACCEPT => callback.cont(*requested),
+            Self::Media(callback, _) => callback.cancel(),
+        }
+    }
+}
+
+/// Site permissions a user can decide on, as stored and shown.
+pub fn is_permission_kind(kind: &str) -> bool { matches!(kind, "notifications" | "location" | "camera" | "microphone") }
+
+/// The remembered answer for `kind` ("camera and microphone" is two kinds):
+/// refused if any part is, allowed only if every part is.
+fn remembered(origin: &str, kind: &str) -> Option<bool> {
+    super::SHELL.with_borrow(|slot| {
+        let saved = &slot.as_ref()?.site_permissions;
+        let answers: Vec<_> = kind.split(" and ").map(|kind| saved.get(&format!("{origin}|{kind}")).map(String::as_str)).collect();
+        if answers.contains(&Some("deny")) { Some(false) } else { answers.iter().all(|a| *a == Some("allow")).then_some(true) }
+    })
+}
+
+/// Answers from memory, or puts the question to the user.
+fn ask(tab: i32, id: u64, origin: String, kind: &'static str, callback: Answer) {
+    if let Some(allow) = remembered(&origin, kind) {
+        return callback.give(if allow { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
+    }
+    // A pop-up window has no place to show the question.
+    if super::is_popup(tab) { return callback.give(PermissionRequestResult::DENY); }
+    let previous = PROMPTS.with_borrow_mut(|prompts| {
+        prompts.insert(tab, Prompt { id, origin, kind, expires: Instant::now() + Duration::from_secs(45), callback })
+    });
+    if let Some(previous) = previous { previous.callback.give(PermissionRequestResult::DISMISS); }
 }
 
 struct Download {
@@ -75,7 +113,7 @@ fn browser_origin(browser: &Browser) -> Option<String> {
 fn dismiss(tab: i32) {
     let prompt = PROMPTS.with_borrow_mut(|prompts| prompts.remove(&tab));
     if let Some(prompt) = prompt {
-        prompt.callback.cont(PermissionRequestResult::DISMISS);
+        prompt.callback.give(PermissionRequestResult::DISMISS);
     }
 }
 
@@ -113,7 +151,7 @@ pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()
             origin: prompt.origin.clone(), kind: prompt.kind.to_owned(), allow,
         });
     }
-    prompt.callback.cont(result);
+    prompt.callback.give(result);
     Some(())
 }
 
@@ -204,7 +242,11 @@ wrap_life_span_handler! {
                     return 1;
                 }
             }
-            if target_disposition == WindowOpenDisposition::NEW_POPUP { super::size_popup(_popup_features, _window_info); }
+            if target_disposition == WindowOpenDisposition::NEW_POPUP {
+                super::size_popup(_popup_features, _window_info);
+                // White behind pages that set no background, as in tabs.
+                if let Some(settings) = _settings { settings.background_color = 0xffff_ffff; }
+            }
             super::open_popup_as_tab(_browser.map_or(-1, |b| b.identifier()), target_url, target_disposition)
         }
     }
@@ -213,9 +255,27 @@ wrap_life_span_handler! {
 wrap_permission_handler! {
     pub struct SitePermissions;
     impl PermissionHandler {
-        fn on_request_media_access_permission(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>,
-                        _origin: Option<&CefString>, _requested: u32, callback: Option<&mut MediaAccessCallback>) -> i32 {
-            if let Some(callback) = callback { callback.cancel(); }
+        fn on_request_media_access_permission(&self, browser: Option<&mut Browser>, _f: Option<&mut Frame>,
+                        origin: Option<&CefString>, requested: u32, callback: Option<&mut MediaAccessCallback>) -> i32 {
+            let Some(callback) = callback else { return 1; };
+            let mic = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw() as u32;
+            let camera = MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw() as u32;
+            // Screen capture stays refused: there is no picker to choose what to share.
+            let kind = match requested {
+                only if only == mic => Some("microphone"),
+                only if only == camera => Some("camera"),
+                both if both == mic | camera => Some("camera and microphone"),
+                _ => None,
+            };
+            let details = browser.zip(origin).zip(kind).and_then(|((browser, origin), kind)| {
+                let origin = super::web_url(&origin.to_string())?.origin().ascii_serialization();
+                (browser_origin(browser).as_ref() == Some(&origin)).then(|| (browser.identifier(), origin, kind))
+            });
+            let Some((tab, origin, kind)) = details else { callback.cancel(); return 1; };
+            // CEF numbers only its own prompts; ours count down from the top.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+            let id = NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            ask(tab, id, origin, kind, Answer::Media(callback.clone(), requested));
             1
         }
         fn on_show_permission_prompt(&self, browser: Option<&mut Browser>, id: u64, origin: Option<&CefString>,
@@ -232,20 +292,7 @@ wrap_permission_handler! {
                 Some((browser.identifier(), origin, kind))
             });
             if let Some((tab, origin, kind)) = details {
-                // Remembered decision for this origin+kind? Apply silently.
-                let stored = super::SHELL.with_borrow(|slot| slot.as_ref()
-                    .and_then(|sh| sh.site_permissions.get(&format!("{origin}|{kind}")).cloned()));
-                match stored.as_deref() {
-                    Some("allow") => { callback.cont(PermissionRequestResult::ACCEPT); }
-                    Some("deny") => { callback.cont(PermissionRequestResult::DENY); }
-                    _ => {
-                        let previous = PROMPTS.with_borrow_mut(|prompts| {
-                            prompts.insert(tab, Prompt { id, origin, kind, expires: Instant::now() + Duration::from_secs(45),
-                                callback: callback.clone() })
-                        });
-                        if let Some(previous) = previous { previous.callback.cont(PermissionRequestResult::DISMISS); }
-                    }
-                }
+                ask(tab, id, origin, kind, Answer::Prompt(callback.clone()));
             } else {
                 callback.cont(PermissionRequestResult::DENY);
             }
@@ -737,7 +784,8 @@ wrap_load_handler! {
             if frame.as_ref().is_some_and(|f| f.is_main() != 0) {
                 if let Some(browser) = browser {
                     super::clear_load_failed(browser.identifier());
-                    super::defer(super::Pending::PageBase(browser.identifier()));
+                    let start = frame.as_ref().is_some_and(|f| CefString::from(&f.url()).to_string().starts_with(super::START));
+                    super::defer(super::Pending::PageBase(browser.identifier(), start));
                     super::clear_favicon(browser.identifier());
                     clear_error(browser.identifier());
                     if super::reader_view::open_tab() == Some(browser.identifier()) {
@@ -750,6 +798,7 @@ wrap_load_handler! {
             let Some(browser) = browser else { return };
             let Some(frame) = frame else { return };
             if frame.is_main() == 0 { return; }
+            super::defer(super::Pending::PageBase(browser.identifier(), CefString::from(&frame.url()).to_string().starts_with(super::START)));
             super::record_visit(browser);
             super::page_traits::probe(browser);
             super::schedule_page_corners(browser.identifier());
@@ -836,6 +885,7 @@ wrap_load_handler! {
             }
             let text = error_text.map(|t| t.to_string()).unwrap_or_default();
             record_error(id, failed.clone(), code, text);
+            super::popup_went_to(id, &failed); // CEF reports no address change for an error page
             if let (Some(frame), Some(html)) = (frame, error_html(id)) {
                 let encoded = serde_json::to_string(&html).unwrap_or_else(|_| "\"\"".to_string());
                 let script = format!("document.open();document.write({encoded});document.close();");
@@ -909,6 +959,11 @@ wrap_context_menu_handler! {
             model.add_separator();
             item(CTX_VIEW_SOURCE, "View page source");
             item(CTX_INSPECT, "Inspect");
+        }
+
+        fn run_context_menu(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>, params: Option<&mut ContextMenuParams>,
+                            model: Option<&mut MenuModel>, callback: Option<&mut RunContextMenuCallback>) -> i32 {
+            super::asks::menu(browser, params, model, callback)
         }
 
         fn on_context_menu_command(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,

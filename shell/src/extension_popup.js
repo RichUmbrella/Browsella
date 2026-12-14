@@ -19,7 +19,7 @@
       scrollbar-width: thin;
       border-radius: 16px !important;
       clip-path: inset(0 round 16px) !important;
-      background: color-mix(in srgb, var(--accent) 30%, transparent) !important;
+      background: linear-gradient(color-mix(in srgb, var(--accent) 30%, transparent) 0 0), var(--browsella-under, transparent) !important;
       box-shadow: inset 0 1px 0 #ffffff33, inset 0 -1px 0 #00000030,
         0 2px 6px #00000033, 0 8px 20px #00000038,
         0 4px 18px color-mix(in srgb,var(--accent) 22%,transparent) !important;
@@ -29,7 +29,7 @@
   `;
   (document.head || root).appendChild(style);
 
-  let last = '';
+  let last = '', growing;
   function measure() {
     if (!innerWidth || !innerHeight) return;
     // Probe at a stable width, independent of a previous narrow window or
@@ -64,6 +64,10 @@
     const size = Math.ceil(width) + 'x' + (Math.ceil(height / 2) * 2);
     if (size !== last) {
       last = size;
+      // No scrollbar for the moment before the view grows to fit.
+      body.style.setProperty('overflow-y', 'hidden', 'important');
+      clearTimeout(growing);
+      growing = setTimeout(() => body.style.removeProperty('overflow-y'), 200);
       console.log(__REPORT_PREFIX__ + size);
     }
   }

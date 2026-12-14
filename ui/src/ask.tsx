@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { useEffect, useRef, useState } from 'react';
+import { Button, Glass, Input } from 'glisse';
+import type { Ask, BrowserBridge } from './bridge';
+
+const PAGE_DIALOG = {alert: 'OK', confirm: 'OK', prompt: 'OK', leave: 'Leave', reload: 'Reload'} as const;
+
+/** A page's alert, confirm, prompt, "leave site?" or right-click menu. */
+export function AskCard({ask, closing, bridge, focus}: {
+  ask: Ask; closing: boolean; bridge: BrowserBridge; focus: (el: HTMLElement | null | undefined) => void;
+}) {
+  const body = useRef<HTMLDivElement>(null);
+  const [text, setText] = useState(ask.type === 'prompt' ? ask.value : '');
+  const answer = (ok: boolean, item = 0) => bridge.dispatch({type: 'answer', id: ask.id, ok, text, item});
+  useEffect(() => {
+    const input = body.current?.querySelector('input');
+    if (input) { input.focus(); input.select(); }
+    else focus(body.current?.querySelector<HTMLElement>(ask.type === 'menu' ? 'button:not(:disabled)' : '[type="submit"]'));
+    // The card is keyed by ask: this runs once per question.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const card = closing ? ' closing' : '';
+  if (ask.type === 'menu') return <Glass className={`tab-menu page-menu chrome-popover${card}`} variant="regular" role="menu" aria-label="Page actions" style={{position: 'fixed'}}
+    onKeyDown={event => {
+      const step = {ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0}[event.key];
+      if (step === undefined) return;
+      event.preventDefault();
+      const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled)')];
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (at + step + items.length) % items.length]?.focus();
+    }}>
+    <div ref={body} className="page-menu-items">
+      {ask.items.map((item, at) => item
+        ? <button key={at} type="button" role="menuitem" disabled={!item.enabled} onClick={() => answer(true, item.id)}>{item.label}</button>
+        : <hr key={at} />)}
+    </div>
+  </Glass>;
+  const [title, message] = ask.type === 'leave' ? ['Leave this page?', 'Changes you made may not be saved.']
+    : ask.type === 'reload' ? ['Reload this page?', 'Changes you made may not be saved.']
+    : [`${ask.site} says`, ask.text];
+  return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role={ask.type === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="true"
+    aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}>
+    <div ref={body}>
+      <form onSubmit={event => { event.preventDefault(); answer(true); }}>
+        <strong id="page-dialog-title">{title}</strong>
+        <p id="page-dialog-text" tabIndex={message.length > 300 ? 0 : undefined}>{message}</p>
+        {ask.type === 'prompt' && <Input autoComplete="off" aria-label="Your answer" value={text} onValueChange={setText} />}
+        <div className="actions">
+          {ask.type !== 'alert' && <Button type="button" onClick={() => answer(false)}>{ask.type === 'leave' || ask.type === 'reload' ? 'Stay' : 'Cancel'}</Button>}
+          <Button type="submit" variant="filled">{PAGE_DIALOG[ask.type]}</Button>
+        </div>
+      </form>
+    </div>
+  </Glass>;
+}

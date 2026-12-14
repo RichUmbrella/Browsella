@@ -6,7 +6,7 @@ export default defineConfig({
     // `backdrop-filter` instead of letting the CSS minifier emit only the
     // -webkit- prefix, which this Chromium does not support.
     cssTarget: 'chrome120',
-    rollupOptions: { input: { index: 'index.html', reader: 'reader.html' } },
+    rollupOptions: { input: { index: 'index.html', reader: 'reader.html', popup: 'popup.html' } },
   },
   preview: {
     headers: {
