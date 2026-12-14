@@ -8,6 +8,12 @@ mod popover;
 mod tabs;
 mod groups;
 mod vault;
+
+/// Unit tests make no direct call into libcef, so --as-needed would drop it and the cef crate's
+/// calls would not link. This reference keeps it.
+#[cfg(test)]
+#[used]
+static KEEP_LIBCEF: unsafe extern "C" fn() -> std::os::raw::c_int = cef::sys::cef_get_exit_code;
 mod passwords;
 mod state;
 mod privacy;
@@ -173,7 +179,7 @@ thread_local! { static POPUP_SIZE: std::cell::Cell<Option<(i32, i32)>> = const {
 /// a header Browsella draws, naming the site, over the page. `overlay` is the header, `page` the page.
 /// Shown only while `opener`'s tab is on screen.
 struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayController, page: OverlayController,
-    opener: i32, width: i32, height: i32, scale: f64, url: String }
+    opener: i32, width: i32, height: i32, scale: f64, url: String, shown: std::cell::Cell<i32> }
 /// Browser ids of those headers: pages are served on the IO thread.
 static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::collections::BTreeSet::new());
 thread_local! { static POPUP_ADDRESSES: std::cell::RefCell<Vec<PopupAddress>> = const { std::cell::RefCell::new(Vec::new()) }; }
@@ -294,14 +300,15 @@ fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32,
     let overlay = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0)?;
     let Some(page) = window.add_overlay_view(Some(&mut View::from(&popup)), DockingMode::CUSTOM, 1) else { overlay.destroy(); return None };
     let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
-    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page, opener, width, height, scale, url }));
-    place_popup_cards(window);
+    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page, opener, width, height, scale, url, shown: (-1).into() }));
+    place_popup_cards(window, false);
     popup.request_focus();
     Some(())
 }
 
 /// Centres each pop-up card in the page area; only the active tab's are shown.
-fn place_popup_cards(window: &Window) {
+/// `raise` re-shows them over tabs a relayout re-showed (which takes focus: only then).
+fn place_popup_cards(window: &Window, raise: bool) {
     let size = window.size();
     let top = HEADER_HEIGHT.load(Ordering::Relaxed).clamp(0, size.height);
     let active = asks::ACTIVE_TAB.load(Ordering::Relaxed);
@@ -314,8 +321,10 @@ fn place_popup_cards(window: &Window) {
             entry.overlay.set_bounds(Some(&Rect { x, y, width: w, height: h }));
             entry.page.set_bounds(Some(&Rect { x: x + frame, y: y + strip, width: w - 2 * frame, height: h - strip - frame }));
             let shown = (entry.opener == active) as i32;
-            entry.overlay.set_visible(shown);
-            entry.page.set_visible(shown);
+            if raise || entry.shown.replace(shown) != shown {
+                entry.overlay.set_visible(shown);
+                entry.page.set_visible(shown);
+            }
         }
         !all.is_empty()
     }));
@@ -609,7 +618,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 if id.is_empty() || !shell.extensions.iter().any(|dir| extensions::read_extension_meta(dir).id == id) {
                     return;
                 }
-            } else if web_url(&url).is_none() {
+            } else if web_url(url.strip_prefix("view-source:").unwrap_or(&url)).is_none() {
                 return;
             }
             if current {
@@ -2107,7 +2116,7 @@ impl Shell {
             self.chrome_event("close-tab-menu");
         }
         let active = self.tabs.get(self.active)?.browser()?;
-        if asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier() { place_popup_cards(&self.window); }
+        if asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier() { place_popup_cards(&self.window, false); }
         if asks::tab().is_some_and(|tab| tab != active.identifier()) { let _ = self.set_popover(None); }
         if matches!(command, Command::Stop | Command::Back | Command::Forward | Command::Reload) { url_arrived(active.identifier()); }
         if matches!(command, Command::Navigate { .. } | Command::Stop | Command::Back | Command::Forward | Command::Reload)

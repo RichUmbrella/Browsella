@@ -5,24 +5,43 @@ use std::{cell::RefCell, collections::BTreeMap, sync::{Arc, LazyLock, Mutex}};
 pub const READER: &str = "browsella://reader/";
 static ARTICLES: LazyLock<Mutex<BTreeMap<i32, Arc<[u8]>>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-thread_local! { static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) }; }
+// The reader, drawn over its tab's page inside the browser window, and whether it is showing.
+thread_local! { static OVERLAY: RefCell<Option<(OverlayController, std::cell::Cell<i32>)>> = const { RefCell::new(None) }; }
 thread_local! { static READER_VIEW: RefCell<Option<BrowserView>> = const { RefCell::new(None) }; }
 thread_local! { static READER_TAB: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) }; }
 thread_local! { static READER_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
 
 pub fn open_tab() -> Option<i32> {
     let tab = READER_TAB.with(|c| c.get());
-    let open = WINDOW.with_borrow(|slot| slot.is_some());
+    let open = OVERLAY.with_borrow(|slot| slot.is_some());
     (tab >= 0 && open).then_some(tab)
 }
 
 pub fn close() -> bool {
     READER_TAB.with(|c| c.set(-1));
-    let window = WINDOW.with_borrow_mut(Option::take);
-    if let Some(window) = window {
-        window.close();
+    let overlay = OVERLAY.with_borrow_mut(Option::take);
+    READER_VIEW.with_borrow_mut(Option::take);
+    if let Some((overlay, _)) = overlay {
+        overlay.destroy();
         true
     } else { false }
+}
+
+/// Covers its tab's page (`page`: the active tab and its bounds), hidden on other tabs.
+pub fn place(page: Option<(i32, Rect)>, raise: bool) {
+    let tab = READER_TAB.with(|c| c.get());
+    OVERLAY.with(|cell| { let Ok(slot) = cell.try_borrow() else { return }; let Some((overlay, shown)) = slot.as_ref() else { return };
+        let on = page.filter(|(active, _)| *active == tab);
+        if let Some((_, rect)) = &on { let now = overlay.bounds();
+            if (now.x, now.y, now.width, now.height) != (rect.x, rect.y, rect.width, rect.height) { overlay.set_bounds(Some(rect)); } }
+        let visible = on.is_some() as i32;
+        if raise || shown.replace(visible) != visible { overlay.set_visible(visible); }
+    });
+}
+
+wrap_task! {
+    struct CloseReader;
+    impl Task { fn execute(&self) { close(); } }
 }
 
 pub fn owns(browser: i32) -> bool {
@@ -57,13 +76,6 @@ pub fn render_reader(root: &std::path::Path) -> Option<StreamReader> {
 
 pub fn remember(reader: BrowserView) {
     READER_VIEW.with_borrow_mut(|slot| *slot = Some(reader));
-}
-
-pub fn forget(generation: u64) {
-    // A replaced reader's late destroy must not clear the new reader.
-    if READER_GEN.with(|c| c.get()) != generation { return; }
-    READER_TAB.with(|c| c.set(-1));
-    READER_VIEW.with_borrow_mut(Option::take);
 }
 
 pub fn set_theme(theme: &str) {
@@ -106,8 +118,14 @@ wrap_string_visitor! {
             let Ok(json) = serde_json::to_vec(&serde_json::json!({"html": source})) else { return };
             close();
             READER_TAB.with(|c| c.set(self.tab));
-            let generation = READER_GEN.with(|c| { let v = c.get() + 1; c.set(v); v });
-            window_create_top_level(Some(&mut ReaderWindow::new(json.into(), generation)));
+            READER_GEN.with(|c| c.set(c.get() + 1));
+            let reader = super::view(READER, ReaderClient::new(json.into()), RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
+            let Some(window) = super::peek(|slot| slot.as_ref().map(|shell| shell.window.clone())) else { return };
+            let Some(overlay) = window.add_overlay_view(Some(&mut View::from(&reader)), DockingMode::CUSTOM, 1) else { return };
+            remember(reader.clone());
+            OVERLAY.with_borrow_mut(|slot| *slot = Some((overlay, (-1).into())));
+            super::peek(|slot| { if let Some(shell) = slot { shell.layout_views(); } });
+            reader.request_focus();
         }
     }
 }
@@ -127,6 +145,12 @@ wrap_request_handler! {
 wrap_life_span_handler! {
     struct ReaderLife { article: Arc<[u8]> }
     impl LifeSpanHandler {
+        fn do_close(&self, _browser: Option<&mut Browser>) -> i32 {
+            // Exit or Esc (window.close()): remove the reader. Left alone, CEF would close the browser window.
+            if super::CLOSE_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed) > 0 { return 0; }
+            post_task(ThreadId::UI, Some(&mut CloseReader::new()));
+            1
+        }
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let Some(browser) = browser {
                 if let Ok(mut articles) = ARTICLES.lock() { articles.insert(browser.identifier(), self.article.clone()); }
@@ -148,70 +172,3 @@ wrap_client! {
     }
 }
 
-wrap_window_delegate! {
-    struct ReaderWindow { article: Arc<[u8]>, generation: u64 }
-    impl ViewDelegate {
-        fn preferred_size(&self, _view: Option<&mut View>) -> Size { Size { width: 880, height: 760 } }
-        fn minimum_size(&self, _view: Option<&mut View>) -> Size { Size { width: 440, height: 360 } }
-    }
-    impl PanelDelegate {}
-    impl WindowDelegate {
-        fn linux_window_properties(&self, _window: Option<&mut Window>, properties: Option<&mut LinuxWindowProperties>) -> i32 {
-            if let Some(p) = properties {
-                // Group with the window that opened it (an installed app's
-                // Reader belongs under that app's icon).
-                crate::set_window_identity(p);
-                1
-            } else { 0 }
-        }
-        fn window_runtime_style(&self) -> RuntimeStyle { RuntimeStyle::ALLOY }
-        fn can_resize(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn can_close(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn can_minimize(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn can_maximize(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn on_window_created(&self, window: Option<&mut Window>) {
-            if let Some(window) = window {
-                if let Some(mut icon) = super::window_icon_image() { window.set_window_icon(Some(&mut icon)); }
-                if let Some(mut icon) = super::window_icon_image() { window.set_window_app_icon(Some(&mut icon)); }
-                WINDOW.with_borrow_mut(|slot| *slot = Some(window.clone()));
-                let reader = super::view(READER, ReaderClient::new(self.article.clone()), RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
-                remember(reader.clone());
-                window.set_to_fill_layout();
-                window.add_child_view(Some(&mut View::from(&reader)));
-                window.set_title(Some(&"Browsella Reader".into()));
-                // Fit and centre on the browser window, not the screen.
-                let parent = super::peek(|slot| slot.as_ref().map(|sh| sh.window.bounds()));
-                match parent {
-                    Some(p) if p.width > 0 && p.height > 0 => {
-                        let (w, h) = ((p.width * 9 / 10).clamp(440, 880), (p.height * 9 / 10).clamp(360, 760));
-                        window.set_bounds(Some(&Rect { x: p.x + (p.width - w) / 2, y: p.y + (p.height - h) / 2, width: w, height: h }));
-                    }
-                    _ => window.center_window(Some(&Size { width: 880, height: 760 })),
-                }
-                // Reader toggle follows the user's binding (default Ctrl+Alt+R);
-                // Escape always closes as a fallback if the page JS misses it.
-                let binding = super::peek(|slot| slot.as_ref()
-                    .and_then(|sh| sh.shortcuts.get("reader").cloned()))
-                    .and_then(|combo| super::accelerator(&combo));
-                match binding {
-                    Some(acc) => { window.set_accelerator(1, acc.key, acc.shift as i32, acc.ctrl as i32, acc.alt as i32, 1); }
-                    None => { window.set_accelerator(1, i32::from(b'R'), 0, 1, 1, 1); }
-                }
-                window.set_accelerator(2, 27, 0, 0, 0, 1);
-                window.show();
-                reader.request_focus();
-            }
-        }
-        fn on_window_destroyed(&self, _window: Option<&mut Window>) {
-            if READER_GEN.with(|c| c.get()) == self.generation {
-                WINDOW.with_borrow_mut(|slot| { slot.take(); });
-            }
-            forget(self.generation);
-        }
-        fn on_accelerator(&self, window: Option<&mut Window>, command: i32) -> i32 {
-            if command != 1 && command != 2 { return 0; }
-            if let Some(window) = window { window.close(); }
-            1
-        }
-    }
-}

@@ -8,6 +8,8 @@ fn main() {
     let root = std::env::var("BROWSELLA_CEF_LIB").expect("Run scripts/build-cef.sh");
     println!("cargo:rerun-if-env-changed=BROWSELLA_CEF_LIB");
     println!("cargo:rustc-link-search=native={root}");
+    // Before libc, as here, or Chromium's close() wrapper can't find libc's ("close symbol missing").
+    // Unit tests keep it linked through `KEEP_LIBCEF` in main.rs.
     println!("cargo:rustc-link-lib=dylib=cef");
     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
 }

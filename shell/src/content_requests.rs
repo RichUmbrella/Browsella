@@ -1104,7 +1104,13 @@ wrap_context_menu_handler! {
                 CTX_COPY => { if let Some(f) = frame { f.copy(); } }
                 CTX_PASTE => { if let Some(f) = frame { f.paste(); } }
                 CTX_RELOAD => { if let Some(b) = browser { b.reload(); } }
-                CTX_VIEW_SOURCE => { if let Some(f) = browser.and_then(|b| b.main_frame()) { f.view_source(); } }
+                // A tab beside the page, not the window Chromium would open for it.
+                CTX_VIEW_SOURCE => if let Some(b) = browser {
+                    let url = b.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+                    if super::web_url(&url).is_some() {
+                        super::defer(super::Pending::OpenPopupTab { url: format!("view-source:{url}"), foreground: true, current: false, opener: b.identifier() });
+                    }
+                },
                 CTX_SAVE_IMAGE => { if let Some(host) = browser.and_then(|b| b.host()) {
                     SAVE_AS.with_borrow_mut(|wanted| *wanted = Some(image.clone()));
                     host.start_download(Some(&image.as_str().into()));

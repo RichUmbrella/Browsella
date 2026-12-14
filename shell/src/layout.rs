@@ -63,7 +63,6 @@ pub(super) fn bitmap_png(pixels: &[u8], w: i32, h: i32) -> Option<String> {
 impl Shell {
     pub(super) fn layout_views(&self) {
         if !self.presented.get() { return; }
-        place_popup_cards(&self.window);
         let size = self.window.size();
         let win_w = size.width.max(1);
         let win_h = size.height.max(1);
@@ -208,6 +207,10 @@ impl Shell {
                 if visible { if let Some(b) = self.tabs[i].browser() { schedule_page_corners(b.identifier()); } }
             }
         }
+        // Over the tabs, under menus.
+        place_popup_cards(&self.window, relayout);
+        let page = self.tab_overlays.get(self.active).and_then(Option::as_ref).map(OverlayController::bounds);
+        reader_view::place(active_id.filter(|_| !covered).zip(page), relayout);
         if relayout {
             if self.popover_shown.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
             if self.ext_shown.get() { if let Some(o) = &self.ext_popup_overlay { o.set_visible(1); } }
