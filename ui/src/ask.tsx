@@ -133,7 +133,7 @@ function SignInCard({ask, card, body, bridge}: {ask: Extract<Ask, {type: 'signIn
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const send = (ok: boolean) => {
-    bridge.dispatch({type: 'answer', id: ask.id, ok, text: ok ? username : '', item: 0, ...(ok ? {secret: password} : {})});
+    bridge.dispatch({type: 'answer', id: ask.id, ok, text: ok ? username : '', item: 0, ...(ok && password ? {secret: password} : {})});
     setPassword('');
   };
   return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="dialog"
@@ -143,8 +143,8 @@ function SignInCard({ask, card, body, bridge}: {ask: Extract<Ask, {type: 'signIn
       <form onSubmit={event => { event.preventDefault(); send(true); }}>
         <strong id="page-dialog-title">Sign in to {ask.proxy ? 'the proxy' : ask.site}</strong>
         <p id="page-dialog-text">{ask.proxy ? `The proxy ${ask.site}` : ask.site} asks for a username and password{ask.realm ? ` for “${ask.realm}”` : ''}.{ask.site.startsWith('http://') ? ' This connection is not secure.' : ''}</p>
-        <Input aria-label="Username" value={username} onValueChange={setUsername} autoComplete="username" maxLength={512} />
-        <Input aria-label="Password" type="password" value={password} onValueChange={setPassword} autoComplete="current-password" maxLength={1024} />
+        <Input aria-label="Username" placeholder="Username" value={username} onValueChange={setUsername} autoComplete="username" maxLength={512} />
+        <Input aria-label="Password" placeholder="Password" type="password" value={password} onValueChange={setPassword} autoComplete="current-password" maxLength={1024} />
         <div className="actions">
           <Button type="button" onClick={() => send(false)}>Cancel</Button>
           <Button type="submit" variant="filled">Sign in</Button>

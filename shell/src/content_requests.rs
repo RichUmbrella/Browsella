@@ -363,6 +363,18 @@ pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()
     Some(())
 }
 
+thread_local! {
+    /// The address each page is at or on its way to, by browser id.
+    static GOING_TO: std::cell::RefCell<std::collections::BTreeMap<i32, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+/// Is the page at, or on its way to, the site (scheme, host and port) of `origin`?
+pub fn going_to(id: i32, origin: &str) -> bool {
+    GOING_TO.with_borrow(|all| all.get(&id).is_some_and(|url| same_origin(url, origin)))
+}
+fn same_origin(a: &str, b: &str) -> bool {
+    matches!((url::Url::parse(a), url::Url::parse(b)), (Ok(a), Ok(b)) if a.origin().is_tuple() && a.origin() == b.origin())
+}
+
 wrap_request_handler! {
     pub struct ContentNavigation;
     impl RequestHandler {
@@ -389,6 +401,7 @@ wrap_request_handler! {
             if offer_external(browser.as_deref(), &url, gesture != 0) { return 1; }
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
             if let Some(browser) = browser {
+                GOING_TO.with_borrow_mut(|all| all.insert(browser.identifier(), url.clone()));
                 if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }
                 dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier()));
             }
@@ -402,6 +415,11 @@ wrap_request_handler! {
                 }
             }
             0
+        }
+
+        fn auth_credentials(&self, browser: Option<&mut Browser>, origin_url: Option<&CefString>, is_proxy: i32, host: Option<&CefString>, port: i32,
+                            realm: Option<&CefString>, _scheme: Option<&CefString>, callback: Option<&mut AuthCallback>) -> i32 {
+            super::asks::sign_in(browser, origin_url, is_proxy != 0, host, port, realm, callback)
         }
 
         fn on_render_process_terminated(&self, browser: Option<&mut Browser>, status: TerminationStatus, code: i32, _text: Option<&CefString>) {
@@ -448,7 +466,7 @@ wrap_life_span_handler! {
             1
         }
         fn on_before_close(&self, browser: Option<&mut Browser>) {
-            if let Some(browser) = browser { dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier())); }
+            if let Some(browser) = browser { GOING_TO.with_borrow_mut(|all| all.remove(&browser.identifier())); dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier())); }
         }
         fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
                            _popup_id: i32, target_url: Option<&CefString>,

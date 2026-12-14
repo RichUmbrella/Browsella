@@ -2,7 +2,7 @@
 //! Page dialogs and the page's right-click menu, drawn as cards in the popover
 //! view instead of Chromium's own boxes. One is open at a time, and every
 //! callback is answered exactly once: an unanswered dialog hangs its page.
-//! Site logins stay Chromium's: this CEF never calls GetAuthCredentials.
+//! Website logins reach us only with `--disable-chrome-login-prompt` (`privacy::apply`).
 use super::{defer, Pending};
 use cef::*;
 use serde_json::{json, Value};
@@ -25,17 +25,22 @@ enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, 
     FillPassword(i32, String, Vec<String>),
     Hung(UnresponsiveProcessCallback), Stuck(Browser),
     /// Open this address in another program.
-    External(String) }
+    External(String),
+    /// A website's or proxy's own login (HTTP authentication).
+    SignIn(AuthCallback) }
 
 /// Cards that leave the keyboard in the page and give way to any other.
 fn passive(reply: &Reply) -> bool { matches!(reply, Reply::FillPassword(..)) }
 
+/// `secret` is a password: never log it or put it in the state.
 #[derive(Clone, Default)]
-pub struct Answer { pub text: String, pub item: i32 }
+pub struct Answer { pub text: String, pub item: i32, pub secret: String }
 
 /// `page` asked; `tab` is what on screen it belongs to (`owner`).
 struct Ask { id: u64, tab: i32, page: i32, kind: String, card: Value, reply: Reply }
 thread_local! {
+    /// Logins whose tab is not on screen: (page, card, reply), asked when it is.
+    static HELD: RefCell<Vec<(i32, Value, Reply)>> = const { RefCell::new(Vec::new()) };
     static ASK: RefCell<Option<Ask>> = const { RefCell::new(None) };
     static LAST_PAGE: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
@@ -72,6 +77,8 @@ wrap_task! {
                 // `external_scheme` made sure it starts with a plain scheme, so it can't be read as an option.
                 (Reply::External(url), Some(_)) => { super::spawn_detached(std::process::Command::new("xdg-open").arg(url)); }
                 (Reply::External(_), None) => {}
+                (Reply::SignIn(login), Some(a)) => login.cont(Some(&a.text.as_str().into()), Some(&a.secret.as_str().into())),
+                (Reply::SignIn(login), None) => login.cancel(), // the page shows its own "not allowed" text
             }
         }
     }
@@ -115,7 +122,7 @@ pub fn cancel() { release(true); }
 
 /// Closes the open card unanswered; `next` then shows the next waiting dialog.
 fn release(next: bool) {
-    if let Some(ask) = ASK.with_borrow_mut(Option::take) { give(ask.reply, None); }
+    if let Some(ask) = ASK.with_borrow_mut(Option::take) { put_down(ask.tab, ask.page, ask.card, ask.reply); }
     if next { show_next(); }
 }
 
@@ -123,8 +130,56 @@ fn release(next: bool) {
 fn show_next() {
     while let Some((tab, page, card, reply)) = WAITING.with_borrow_mut(|queue| queue.pop_front()) {
         if on_screen(tab) { show(tab, page, card, None, reply); return; }
-        give(reply, None);
+        put_down(tab, page, card, reply);
     }
+}
+
+/// A question closed unanswered: "cancel", but a login waits for the user to come back to its tab.
+fn put_down(tab: i32, page: i32, card: Value, reply: Reply) {
+    if matches!(reply, Reply::SignIn(_)) && !on_screen(tab) { HELD.with_borrow_mut(|held| held.push((page, card, reply))); }
+    else { give(reply, None); }
+}
+
+/// Another tab is on screen: ask its login.
+pub fn tab_shown() {
+    for (page, card, reply) in HELD.take() {
+        match browser_host_get_browser_by_identifier(page) {
+            Some(browser) => ask(&browser, card, reply),
+            None => give(reply, None), // closed meanwhile
+        }
+    }
+}
+
+/// Shows a page's question now, after the open one, or (a login) once its tab is on screen.
+fn ask(browser: &Browser, card: Value, reply: Reply) {
+    let page = browser.identifier();
+    match owner(browser) {
+        Some(tab) if taken(browser) => wait(tab, page, card, reply),
+        Some(tab) => show(tab, page, card, None, reply),
+        None => put_down(-1, page, card, reply),
+    }
+}
+
+wrap_task! {
+    // Posted from the IO thread.
+    struct SignIn { browser: Browser, origin: String, proxy: bool, host: String, realm: Option<String>, login: AuthCallback }
+    impl Task {
+        fn execute(&self) {
+            // Like Chromium: a page can't make another site's login appear over it.
+            if !self.proxy && !super::content_requests::going_to(self.browser.identifier(), &self.origin) { self.login.cancel(); return; }
+            // http:// stays in the name, so the card can say the connection isn't secure.
+            let site = if self.proxy { self.host.clone() } else if self.origin.starts_with("http://") { self.origin.trim_end_matches('/').to_owned() } else { site(&self.origin) };
+            ask(&self.browser, json!({"type": "signIn", "site": site, "realm": self.realm, "proxy": self.proxy}), Reply::SignIn(self.login.clone()));
+        }
+    }
+}
+
+/// A website or proxy wants a username and password (called on the IO thread).
+pub fn sign_in(browser: Option<&mut Browser>, origin: Option<&CefString>, proxy: bool, host: Option<&CefString>, port: i32,
+               realm: Option<&CefString>, login: Option<&mut AuthCallback>) -> i32 {
+    let (Some(browser), Some(login)) = (browser, login) else { return 0 };
+    let realm = Some(clip(realm).chars().take(120).collect::<String>()).filter(|realm| !realm.trim().is_empty());
+    post_task(ThreadId::UI, Some(&mut SignIn::new(browser.clone(), clip(origin), proxy, format!("{}:{port}", clip(host)), realm, login.clone())))
 }
 
 /// A dialog that has to wait for the open one; every waiting callback is still answered exactly once.
@@ -136,6 +191,9 @@ fn forget_waiting(page: i32) {
         let (gone, kept): (std::collections::VecDeque<_>, _) = std::mem::take(queue).into_iter().partition(|w| w.1 == page);
         *queue = kept; gone
     });
+    for (.., reply) in gone { give(reply, None); }
+    let (gone, kept): (Vec<_>, _) = HELD.take().into_iter().partition(|held| held.0 == page);
+    HELD.set(kept);
     for (.., reply) in gone { give(reply, None); }
 }
 
@@ -168,6 +226,8 @@ pub fn fill_password(tab: i32, site: &str, origin: String, usernames: Vec<String
 pub fn filling() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().and_then(|ask| matches!(ask.reply, Reply::FillPassword(..)).then_some(ask.tab))) }
 /// The sign-in's own page load resets its dialogs; the save card outlives that.
 pub fn saving_password() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SavePassword(_)))) }
+/// A website login is open: it belongs to the page's next address, so its old dialogs going away doesn't close it.
+pub fn signing_in() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SignIn(_)))) }
 
 /// Closing this tab or the window would lose what the user typed here.
 pub fn leave(tab: i32, closing: super::leave::Closing) {

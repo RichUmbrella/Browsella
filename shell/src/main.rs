@@ -598,7 +598,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             else if field == 1 { passwords::offer_fill(shell, tab); }
         }
         Pending::AskGone(page) => {
-            if asks::page() == Some(page) && !asks::saving_password() { let _ = shell.set_popover(None); }
+            if asks::page() == Some(page) && !asks::saving_password() && !asks::signing_in() { let _ = shell.set_popover(None); }
         }
         Pending::DesktopLaunch(urls) => {
             // The launcher starts a second process even if this profile is
@@ -1427,7 +1427,8 @@ enum Command {
     Resize { height: i32, #[serde(default, skip_serializing_if = "Option::is_none")] overlay_height: Option<i32>, #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_width: Option<i32>,
         #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_right: Option<bool> },
     /// The user's answer to the open card (see asks).
-    Answer { id: u64, ok: bool, text: String, item: i32 },
+    /// `secret` is a typed password: never logged, never in the state.
+    Answer { id: u64, ok: bool, text: String, item: i32, #[serde(default, skip_serializing_if = "String::is_empty")] secret: String },
     /// Show one chrome popover in its own size-to-content view (`None` hides).
     Popover { kind: Option<String> },
     /// The popover view measured its card; position and show the view at it.
@@ -2382,10 +2383,12 @@ impl Shell {
         }
         let active = self.tabs.get(self.active)?.browser()?;
         let split = self.split_shown().unwrap_or(-1);
-        if (asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier())
-            | (asks::SPLIT_TAB.swap(split, Ordering::Relaxed) != split) { place_popup_cards(&self.window, false); }
+        let changed = (asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier())
+            | (asks::SPLIT_TAB.swap(split, Ordering::Relaxed) != split);
+        if changed { place_popup_cards(&self.window, false); }
         let covered = asks::filling().is_some() && HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height;
         if covered || asks::tab().is_some_and(|tab| !asks::on_screen(tab)) { let _ = self.set_popover(None); }
+        if changed { asks::tab_shown(); }
         // A restored tab still opening has its address nowhere else: Stop and Reload keep it.
         if matches!(command, Command::Reload) && wake_again(&active) { return self.state(); }
         if matches!(command, Command::Stop) { doze(active.identifier()); }
@@ -2623,8 +2626,8 @@ impl Shell {
             // A tab's hover card never replaces a question or an extension's pop-up.
             Command::Popover { kind: Some(kind) } if kind.starts_with("tabpreview:") && (asks::kind().is_some() || self.ext_popup.is_some()) => {}
             Command::Popover { kind } => { self.set_popover(kind)?; }
-            Command::Answer { id, ok, text, item } => {
-                asks::answer(id, ok.then_some(asks::Answer { text, item }))?;
+            Command::Answer { id, ok, text, item, secret } => {
+                asks::answer(id, ok.then_some(asks::Answer { text, item, secret }))?;
                 // A waiting dialog (the other split half) took its place: closing now would cancel it.
                 if asks::kind().is_none() { let _ = self.set_popover(None); }
             }
@@ -4734,6 +4737,9 @@ mod desktop_tests {
         assert!(accept(json!({"type": "toggleBookmark", "url": "https://a.example/"})));
         assert!(accept(json!({"type": "toggleBookmark", "url": "https://a.example/", "title": null})));
         assert!(accept(json!({"type": "toggleBookmark", "url": "https://a.example/", "title": "A"})));
+        // A sign-in card's answer carries the password; other answers don't.
+        assert!(accept(json!({"type": "answer", "id": 1, "ok": true, "text": "diver", "item": 0, "secret": "kelp"})));
+        assert!(accept(json!({"type": "answer", "id": 1, "ok": false, "text": "", "item": 0})));
         // Smuggled fields are still refused.
         assert!(!accept(json!({"type": "splitView", "id": 3, "evil": 1})));
         assert!(!accept(json!({"type": "splitView", "evil": null, "x": 1})));

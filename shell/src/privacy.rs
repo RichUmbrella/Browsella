@@ -10,6 +10,8 @@ pub fn apply(command: &CommandLine) {
         "disable-crash-reporter", "disable-client-side-phishing-detection",
         "disable-field-trial-config", "safebrowsing-disable-auto-update",
         "disable-translate", "no-proxy-server", "no-pings", "site-per-process", "disable-setuid-sandbox",
+        // Website logins come to Browsella's own card (asks::sign_in).
+        "disable-chrome-login-prompt",
     ] {
         command.append_switch(Some(&CefString::from(switch)));
     }
