@@ -1,6 +1,6 @@
 # Features Browsella lacks compared to Chromium/Chrome
 
-Checked against the code of 0.4.2 (grep of shell/src and ui/src). "Missing"
+Checked against the code of 0.4.3 (grep of shell/src and ui/src). "Missing"
 means no code for it was found, not that it was tested and failed.
 
 ## Missing: likely to be noticed
