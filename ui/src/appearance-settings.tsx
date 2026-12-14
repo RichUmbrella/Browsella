@@ -9,6 +9,7 @@ import {
 import type { Appearance, ControlSpec, GlassSetting, UiSetting } from './appearance';
 import { BACKGROUND_CATEGORIES, BUILTIN_BACKGROUNDS, imageFileToDataUrl } from './backgrounds';
 import type { BackgroundCategory, BackgroundFit, BackgroundSettings } from './backgrounds';
+import { ColourField } from './colour-field';
 
 function SliderRow<T extends string>({spec, value, onChange, onReset, disabled, isDefault, idPrefix = ''}: {
   spec: ControlSpec<T>;
@@ -76,8 +77,7 @@ export function ThemePanel({theme, accent, onTheme, onAccent}: {
           onClick={() => onAccent(accent.toLowerCase() === swatch.colour.toLowerCase() ? '' : swatch.colour)}>
           {accent.toLowerCase() === swatch.colour.toLowerCase() && <Check size={13} aria-hidden="true" style={{margin: 'auto', color: '#fff'}} />}
         </button>)}
-        <input className="accent-input" type="color" aria-label="Custom accent colour"
-          value={accent || '#8fb8ff'} onChange={event => onAccent(event.target.value)} />
+        <ColourField label="Custom accent colour" value={accent || '#8fb8ff'} onChange={onAccent} />
         <Button size="sm" disabled={!accent} onClick={() => onAccent('')}>Theme default</Button>
       </span>
     </div>
@@ -204,8 +204,7 @@ export function BackgroundPanel({background, custom, onChange, onCustom}: {
     </div>
     {background.mode === 'solid' && <div className="setting">
       <span>Colour</span>
-      <input className="accent-input" type="color" aria-label="Background colour"
-        value={background.solid} onChange={event => set('solid', event.target.value)} />
+      <ColourField label="Background colour" value={background.solid} onChange={hex => set('solid', hex)} />
     </div>}
     {(background.mode === 'image' || background.mode === 'custom') && <>
       <SliderRow idPrefix="bg-" spec={{id: 'brightness', label: 'Background brightness', min: 20, max: 160, step: 1, unit: '%'}}

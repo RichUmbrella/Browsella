@@ -1,4 +1,5 @@
 import { dlStateLabel } from '../src/download-row';
+import { hexToHsl, hslToHex } from '../src/colour-field';
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { looksLikeUrl } from '../src/bangs';
@@ -386,4 +387,19 @@ test('bookmarks: filing into a folder and renaming keep their place; moving reor
   await expect(titles('Reading')).toHaveText([a]);
   await region.getByRole('button', {name: /^Move .* down$/}).first().click();
   await expect(titles('Not in a folder')).toHaveText([c, 'Second site']);
+});
+
+test('colour fields stay in the page: sliders and hex code set the accent', async ({page}) => {
+  for (const hex of ['#8fb8ff', '#ff0000', '#1a1a1f', '#ffffff']) expect(hslToHex(hexToHsl(hex))).toBe(hex);
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  const swatch = page.getByRole('button', {name: /^Custom accent colour:/});
+  await swatch.click();
+  const panel = page.getByRole('dialog', {name: 'Custom accent colour'});
+  await expect(panel).toBeVisible();
+  await panel.getByRole('textbox', {name: /hex code/}).fill('#ff8800');
+  await expect(swatch).toHaveAccessibleName('Custom accent colour: #ff8800');
+  await page.screenshot({path: test.info().outputPath('colour.png')});
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
 });
