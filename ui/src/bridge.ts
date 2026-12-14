@@ -20,7 +20,7 @@ export type SitePermissionKind = keyof typeof SITE_PERMISSIONS;
 /** A page dialog or page menu the shell wants drawn and answered. */
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
-  | { type: 'leave' } | { type: 'reload' } | { type: 'hung' }
+  | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'hung' }
   | { type: 'savePassword'; site: string; username: string; stored?: string }
   /** A sign-in page with saved logins: answer item N fills usernames[N-1]. */
   | { type: 'fillPassword'; site: string; usernames: readonly string[] }

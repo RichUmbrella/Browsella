@@ -87,6 +87,8 @@ struct Download {
     percent: i32,
     is_pdf: bool,
     saved_path: Option<PathBuf>,
+    /// Where it is being saved. Chromium asks again when a dropped download resumes.
+    target: Option<PathBuf>,
     start: Option<BeforeDownloadCallback>,
     controls: Option<DownloadItemCallback>,
     received: i64,
@@ -130,7 +132,7 @@ pub fn configure(profile: PathBuf) {
         let state = match d.state.as_str() { "complete" => "complete", "cancelled" => "cancelled", _ => "failed" };
         let reason = d.reason.as_deref().and_then(|r| REASONS.iter().map(|(_, text)| *text).chain([reason_text(0)]).find(|text| *text == r));
         items.insert(LOADED_IDS + i as u32, Download { name: d.name.chars().take(200).collect(), url: kept_url(d.url), state, percent: 100 * (state == "complete") as i32,
-            is_pdf: d.is_pdf, saved_path: d.path.filter(|p| p.is_absolute()), start: None, controls: None,
+            is_pdf: d.is_pdf, saved_path: d.path.filter(|p| p.is_absolute()), target: None, start: None, controls: None,
             received: d.total, total: d.total, speed: 0, reason, seq: i as u64 });
     });
     let _ = PROFILE.set(profile);
@@ -709,6 +711,11 @@ pub fn pause_download(id: u32, pause: bool) -> Option<()> {
     Some(())
 }
 
+/// Downloads that closing Browsella would cancel.
+pub fn running_downloads() -> usize {
+    DOWNLOADS.with_borrow(|items| items.values().filter(|item| matches!(item.state, "saving" | "downloading" | "paused")).count())
+}
+
 pub fn resolve_download(id: u32, allow: bool) -> Option<()> {
     let action = DOWNLOADS.with_borrow_mut(|items| {
         let item = items.get_mut(&id)?;
@@ -756,7 +763,13 @@ wrap_download_handler! {
                 if !downloadable(&url) { return 1; }
                 // "Save image as": the file picker asks where.
                 let ask = SAVE_AS.with_borrow_mut(|wanted| if wanted.as_deref() == Some(url.as_str()) { wanted.take() } else { None }).is_some() || ask_where();
+                let mut resumed = false;
                 DOWNLOADS.with_borrow_mut(|items| {
+                    if let Some(path) = items.get(&item.id()).and_then(|record| record.target.as_ref()) {
+                        callback.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), 0);
+                        resumed = true;
+                        return;
+                    }
                     if items.len() >= 64 {
                         if let Some(id) = items.iter().filter(|(_, item)| matches!(item.state, "complete" | "cancelled" | "failed")).min_by_key(|(_, item)| item.seq).map(|(id, _)| *id) {
                             items.remove(&id);
@@ -771,14 +784,14 @@ wrap_download_handler! {
                     // only a file: extensions install from the store alone.
                     let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name)));
                     items.insert(item.id(), Download { name, url: kept_url(url), state: "saving", percent: 0,
-                        is_pdf, saved_path: None, start: None, controls: None, received: 0, total: item.total_bytes(), speed: 0, reason: None,
+                        is_pdf, saved_path: None, target: target.clone().filter(|_| !ask), start: None, controls: None, received: 0, total: item.total_bytes(), speed: 0, reason: None,
                         seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) });
                     match target {
                         Some(path) => callback.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), ask as i32),
                         None => callback.cont(None, 1),
                     }
                 });
-                if !ask { super::defer(super::Pending::ShowDownloads); }
+                if !ask && !resumed { super::defer(super::Pending::ShowDownloads); }
             }
             1
         }
@@ -791,6 +804,8 @@ wrap_download_handler! {
                     if record.start.is_some() { return None; }
                     let was = record.state;
                     {
+                        let full = CefString::from(&item.full_path()).to_string();
+                        if !full.is_empty() { record.target = Some(PathBuf::from(full)); }
                         record.percent = item.percent_complete();
                         record.received = item.received_bytes();
                         record.total = item.total_bytes();

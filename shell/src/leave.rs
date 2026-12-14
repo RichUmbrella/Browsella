@@ -20,6 +20,9 @@ for(let i=0;i<w.length;i++)if(ask(w[i]))return true;return false};return ask(win
 /// A page that doesn't answer (hung, or showing an alert) is closed as before.
 const PATIENCE_MS: i64 = 700;
 
+/// Asks about running downloads, in place of a page's id.
+pub const DOWNLOADS: i32 = -1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Closing { Tab(i32), Window, Restart }
 
@@ -68,6 +71,10 @@ pub fn window_may_close(tabs: &[BrowserView], closing: Closing) -> bool {
     let (ok, waiting) = STATE.with_borrow(|s| (s.window_ok, s.probes.values().any(|c| !matches!(c, Closing::Tab(_)))));
     if ok || waiting { return ok; }
     if super::asks::leaving() { return false; } // the question is on screen
+    if super::content_requests::running_downloads() > 0 && !STATE.with_borrow(|s| s.left.contains(&DOWNLOADS)) {
+        defer(Pending::AskLeave(DOWNLOADS, closing));
+        return false;
+    }
     let mut asked = false;
     for browser in tabs.iter().filter_map(|tab| tab.browser()) {
         if !STATE.with_borrow(|s| s.left.contains(&browser.identifier())) { asked |= probe(&browser, closing); }

@@ -138,6 +138,10 @@ pub fn saving_password() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_
 pub fn leave(tab: i32, closing: super::leave::Closing) {
     show(tab, tab, json!({"type": "leave"}), None, Reply::Leave(tab, closing));
 }
+/// Closing the window would cancel `count` downloads.
+pub fn leave_downloads(tab: i32, count: usize, closing: super::leave::Closing) {
+    show(tab, tab, json!({"type": "leave", "downloads": count}), None, Reply::Leave(super::leave::DOWNLOADS, closing));
+}
 pub fn leaving() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Leave(..)))) }
 
 /// `pip` got no answer from the tab on screen for a while: wait for it, or stop it?

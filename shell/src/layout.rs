@@ -279,9 +279,11 @@ impl Shell {
                 if self.popover_rect.get() != key {
                     let was_shown = self.popover_shown.get();
                     let old = (self.popover_rect.get() >= 0).then(|| unpack_rect(self.popover_rect.get()));
-                    if was_shown && old.is_some_and(|(ox, oy, ow, _)| (ox, oy, ow) == (x, y, bw)) {
+                    let offer = self.popover_kind.as_ref().is_some_and(|kind| kind.starts_with("ask:")) && asks::filling().is_some();
+                    if was_shown && (offer || old.is_some_and(|(ox, oy, ow, _)| (ox, oy, ow) == (x, y, bw))) {
                         // Only taller or shorter: the photo behind the card already
                         // covers the new rows, so it resizes in place, never hiding.
+                        // The fill offer too: showing it again takes the keyboard from the page.
                         overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
                         self.popover_rect.set(key);
                     } else if was_shown {

@@ -91,7 +91,9 @@ export function AskCard({ask, closing, bridge, focus}: {
       </form>
     </div>
   </Glass>;
-  const [title, message] = ask.type === 'leave' ? ['Leave this page?', 'Changes you made may not be saved.']
+  const downloads = ask.type === 'leave' ? ask.downloads ?? 0 : 0;
+  const [title, message] = downloads ? ['Close Browsella?', downloads === 1 ? 'A download is still running. Closing cancels it.' : `${downloads} downloads are still running. Closing cancels them.`]
+    : ask.type === 'leave' ? ['Leave this page?', 'Changes you made may not be saved.']
     : ask.type === 'reload' ? ['Reload this page?', 'Changes you made may not be saved.']
     : [`${ask.site} says`, ask.text];
   return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role={ask.type === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="true"
@@ -103,7 +105,7 @@ export function AskCard({ask, closing, bridge, focus}: {
         {ask.type === 'prompt' && <Input autoComplete="off" aria-label="Your answer" value={text} onValueChange={setText} />}
         <div className="actions">
           {ask.type !== 'alert' && <Button type="button" onClick={() => answer(false)}>{ask.type === 'leave' || ask.type === 'reload' ? 'Stay' : 'Cancel'}</Button>}
-          <Button type="submit" variant="filled">{PAGE_DIALOG[ask.type]}</Button>
+          <Button type="submit" variant="filled">{downloads ? 'Close' : PAGE_DIALOG[ask.type]}</Button>
         </div>
       </form>
     </div>

@@ -661,6 +661,13 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 let _ = shell.close_tab(index);
             }
         }
+        Pending::AskLeave(leave::DOWNLOADS, closing) => {
+            let Some(tab) = shell.tabs.get(shell.active).and_then(|tab| tab.browser()) else { return };
+            match content_requests::running_downloads() {
+                0 => leave::decided(leave::DOWNLOADS, closing, true), // finished meanwhile
+                count => if !asks::leaving() { asks::leave_downloads(tab.identifier(), count, closing); }
+            }
+        }
         Pending::AskLeave(id, closing) => {
             let Some(index) = shell.tab_index(id) else { return };
             // shortcut: one question at a time. Closing many tabs leaves the
