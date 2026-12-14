@@ -195,7 +195,9 @@ thread_local! { static POPUP_SIZE: std::cell::Cell<Option<(i32, i32)>> = const {
 struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayController, page: Option<OverlayController>,
     opener: i32, width: i32, height: i32, scale: f64, url: String, shown: std::cell::Cell<i32>,
     /// Its tab has closed: it goes too, without asking.
-    ending: std::cell::Cell<bool> }
+    ending: std::cell::Cell<bool>,
+    /// What shows just outside the card's corners (tl, tr, bl, br): its header page fills its rounded corners with it.
+    under: std::cell::RefCell<Vec<String>> }
 /// Browser ids of those headers: pages are served on the IO thread.
 static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::collections::BTreeSet::new());
 thread_local! { static POPUP_ADDRESSES: std::cell::RefCell<Vec<PopupAddress>> = const { std::cell::RefCell::new(Vec::new()) }; }
@@ -243,7 +245,7 @@ fn refresh_popup_addresses(pick: impl Fn(&mut PopupAddress) -> bool) {
         let room = wide - 142.0;
         let detail = json!({
             "site": popup_address(&entry.url, room / 13.0), "secure": entry.url.starts_with("https://"),
-            "maximized": false, "controls": false, "narrow": true, "theme": start_theme_name(), "vars": vars,
+            "maximized": false, "controls": false, "narrow": true, "theme": start_theme_name(), "vars": vars, "under": *entry.under.borrow(),
             "background": background.as_ref().map(|a| json!({"background": a.background, "image": a.image, "filter": a.filter, "overlay": a.overlay})),
         });
         let script = format!("dispatchEvent(new CustomEvent('browsella-bar', {{detail: {detail}}}));");
@@ -324,7 +326,7 @@ fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32,
     let overlay = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0)?;
     let Some(page) = window.add_overlay_view(Some(&mut View::from(&popup)), DockingMode::CUSTOM, 1) else { overlay.destroy(); return None };
     let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
-    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: Some(page), opener, width, height, scale, url, shown: (-1).into(), ending: false.into() }));
+    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: Some(page), opener, width, height, scale, url, shown: (-1).into(), ending: false.into(), under: Default::default() }));
     place_popup_cards(window, false);
     popup.request_focus();
     Some(())
@@ -355,7 +357,12 @@ fn place_popup_cards(window: &Window, raise: bool) {
             let w = (entry.width.max((240.0 * entry.scale) as i32) + 2 * frame).min((size.width - 32).max(1));
             let h = (entry.height + strip + frame).min((size.height - top - 32).max(strip + frame + 1));
             let (x, y) = ((size.width - w) / 2, top + (size.height - top - h) / 2);
-            entry.overlay.set_bounds(Some(&Rect { x, y, width: w, height: h }));
+            let old = entry.overlay.bounds();
+            if (old.x, old.y, old.width, old.height) != (x, y, w, h) || entry.under.borrow().is_empty() {
+                entry.overlay.set_bounds(Some(&Rect { x, y, width: w, height: h }));
+                let (r, b) = (x + w + 2, y + h + 2);
+                *entry.under.borrow_mut() = colors_at(window, [(x - 3, y - 3), (r, y - 3), (x - 3, b), (r, b)]).to_vec();
+            }
             page.set_bounds(Some(&Rect { x: x + frame, y: y + strip, width: w - 2 * frame, height: h - strip - frame }));
             let shown = (entry.opener == active || entry.opener == split) as i32;
             if raise || entry.shown.replace(shown) != shown {
@@ -406,6 +413,12 @@ wrap_window_delegate! {
             peek(|slot| slot.as_ref().map(|shell| shell.window.clone()))
         }
         fn is_frameless(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        // Chromium resets view colours on theme changes (window activation): put the frame's back.
+        fn on_theme_colors_changed(&self, window: Option<&mut Window>, _chrome_theme: i32) {
+            let Some(window) = window else { return };
+            window.set_background_color(popup_frame_color());
+            if let Some(panel) = window.child_view_at(0) { panel.set_background_color(popup_frame_color()); }
+        }
         // The page closes first, and may ask to stay: not when its tab or Browsella is closing.
         fn can_close(&self, _w: Option<&mut Window>) -> i32 {
             let ending = POPUP_ADDRESSES.with(|cell| cell.try_borrow().is_ok_and(|all| all.iter().any(|e| e.ending.get() && e.popup.is_same(Some(&mut View::from(&self.popup))) != 0)));
@@ -420,19 +433,25 @@ wrap_window_delegate! {
             }
             let (parent, scale) = peek(|slot| slot.as_ref().map(|shell| (shell.window.bounds(), shell.ui_scale()))).unzip();
             let scale = scale.unwrap_or(1.1);
-            let strip = (44.0 * scale).round() as i32;
-            let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
+            let (strip, frame) = ((44.0 * scale).round() as i32, (6.0 * scale).round() as i32);
+            // A frame like a pop-up card's, so a white page still stands out on a white page: a panel of
+            // ours (on_theme_colors_changed keeps its colour). The outer 2 px are shaped away.
+            window.set_to_fill_layout();
+            let Some(panel) = panel_create(Some(&mut FramePanel::new())) else { return };
+            panel.set_background_color(popup_frame_color());
+            let layout = panel.set_to_box_layout(Some(&BoxLayoutSettings {
                 horizontal: 0,
                 cross_axis_alignment: cef::sys::cef_axis_alignment_t::CEF_AXIS_ALIGNMENT_STRETCH.into(),
-                inside_border_insets: Insets { top: strip, ..Default::default() },
+                inside_border_insets: Insets { top: strip, left: frame + 2, right: frame + 2, bottom: frame + 2 },
                 ..Default::default()
             }));
-            window.set_background_color(window_bg_color());
+            window.set_background_color(popup_frame_color());
             let popup = self.popup.clone();
-            window.add_child_view(Some(&mut View::from(&popup)));
+            panel.add_child_view(Some(&mut View::from(&popup)));
             if let Some(layout) = layout { layout.set_flex_for_view(Some(&mut View::from(&popup)), 1); }
+            window.add_child_view(Some(&mut View::from(&panel)));
             window.set_title(Some(&"Browsella".into()));
-            let (w, h) = (self.width.max((240.0 * scale) as i32), self.height + strip);
+            let (w, h) = (self.width.max((240.0 * scale) as i32) + 2 * (frame + 2), self.height + strip + frame + 2);
             match parent {
                 Some(p) if p.width > 0 && p.height > 0 =>
                     window.set_bounds(Some(&Rect { x: p.x + (p.width - w) / 2, y: p.y + (p.height - h) / 2, width: w, height: h })),
@@ -445,7 +464,7 @@ wrap_window_delegate! {
                 overlay.set_bounds(Some(&Rect { x: 0, y: 0, width: w, height: strip }));
                 overlay.set_visible(1);
                 POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: None,
-                    opener: self.opener, width: self.width, height: strip, scale, url, shown: 1.into(), ending: false.into() }));
+                    opener: self.opener, width: self.width, height: strip, scale, url, shown: 1.into(), ending: false.into(), under: Default::default() }));
             }
             window.show();
             shape_popup_window(window);
@@ -465,6 +484,24 @@ wrap_window_delegate! {
             POPUP_ADDRESSES.with_borrow_mut(|all| all.retain(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) == 0));
         }
     }
+}
+
+wrap_panel_delegate! {
+    // Chromium resets a view's colour on theme changes (window activation): the frame keeps its own.
+    struct FramePanel {}
+    impl ViewDelegate {
+        fn on_theme_changed(&self, view: Option<&mut View>) {
+            if let Some(view) = view { view.set_background_color(popup_frame_color()); }
+        }
+    }
+    impl PanelDelegate {}
+}
+
+/// The frame round a pop-up window: the theme's window colour, a little darker.
+fn popup_frame_color() -> u32 {
+    let c = window_bg_color();
+    let dim = |shift: u32| (((c >> shift) & 0xff) * 88 / 100) << shift;
+    0xff00_0000 | dim(16) | dim(8) | dim(0)
 }
 
 /// The first tab's pop-up window: rounded like the pages, without the line Chromium draws round a frameless window (its outer 2 px).

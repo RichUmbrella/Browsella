@@ -12,6 +12,8 @@ import './style.css';
 interface Bar {
   site: string; secure: boolean; maximized: boolean; controls: boolean; narrow: boolean; theme: string; vars: Record<string, string>;
   background?: { background: string; image: string; filter: string; overlay: number };
+  /** The page just outside a card's corners (tl, tr, bl, br), shown in its rounded corners. */
+  under?: string[];
 }
 
 const act = (action: 'close') => location.assign(`browsella://popup/${action}`);
@@ -42,5 +44,9 @@ addEventListener('browsella-bar', event => {
   const bar = (event as CustomEvent<Bar>).detail;
   document.documentElement.dataset.theme = bar.theme;
   for (const [name, value] of Object.entries(bar.vars)) document.documentElement.style.setProperty(name, value);
+  const [tl, tr, bl, br] = bar.under ?? [];
+  document.documentElement.style.background = tl && tr && bl && br
+    ? `linear-gradient(to right, ${tl} 50%, ${tr} 50%) top / 100% 50% no-repeat, linear-gradient(to right, ${bl} 50%, ${br} 50%) bottom / 100% 50% no-repeat`
+    : '';
   root.render(<PopupBar bar={bar} />);
 });

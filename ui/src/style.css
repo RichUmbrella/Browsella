@@ -2136,9 +2136,11 @@ html:has(.settings-page) .chrome *,
 .save-password-login span:last-child{letter-spacing:2px;opacity:.7}
 
 /* The pop-up card: this view is the header plus a frame around the page (drawn over it). */
-html:has(.popup-bar) { background: transparent; }
-html:has(.popup-bar) body { background: var(--surface-base); border-radius: 12px; overflow: hidden; height: 100vh;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-foreground) 16%, transparent); }
+html:has(.popup-bar) { background: transparent; overflow: hidden; }
+html:has(.popup-bar) body { background: var(--surface-base); border-radius: 12px; overflow: hidden; contain: paint; /* clips the fixed header too */
+  height: calc(100 * var(--vh)); /* html is zoomed: 100vh alone runs past the bottom corners */
+  /* A soft edge, so a white page in a card still stands out on a white page. */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-foreground) 18%, transparent), inset 0 0 10px color-mix(in srgb, var(--lg-foreground) 12%, transparent); }
 
 /* Bookmark folders */
 .bookmark-folder + .bookmark-folder { margin-top: 14px; }

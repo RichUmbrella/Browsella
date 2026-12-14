@@ -468,9 +468,14 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
     /// the theme page colour per corner on failure (a failed region must not
     /// abort all four colours, or the CSS transparent fallback shows CEF's
     /// white base in the notches).
-    pub(super) fn corner_colors_at(&self, points: [(i32, i32); 4]) -> [String; 4] {
-        let window = self.window.size();
-        let handle = self.window.window_handle();
+    pub(super) fn corner_colors_at(&self, points: [(i32, i32); 4]) -> [String; 4] { colors_at(&self.window, points) }
+}
+
+/// The colours on screen at four points of `window` (DIP), as #rrggbb; the window colour where unreadable.
+pub(super) fn colors_at(win: &Window, points: [(i32, i32); 4]) -> [String; 4] {
+    {
+        let window = win.size();
+        let handle = win.window_handle();
         let scale = window_shape::scale_for(handle, window.width);
         let fallback = format!("#{:06x}", window_bg_color() & 0x00ff_ffff);
         let mut colors = Vec::new();
@@ -486,7 +491,9 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         }
         <[String; 4]>::try_from(colors).unwrap_or_else(|_| [fallback.clone(), fallback.clone(), fallback.clone(), fallback])
     }
+}
 
+impl Shell {
     /// Showing a shown overlay only puts it on top.
     pub(super) fn raise_tabs(&self) {
         for (overlay, visible) in self.tab_overlays.iter().zip(&self.tab_visible) {
