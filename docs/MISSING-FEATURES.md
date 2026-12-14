@@ -1,6 +1,6 @@
 # Features Browsella lacks compared to Chromium/Chrome
 
-Checked against the code of 0.3.0 (grep of shell/src and ui/src). "Missing"
+Checked against the code of 0.4.0 (grep of shell/src and ui/src). "Missing"
 means no code for it was found, not that it was tested and failed.
 
 ## Missing: likely to be noticed
@@ -10,7 +10,6 @@ means no code for it was found, not that it was tested and failed.
 | DRM video (Widevine) out of the box | Netflix, Disney+, Spotify web and similar need Google's Widevine module, which Browsella doesn't ship or download. The engine loads it once added by hand: see INSTALL.md. |
 | H.264/AAC in the release build | Some videos (e.g. X/Twitter embeds) need them. Only local codec builds have them (scripts/apply-codec-cef.sh). |
 | Screen sharing | `getDisplayMedia` is refused: there is no picker to choose a window or screen. Camera and microphone work. |
-| Reading the clipboard from a page | `navigator.clipboard.readText()` is refused without asking. Ctrl+V and writing to the clipboard work. |
 | Address and card autofill | Turned off (privacy settings) with no Browsella replacement. |
 | Normal (non-private) second window | Only private windows and web-app windows open separately; no "New window" for the same profile. |
 | Glass everywhere | The site-login (HTTP password) box is Chromium's: this CEF never calls its login hook. So are drop-down lists in pages. |
@@ -31,11 +30,11 @@ means no code for it was found, not that it was tested and failed.
 
 ## Present (for comparison)
 
-Tabs with groups, workspaces, hover cards, pinning, muting, freezing, split view, sidebar layout; private
+Tabs with groups, workspaces, hover cards, pinning, muting, freezing, split view, a sidebar on either side with extensions, bookmarks and history; performance-saving mode; private
 windows; web apps (install as app); extensions with Chrome Web Store
 installs; content blocking; downloads with pause/resume; bookmarks with folders;
 history page with search and day groups; bookmarks page; reader view; find in page; per-site zoom; site
-permissions (notifications, location, camera, microphone); page right-click menu
+permissions (asked when a site first needs one, listed and changed from the site card); page right-click menu
 with view source and inspect; print; session restore; import from other browsers; themes and
 interface scale; local HTML files; window.open pop-ups as cards inside the window at the requested size, showing the site's address;
 saved passwords (encrypted, key in the system keyring) with a save prompt and autofill;

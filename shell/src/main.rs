@@ -3552,25 +3552,6 @@ wrap_task! {
 }
 
 wrap_task! {
-    // Chromium's own dialog closed and its page took the keyboard, above our card.
-    struct RaiseAsk;
-    impl Task {
-        fn execute(&self) {
-            SHELL.with(|cell| {
-                let Ok(slot) = cell.try_borrow() else { return };
-                let Some(shell) = slot.as_ref().filter(|shell| asks::open() && shell.popover_shown.get()) else { return };
-                let (Some(overlay), Some(view)) = (&shell.popover_overlay, &shell.popover) else { return };
-                overlay.set_visible(0);
-                overlay.set_visible(1);
-                if let Some(window) = view.window() { window.activate(); }
-                view.request_focus();
-                if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
-            });
-        }
-    }
-}
-
-wrap_task! {
     struct PresentNow;
     impl Task {
         fn execute(&self) {

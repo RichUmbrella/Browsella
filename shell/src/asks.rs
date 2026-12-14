@@ -178,9 +178,6 @@ wrap_jsdialog_handler! {
             show(tab, browser.identifier(), json!({"type": if is_reload != 0 { "reload" } else { "leave" }}), None, Reply::Dialog(callback.clone()));
             1
         }
-        fn on_dialog_closed(&self, browser: Option<&mut Browser>) {
-            if browser.is_some_and(|b| page() != Some(b.identifier())) { post_delayed_task(ThreadId::UI, Some(&mut super::RaiseAsk::new()), 100); }
-        }
         fn on_reset_dialog_state(&self, browser: Option<&mut Browser>) {
             if let Some(browser) = browser { defer(Pending::AskGone(browser.identifier())); }
         }
