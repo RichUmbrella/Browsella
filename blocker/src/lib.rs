@@ -24,6 +24,16 @@ pub struct Blocker {
     engine: Engine,
 }
 
+/// What to do with one request.
+#[derive(Debug, Default, PartialEq)]
+pub struct Verdict {
+    pub block: bool,
+    /// Answer a blocked request with this harmless content (type, body), so the page doesn't break waiting for it.
+    pub stand_in: Option<(String, Vec<u8>)>,
+    /// The address without its tracking parameters.
+    pub cleaned_url: Option<String>,
+}
+
 /// Page-specific cosmetic work for one frame URL.
 pub struct Cosmetic {
     /// Selectors to hide with `display: none !important`.
@@ -76,8 +86,18 @@ impl Blocker {
         resource_type: &str,
         method: &str,
     ) -> Result<bool, RequestError> {
+        Ok(self.check(url, initiator, resource_type, method)?.block)
+    }
+
+    pub fn check(&self, url: &str, initiator: &str, resource_type: &str, method: &str) -> Result<Verdict, RequestError> {
         let request = Request::new(url, initiator, resource_type, method)?;
-        Ok(self.engine.check_network_request(&request).should_block())
+        let result = self.engine.check_network_request(&request);
+        let block = result.should_block();
+        Ok(Verdict {
+            block,
+            stand_in: result.redirect.filter(|_| block).as_deref().and_then(decode_data_url),
+            cleaned_url: result.rewritten_url.filter(|clean| !block && clean != url),
+        })
     }
 
     /// Hostname-specific cosmetic filters and scriptlets for `url`.
@@ -93,7 +113,48 @@ impl Blocker {
     }
 }
 
-/// uBO scriptlets converted by `scripts/build-scriptlets.py`.
+/// Harmless content for `$redirect` rules, under uBO's names.
+// shortcut: no media and no fakes of whole ad libraries (google-ima.js): those requests are only blocked,
+// as before. Upgrade by converting uBO's web_accessible_resources if sites break on them.
+fn stand_ins() -> Vec<Resource> {
+    // (name, uBO's other name, type, base64 content)
+    [
+        ("noop.js", "noopjs", MimeType::ApplicationJavascript, "KGZ1bmN0aW9uKCl7fSkoKTs="), // (function(){})();
+        ("noop.txt", "nooptext", MimeType::TextPlain, ""),
+        ("noop.html", "noopframe", MimeType::TextHtml, "PCFET0NUWVBFIGh0bWw+"), // <!DOCTYPE html>
+        ("noop.css", "noopcss", MimeType::TextCss, ""),
+        ("noop.json", "noopjson", MimeType::ApplicationJson, "e30="), // {}
+        ("empty", "", MimeType::TextPlain, ""),
+        ("noop-vast3.xml", "noopvast-3.0", MimeType::TextXml, "PFZBU1QgdmVyc2lvbj0iMy4wIj48L1ZBU1Q+"), // <VAST version="3.0"></VAST>
+        ("noop-vmap1.xml", "noopvmap-1.0", MimeType::TextXml, "PHZtYXA6Vk1BUCB4bWxuczp2bWFwPSJodHRwOi8vd3d3LmlhYi5uZXQvdmlkZW9zdWl0ZS92bWFwIiB2ZXJzaW9uPSIxLjAiPjwvdm1hcDpWTUFQPg=="), // <vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0"></vmap:VMAP>
+        ("1x1.gif", "1x1-transparent.gif", MimeType::ImageGif, "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"),
+        ("2x2.png", "2x2-transparent.png", MimeType::ImagePng, "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR42mNgQAcAABIAAeRVjecAAAAASUVORK5CYII="),
+        ("3x2.png", "3x2-transparent.png", MimeType::ImagePng, "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAC0lEQVR42mNgwAUAABoAAS+Yl6YAAAAASUVORK5CYII="),
+        ("32x32.png", "32x32-transparent.png", MimeType::ImagePng, "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAGklEQVR42u3BAQEAAACCIP+vbkhAAQAAAO8GECAAAcm1w7EAAAAASUVORK5CYII="),
+    ].into_iter().map(|(name, alias, kind, content)| Resource {
+        name: name.into(),
+        aliases: if alias.is_empty() { Vec::new() } else { vec![alias.into()] },
+        kind: ResourceType::Mime(kind),
+        content: content.into(),
+        dependencies: Vec::new(),
+        permission: PermissionMask::default(),
+    }).collect()
+}
+
+/// The engine hands a stand-in over as `data:<type>;base64,<body>`.
+fn decode_data_url(url: &str) -> Option<(String, Vec<u8>)> {
+    let (kind, body) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    let (mut bytes, mut bits, mut held) = (Vec::new(), 0u32, 0);
+    for byte in body.bytes().take_while(|b| *b != b'=') {
+        let value = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|c| *c == byte)?;
+        bits = (bits << 6) | value as u32;
+        held += 6;
+        if held >= 8 { held -= 8; bytes.push((bits >> held) as u8); }
+    }
+    Some((kind.to_owned(), bytes))
+}
+
+/// uBO scriptlets converted by `scripts/build-scriptlets.py`, and the stand-ins.
 fn scriptlet_resources() -> Vec<Resource> {
     let list = |field: &str| field.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
     SCRIPTLETS.lines().filter_map(|line| {
@@ -108,7 +169,7 @@ fn scriptlet_resources() -> Vec<Resource> {
             dependencies: list(dependencies),
             permission: if permission == "1" { TRUSTED } else { PermissionMask::default() },
         })
-    }).collect()
+    }).chain(stand_ins()).collect()
 }
 
 /// Applies uBO `!#if`/`!#else`/`!#endif` blocks, which adblock-rust treats as comments,
@@ -177,6 +238,21 @@ mod tests {
         assert!(!blocker.matches("https://ads.example/checkout.js", page, "script", "GET").unwrap());
         assert!(!blocker.matches("https://ads.example/ad.js", page, "image", "GET").unwrap());
         assert!(!blocker.matches("https://ads.example/ad.js", "https://ads.example/", "script", "GET").unwrap());
+    }
+
+    #[test]
+    fn blocked_requests_get_stand_ins_and_tracking_parameters_go() {
+        let blocker = Blocker::from_list("||ads.example/a.js$script,redirect=noopjs\n||ads.example/p.gif$image,redirect=1x1.gif\n||ads.example/ima.js$script,redirect=google-ima.js\n$removeparam=utm_source\n||keep.example^$removeparam=id");
+        let blocker = Blocker::restore_rules(&blocker.serialized_rules()).unwrap();
+        let check = |url: &str, kind: &str| blocker.check(url, "https://news.example/", kind, "GET").unwrap();
+        assert_eq!(check("https://ads.example/a.js", "script").stand_in, Some(("application/javascript".into(), b"(function(){})();".to_vec())));
+        let gif = check("https://ads.example/p.gif", "image").stand_in.unwrap();
+        assert!(gif.0 == "image/gif" && gif.1.starts_with(b"GIF89a") && gif.1.ends_with(b";"));
+        // No stand-in: still blocked.
+        assert_eq!(check("https://ads.example/ima.js", "script"), Verdict { block: true, ..Default::default() });
+        let clean = |url: &str| blocker.check(url, url, "document", "GET").unwrap().cleaned_url;
+        assert_eq!(clean("https://shop.example/a?id=1&utm_source=x"), Some("https://shop.example/a?id=1".into()));
+        assert_eq!(clean("https://shop.example/a?id=1"), None);
     }
 
     #[test]

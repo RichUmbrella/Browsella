@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use browsella_blocker::Blocker;
-use cef::{rc::*, *};
-use std::{cell::OnceCell, fs, path::PathBuf, sync::{OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}}};
+use browsella_blocker::{Blocker, Verdict};
+use cef::{rc::*, wrapper::{byte_read_handler::{ByteReadHandler, ByteStream}, stream_resource_handler::StreamResourceHandler}, *};
+use std::{cell::OnceCell, fs, path::PathBuf, sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
 const NO_COSMETIC: &str = "browsella-no-cosmetic-filtering";
 const ALLOWED_SWITCH: &str = "browsella-blocking-allowed";
@@ -20,6 +20,8 @@ static BLOCKED_BY: std::sync::Mutex<std::collections::BTreeMap<i32, u64>> = std:
 /// `Blocker` can't cross threads, so the worker hands over its serialized rules (None: no profile lists).
 static EARLY: std::sync::Mutex<Option<std::thread::JoinHandle<Option<Vec<u8>>>>> = std::sync::Mutex::new(None);
 thread_local! {
+    /// Blocked requests about to be answered with harmless content instead, by request id (IO thread).
+    static STAND_INS: std::cell::RefCell<std::collections::BTreeMap<u64, (String, Vec<u8>)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
     static ENGINE: OnceCell<Blocker> = const { OnceCell::new() };
     /// The browser's network engine on the IO thread, with the generation it was built for.
     static NETWORK: std::cell::RefCell<Option<(u64, Blocker)>> = const { std::cell::RefCell::new(None) };
@@ -232,6 +234,20 @@ impl ThirdPartyCookies {
     }
 }
 
+/// The rules' answer for one request, from the IO thread's own engine.
+fn verdict(url: &str, initiator: &str, kind: &str, method: &str) -> Verdict {
+    let generation = GENERATION.load(Ordering::Relaxed);
+    NETWORK.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|(built, _)| *built != generation) { *slot = Some((generation, engine())); }
+        slot.as_ref().and_then(|(_, engine)| engine.check(url, initiator, kind, method).ok()).unwrap_or_default()
+    })
+}
+
+/// Sends the request on without its tracking parameters. Only a GET can go again as it was.
+fn clean(request: &mut Request, verdict: Verdict) {
+    if let Some(url) = verdict.cleaned_url.filter(|_| CefString::from(&request.method()).to_string() == "GET") { request.set_url(Some(&url.as_str().into())); }
+}
+
 wrap_resource_request_handler! {
     pub struct NetworkFilter { initiator: String, top: String }
     impl ResourceRequestHandler {
@@ -250,6 +266,11 @@ wrap_resource_request_handler! {
                 // subresources may already be blocked. shortcut: back/forward-cache restores
                 // make no request, so they keep the previous page's count.
                 if let Some(browser) = b { clear_blocked(browser.identifier()); }
+                // The page itself is never blocked, but its address loses tracking parameters.
+                let url = CefString::from(&request.url()).to_string();
+                if enabled() && !allowed_on(&url) && url.contains('?') && (url.starts_with("https://") || url.starts_with("http://")) {
+                    clean(request, verdict(&url, &url, "document", &CefString::from(&request.method()).to_string()));
+                }
                 return ReturnValue::CONTINUE;
             }
             // `top` is read when the request starts and can still be empty or the previous page,
@@ -261,17 +282,29 @@ wrap_resource_request_handler! {
                 return ReturnValue::CONTINUE;
             }
             let method = CefString::from(&request.method()).to_string();
-            let generation = GENERATION.load(Ordering::Relaxed);
-            let matches = NETWORK.with_borrow_mut(|slot| {
-                if slot.as_ref().is_none_or(|(built, _)| *built != generation) { *slot = Some((generation, self::engine())); }
-                slot.as_ref().is_some_and(|(_, engine)| engine.matches(&url, &self.initiator, resource_type(kind), &method).unwrap_or(false))
-            });
-            if matches {
+            let mut verdict = verdict(&url, &self.initiator, resource_type(kind), &method);
+            if verdict.block {
                 BLOCKED.fetch_add(1, Ordering::Relaxed);
                 let bid = b.as_ref().map(|browser| browser.identifier()).unwrap_or(-1);
                 if let Ok(mut map) = BLOCKED_BY.lock() { *map.entry(bid).or_insert(0) += 1; }
-                ReturnValue::CANCEL
-            } else { ReturnValue::CONTINUE }
+                let Some(content) = verdict.stand_in.take() else { return ReturnValue::CANCEL };
+                STAND_INS.with_borrow_mut(|all| {
+                    all.insert(request.identifier(), content);
+                    while all.len() > 64 { all.pop_first(); } // requests that ended before asking for it
+                });
+            } else { clean(request, verdict); }
+            ReturnValue::CONTINUE
+        }
+        fn resource_handler(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>, request: Option<&mut Request>) -> Option<ResourceHandler> {
+            let (kind, body) = STAND_INS.with_borrow_mut(|all| all.remove(&request?.identifier()))?;
+            let mut stream = ByteReadHandler::new(Arc::new(Mutex::new(ByteStream::new(body))));
+            let mut headers = CefStringMultimap::new();
+            // Pages may ask for it across sites, as they could for the real one.
+            let origin = url::Url::parse(&self.initiator).map_or_else(|_| "*".into(), |url| url.origin().ascii_serialization());
+            headers.append("Access-Control-Allow-Origin", &origin);
+            if origin != "*" { headers.append("Access-Control-Allow-Credentials", "true"); }
+            headers.append("Cache-Control", "no-store");
+            Some(StreamResourceHandler::new(200, "OK".into(), kind, Some(headers), stream_reader_create_for_handler(Some(&mut stream))))
         }
     }
 }
