@@ -98,7 +98,7 @@ pub fn configure(profile: PathBuf) {
     DOWNLOADS.with_borrow_mut(|items| for (i, d) in saved.into_iter().rev().take(64).rev().enumerate() {
         let state = match d.state.as_str() { "complete" => "complete", "cancelled" => "cancelled", _ => "failed" };
         let reason = d.reason.as_deref().and_then(|r| REASONS.iter().map(|(_, text)| *text).chain([reason_text(0)]).find(|text| *text == r));
-        items.insert(LOADED_IDS + i as u32, Download { name: d.name.chars().take(200).collect(), url: d.url, state, percent: 100 * (state == "complete") as i32,
+        items.insert(LOADED_IDS + i as u32, Download { name: d.name.chars().take(200).collect(), url: kept_url(d.url), state, percent: 100 * (state == "complete") as i32,
             is_pdf: d.is_pdf, saved_path: d.path.filter(|p| p.is_absolute()), start: None, controls: None,
             received: d.total, total: d.total, speed: 0, reason, seq: i as u64 });
     });
@@ -156,6 +156,9 @@ thread_local! {
 }
 
 /// Files a page made itself (blob:, data:) count too.
+/// A `data:` address is the file itself: the list and its history don't carry it.
+fn kept_url(url: String) -> String { if url.starts_with("data:") || url.len() > 8192 { String::new() } else { url } }
+
 fn downloadable(url: &str) -> bool {
     ["blob:", "data:", "chrome-extension://"].iter().any(|scheme| url.starts_with(scheme)) || super::web_url(url).is_some()
 }
@@ -642,7 +645,7 @@ pub fn unpack_crx(crx_path: &std::path::Path, ext_dir: &std::path::Path) -> Opti
 /// own card. The origin is checked again in the page: it may have navigated.
 pub fn fill_login(frame: &Frame, login: &super::session::StoredPassword) -> Option<()> {
     let script = format!(r#"(()=>{{
-const [origin,name,secret]={};if(location.origin!==origin)return;
+const login={};if(location.origin!==login[0])return;const origin=login[0],name=login[1],secret=login[2];
 const open=e=>e.getClientRects().length&&!e.disabled&&!e.readOnly;
 const pass=[...document.querySelectorAll('input[type=password]')].find(open);
 const texts=[...((pass&&pass.form)||document).querySelectorAll('input:not([type]),input[type=text],input[type=email],input[type=tel]')].filter(open);
@@ -727,7 +730,7 @@ wrap_download_handler! {
                     // the Downloads card opens to show progress. A page's .crx is
                     // only a file: extensions install from the store alone.
                     let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name)));
-                    items.insert(item.id(), Download { name, url, state: "saving", percent: 0,
+                    items.insert(item.id(), Download { name, url: kept_url(url), state: "saving", percent: 0,
                         is_pdf, saved_path: None, start: None, controls: None, received: 0, total: item.total_bytes(), speed: 0, reason: None,
                         seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) });
                     match target {

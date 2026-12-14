@@ -44,7 +44,7 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
           value={search} onChange={event => { setSearch(event.target.value); setSelectedHistory([]); }}
           onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setSearch(''); setSelectedHistory([]); event.currentTarget.blur(); } }} />
         <Button size="sm" disabled={!browser.history?.length}
-          {...confirmAction('history-clear-all', 'Clear all', () => bridge.dispatch({type: 'clearHistory'}))} />
+          {...confirmAction('history-clear-all', 'Clear all', () => { bridge.dispatch({type: 'clearHistory'}); setSelectedHistory([]); })} />
       </div>
       {visits.length === 0 ? <p className="page-empty">{browser.history?.length ? 'No matches.' : 'No browsing history yet.'}</p>
         : groups.map(group => <div key={group.label}>
@@ -61,7 +61,7 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
             <button type="button" className={armedDelete === `hist:${visit.url}` ? 'dl-copy armed' : 'dl-copy'}
               aria-label={armedDelete === `hist:${visit.url}` ? `Click again to delete ${visit.title || visit.url}` : `Delete ${visit.title || visit.url} from history`}
               title={armedDelete === `hist:${visit.url}` ? 'Click again to delete' : 'Delete'}
-              onClick={() => armDelete(`hist:${visit.url}`, () => bridge.dispatch({type: 'deleteHistory', urls: [visit.url]}))}><X aria-hidden="true" /></button>
+              onClick={() => armDelete(`hist:${visit.url}`, () => { bridge.dispatch({type: 'deleteHistory', urls: [visit.url]}); toggleSelected(visit.url, false); })}><X aria-hidden="true" /></button>
           </div>)}
         </div>)}
       {selectedHistory.length > 0 && <div className="page-footer-bar" role="status">

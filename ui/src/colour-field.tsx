@@ -58,6 +58,8 @@ export function ColourField({value, onChange, label}: {value: string; onChange: 
     const box = panel.current?.getBoundingClientRect(), at = root.current?.getBoundingClientRect();
     if (open?.top !== undefined && box && at && box.bottom > window.innerHeight) setOpen({bottom: (window.innerHeight - at.top + 6) / uiZoom(), right: open.right});
   }, [open]);
+  // The panel sits at the end of the page: bring the keyboard there.
+  useEffect(() => { if (open) panel.current?.querySelector<HTMLElement>('input, [role="slider"]')?.focus(); }, [!open]);
   const pick = (next: Hsl) => { setHsl(next); onChange(hslToHex(next)); };
   const channel = (at: 0 | 1 | 2, name: string, max: number) => <label className="colour-channel">{name}
     <Slider aria-label={`${label}: ${name.toLowerCase()}`} min={0} max={max} step={1} value={hsl[at]}

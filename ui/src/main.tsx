@@ -154,6 +154,8 @@ function scaleBreakpoints(scale: number) {
     try { visit(sheet.cssRules); } catch { /* cross-origin sheet */ }
   }
 }
+/** The icon-rail rule in style.css (1048px), scaled as above. */
+const autoRail = () => matchMedia(`(max-width: ${Math.round(1048 / 1.2 * UI_SCALE)}px)`).matches;
 
 function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean; surface: 'chrome' | 'popover'}) {
   const isSurface = surface === 'popover';
@@ -200,6 +202,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // First launch only (never for a profile that has stored anything); Settings → About reopens it.
   const [setupOpen, setSetupOpen] = useState(() => !isSurface && !localStorage.getItem('setup-done')
     && (native ? FRESH_PROFILE : new URLSearchParams(location.search).has('setup')));
+  const setupTab = useRef(0);
   const [setupCookies, setSetupCookies] = useState(false);
   const [setupPasswords, setSetupPasswords] = useState(false);
   const tallPage = settings || fullPage !== null || setupOpen;
@@ -474,7 +477,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const imgSize = background.mode === 'image' ? [3840, 2160] as const
       : background.mode === 'custom' ? customImgSize : null;
     if (!imgSize || headerH <= 0 || windowSize.width <= 0 || windowSize.height <= headerH) return;
-    const settledSideW = !zen && (sidebar || layout === 'sidebar') ? (sidebarRail ? 52 : appearance.ui.sidebarWidth) : 0;
+    const settledSideW = !zen && (sidebar || layout === 'sidebar') ? (sidebarRail || autoRail() ? 52 : appearance.ui.sidebarWidth) : 0;
     const boxW = windowSize.width - settledSideW + 64;
     const boxH = windowSize.height - headerH + 64;
     if (boxW <= 0 || boxH <= 0) return;
@@ -563,8 +566,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // throughout. Tradeoff (chosen): during opening a flat strip shows
       // between the sliding sidebar edge and the already-inset page;
       // during closing the expanded page covers the collapsing sidebar.
-      // At 760px or below the sidebar is a 52px icon rail (spec section 5).
-      const targetVar = matchMedia(`(max-width: ${760 * UI_SCALE}px)`).matches || document.querySelector('.sidebar.rail') ? 52 * UI_SCALE
+      // In a narrow window the sidebar is a 52px icon rail (spec section 5).
+      const targetVar = autoRail() || document.querySelector('.sidebar.rail') ? 52 * UI_SCALE
         : (parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-w')) * UI_SCALE) || sidebarWidth;
       const dispatchWidth = !zen && (sidebar || layout === 'sidebar') ? Math.round(targetVar) : 0;
       bridge.dispatch({type: 'resize', height, overlayHeight: tallPage ? height : overlayHeight,
@@ -585,7 +588,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const mutation = new MutationObserver(fit);
     mutation.observe(root, {childList: true, subtree: true});
     return () => { observer.disconnect(); mutation.disconnect(); };
-  }, [settings, fullPage, zen, native, isSurface, bridge, omniOpen,
+  }, [settings, fullPage, setupOpen, zen, native, isSurface, bridge, omniOpen,
     sidebar, sidebarMounted, sidebarRail, layout, browser.tabs, browser.activeId]);
 
   // Popovers are separate native views: publish which one is open and mirror
@@ -1166,6 +1169,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   useEffect(() => {
     if (settings) setSettingsOpen(false);
     setFullPage(null);
+    // Setup too, but not for the first tab arriving at start-up.
+    if (setupTab.current > 0 && setupTab.current !== active.id) setSetupOpen(false);
+    setupTab.current = active.id;
     if (!isSurface) { setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false); }
   }, [active.id]);
   // A full page or Settings replaces the view under the omnibox: drop open
@@ -2080,6 +2086,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
               target = looksUrl ? input : searchUrl(input, engine, customEngines);
             }
             setOmniOpen(false);
+            setSetupOpen(false);
             navigate(() => bridge.dispatch({type: 'navigate', input: target}));
             address.current?.blur();
           }}>

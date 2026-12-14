@@ -6,7 +6,7 @@ import type { BrowserBridge, BrowserState } from './bridge';
 type Item = NonNullable<BrowserState['downloads']>[number];
 
 const size = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : bytes >= 1e3 ? `${Math.round(bytes / 1e3)} KB` : `${bytes} B`;
-const duration = (seconds: number) => seconds >= 3600 ? `${Math.floor(seconds / 3600)} h ${Math.round(seconds % 3600 / 60)} min` : seconds >= 60 ? `${Math.round(seconds / 60)} min` : `${Math.max(1, Math.round(seconds))} s`;
+const duration = (seconds: number) => seconds >= 3570 ? `${Math.floor(Math.round(seconds / 60) / 60)} h ${Math.round(seconds / 60) % 60} min` : seconds >= 60 ? `${Math.round(seconds / 60)} min` : `${Math.max(1, Math.round(seconds))} s`;
 
 /** One line about a download: progress, speed and time left while it runs, why it failed after. */
 export function dlStateLabel(item: Pick<Item, 'state' | 'percent' | 'received' | 'total' | 'speed' | 'reason'>) {

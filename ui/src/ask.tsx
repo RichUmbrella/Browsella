@@ -46,7 +46,7 @@ export function AskCard({ask, closing, bridge, focus}: {
           <span>{ask.username || 'No username'}</span>
           <span aria-label="Password hidden">••••••••</span>
         </div>
-        <p className="settings-note">Saved encrypted on this computer. Find it in Settings → Passwords.</p>
+        <p className="settings-note">{ask.stored && ask.stored !== 'keyring' ? 'The system keyring isn’t available, so this is kept only until Browsella closes.' : 'Saved encrypted on this computer. Find it in Settings → Passwords.'}</p>
         <div className="actions">
           <Button type="button" onClick={() => answer(true, 2)}>Never for this site</Button>
           <Button type="button" onClick={() => answer(false)}>Not now</Button>

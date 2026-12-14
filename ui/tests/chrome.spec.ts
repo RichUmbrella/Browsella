@@ -346,6 +346,7 @@ test('tab groups: create, name, colour, collapse, ungroup; pinned tabs survive C
 test('download rows say progress, speed, time left and why a download failed', () => {
   expect(dlStateLabel({state: 'downloading', percent: 25, received: 1_000_000, total: 4_000_000, speed: 500_000}))
     .toBe('25% · 1.0 MB of 4.0 MB · 500 KB/s · 6 s left');
+  expect(dlStateLabel({state: 'downloading', percent: 0, received: 1, total: 7191, speed: 1})).toContain('2 h 0 min left');
   expect(dlStateLabel({state: 'downloading', percent: -1, received: 0, total: 0, speed: 0})).toBe('Downloading');
   expect(dlStateLabel({state: 'failed', percent: 0, reason: 'Disk is full'})).toBe('Failed — Disk is full');
   expect(dlStateLabel({state: 'complete', percent: 100, total: 2_500_000_000})).toBe('Complete · 2.5 GB');

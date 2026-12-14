@@ -11,9 +11,11 @@ use std::{cell::RefCell, sync::atomic::{AtomicI32, Ordering}};
 /// The tab on screen. Only it gets our cards: Chromium keeps handling pop-up
 /// windows and background tabs. Not read from the shell: CEF can ask while it is borrowed.
 pub static ACTIVE_TAB: AtomicI32 = AtomicI32::new(-1);
+/// The other tab of a split view on screen, or -1.
+pub static SPLIT_TAB: AtomicI32 = AtomicI32::new(-1);
 
 #[derive(Clone)]
-enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, super::leave::Closing), SavePassword(i32) }
+enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, super::leave::Closing), SavePassword(super::session::StoredPassword) }
 
 #[derive(Clone, Default)]
 pub struct Answer { pub text: String, pub item: i32 }
@@ -35,7 +37,7 @@ wrap_task! {
                 (Reply::Dialog(dialog), Some(a)) => dialog.cont(1, Some(&a.text.as_str().into())),
                 (Reply::Dialog(dialog), None) => dialog.cont(0, None),
                 (Reply::Leave(tab, closing), answer) => super::leave::decided(*tab, *closing, answer.is_some()),
-                (Reply::SavePassword(tab), answer) => super::passwords::decided(*tab, answer.as_ref().map(|a| a.item)),
+                (Reply::SavePassword(login), answer) => super::passwords::decided(login.clone(), answer.as_ref().map(|a| a.item)),
             }
         }
     }
@@ -76,10 +78,13 @@ pub fn tab() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask
 pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask.card.clone())) }
 
 /// "Save password for this site?" after a sign-in. Shows the username only, never the password.
-pub fn save_password(tab: i32, site: &str, username: &str) {
+/// `stored`: where a save goes (`vault::Store::label`), so the card doesn't promise more.
+pub fn save_password(tab: i32, site: &str, login: super::session::StoredPassword, stored: &str) {
     if ASK.with_borrow(|slot| slot.is_some()) || tab != ACTIVE_TAB.load(Ordering::Relaxed) { return; }
-    show(tab, json!({"type": "savePassword", "site": site, "username": username}), None, Reply::SavePassword(tab));
+    show(tab, json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored}), None, Reply::SavePassword(login));
 }
+/// The sign-in's own page load resets its dialogs; the save card outlives that.
+pub fn saving_password() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SavePassword(_)))) }
 
 /// Closing this tab or the window would lose what the user typed here.
 pub fn leave(tab: i32, closing: super::leave::Closing) {

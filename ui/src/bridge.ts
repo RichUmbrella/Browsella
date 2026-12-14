@@ -4,7 +4,7 @@ export type SitePermissionKind = 'notifications' | 'location' | 'camera' | 'micr
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
   | { type: 'leave' } | { type: 'reload' }
-  | { type: 'savePassword'; site: string; username: string }
+  | { type: 'savePassword'; site: string; username: string; stored?: string }
   | { type: 'menu'; items: readonly ({ id: number; label: string; enabled: boolean } | null)[] });
 
 export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo'

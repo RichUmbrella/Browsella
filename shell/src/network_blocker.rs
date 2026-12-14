@@ -68,8 +68,16 @@ pub fn set_custom_filters(text: &str) -> std::io::Result<()> {
     let Some(profile) = SETTINGS.get() else { return Ok(()) };
     fs::write(profile.join("custom-filters.txt"), text)?;
     if let Ok(mut custom) = CUSTOM.lock() { *custom = text.to_owned(); }
-    if let Ok(mut early) = EARLY.lock() { *early = Some(std::thread::spawn(|| Some(build_engine().serialized_rules()))); }
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    // Requests keep the old rules until the new ones are compiled; only the latest save counts.
+    static SAVES: AtomicU64 = AtomicU64::new(0);
+    let save = SAVES.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        let rules = build_engine().serialized_rules();
+        let Ok(mut early) = EARLY.lock() else { return };
+        if SAVES.load(Ordering::SeqCst) != save { return; }
+        *early = Some(std::thread::spawn(|| Some(rules)));
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    });
     Ok(())
 }
 

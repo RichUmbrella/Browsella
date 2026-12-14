@@ -1755,7 +1755,10 @@ html body .browser-toolbar .lg-button:is([aria-pressed="true"], [aria-expanded="
    1048px (at 1.2 scale): below it the full sidebar pushed More off the toolbar. */
 @media (max-width: 1048px) {
   html body .browser .sidebar { width: 52px; min-width: 52px; max-width: 52px; padding: 4px; }
-  html body .sidebar :is(.tab-label, .tab-close, .tab-pin, .sidebar-label, .sidebar-count) { display: none; }
+  html body .sidebar .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* still read aloud */
+  html body .sidebar :is(.tab-close, .tab-pin, .sidebar-label, .sidebar-count) { display: none; }
+  html body .sidebar :is(.tab-group-name, .workspace-chip span) { display: none; }
+  html body .sidebar .tab-group > button { padding: 0; width: 100%; justify-content: center; gap: 3px; }
   html body .sidebar .sidebar-head { justify-content: center; padding: 4px 0; }
   html body .sidebar .sidebar-head .sidebar-add { margin-left: 0; }
   html body .sidebar .tab { justify-content: center; padding: 0; min-height: 44px; }
@@ -2161,7 +2164,10 @@ form.bookmark-edit-main .bookmark-edit-actions { grid-column: 3; grid-row: 1; }
 
 /* Sidebar: collapse to icons (same rail as narrow windows) and a drag edge */
 html body .browser .sidebar.rail { width: 52px; min-width: 52px; max-width: 52px; padding: 4px; }
-html body .sidebar.rail :is(.tab-label, .tab-close, .tab-pin, .sidebar-label, .sidebar-count) { display: none; }
+html body .sidebar.rail .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* still read aloud */
+html body .sidebar.rail :is(.tab-close, .tab-pin, .sidebar-label, .sidebar-count) { display: none; }
+html body .sidebar.rail .tab-group-name { display: none; }
+html body .sidebar.rail .tab-group > button { padding: 0; width: 100%; justify-content: center; gap: 3px; }
 html body .sidebar.rail .sidebar-head { justify-content: center; padding: 4px 0; }
 html body .sidebar.rail .sidebar-head .sidebar-add { margin-left: 0; }
 html body .sidebar.rail .tab { justify-content: center; padding: 0; min-height: 44px; }
@@ -2209,5 +2215,5 @@ html body .workspace-chip:hover{background:color-mix(in srgb, currentColor 14%, 
 .workspace-chip:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .workspace-chip svg{flex:none}
 .workspace-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sidebar.rail .workspace-chip{padding:0 9px}.sidebar.rail .workspace-chip span{display:none}
+html body .sidebar.rail .workspace-chip{padding:0 9px}.sidebar.rail .workspace-chip span{display:none}
 .more-popover .tab-group-input{--group:var(--accent)}

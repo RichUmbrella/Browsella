@@ -130,14 +130,20 @@ pub fn load(profile: &Path) -> (Contents, Store) {
     let path = profile.join(FILE);
     let legacy = profile.join(LEGACY);
     let id = keyring_id(profile);
-    let existing = std::fs::read(&path).ok();
+    let existing = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        // There, but unreadable right now: never start a new one over it.
+        Err(_) => return (Contents::default(), Store::SessionOnly { reason: "keyring-locked" }),
+    };
     let (mut contents, store) = match (existing, keyring_lookup(&id).and_then(|raw| key_from(&raw))) {
         (Some(bytes), Some(key)) => match open(&key, &bytes) {
             Some(contents) => (contents, Store::Sealed { path: path.clone(), key }),
             None => {
-                // Damaged, or a key from elsewhere: keep the file, start again beside it.
-                let _ = std::fs::rename(&path, profile.join("passwords.vault.bad"));
-                (Contents::default(), Store::Sealed { path: path.clone(), key })
+                // Damaged, or a key from elsewhere: keep the file (and any kept before), start again beside it.
+                let kept = (0..100).map(|n| profile.join(format!("passwords.vault.bad{}", if n == 0 { String::new() } else { n.to_string() }))).find(|to| !to.exists());
+                if kept.is_some_and(|to| std::fs::rename(&path, to).is_ok()) { (Contents::default(), Store::Sealed { path: path.clone(), key }) }
+                else { (Contents::default(), Store::SessionOnly { reason: "keyring-locked" }) }
             }
         },
         // The vault is there but its key isn't reachable (locked or no keyring): never overwrite it.

@@ -305,6 +305,9 @@ fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32,
     let scale = peek(|slot| slot.as_ref().map(|shell| shell.ui_scale())).unwrap_or(1.1);
     // A pop-up opened from a pop-up belongs to the same tab.
     let opener = POPUP_ADDRESSES.with_borrow(|all| all.iter().find(|e| e.popup.browser().is_some_and(|b| b.identifier() == opener)).map(|e| e.opener)).unwrap_or(opener);
+    // One opened from an extension's pop-up belongs to the tab on screen.
+    let is_tab = peek(|slot| slot.as_ref().map(|shell| shell.tab_index(opener).is_some())).unwrap_or(true);
+    let opener = if is_tab { opener } else { asks::ACTIVE_TAB.load(Ordering::Relaxed) };
     // The header view is the card: its header on top, a frame around the page, which is added
     // after it and so drawn above it. Not activatable: the page keeps the keyboard.
     let bar = chrome_view(POPUP_BAR, PopupBarClient::new(popup.clone()));
@@ -317,12 +320,13 @@ fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32,
     Some(())
 }
 
-/// Centres each pop-up card in the page area; only the active tab's are shown.
+/// Centres each pop-up card in the page area; only those of tabs on screen are shown.
 /// `raise` re-shows them over tabs a relayout re-showed (which takes focus: only then).
 fn place_popup_cards(window: &Window, raise: bool) {
     let size = window.size();
     let top = HEADER_HEIGHT.load(Ordering::Relaxed).clamp(0, size.height);
     let active = asks::ACTIVE_TAB.load(Ordering::Relaxed);
+    let split = asks::SPLIT_TAB.load(Ordering::Relaxed);
     let placed = POPUP_ADDRESSES.with(|cell| cell.try_borrow().is_ok_and(|all| {
         for entry in all.iter() {
             let (strip, frame) = ((44.0 * entry.scale).round() as i32, (6.0 * entry.scale).round() as i32);
@@ -331,7 +335,7 @@ fn place_popup_cards(window: &Window, raise: bool) {
             let (x, y) = ((size.width - w) / 2, top + (size.height - top - h) / 2);
             entry.overlay.set_bounds(Some(&Rect { x, y, width: w, height: h }));
             entry.page.set_bounds(Some(&Rect { x: x + frame, y: y + strip, width: w - 2 * frame, height: h - strip - frame }));
-            let shown = (entry.opener == active) as i32;
+            let shown = (entry.opener == active || entry.opener == split) as i32;
             if raise || entry.shown.replace(shown) != shown {
                 entry.overlay.set_visible(shown);
                 entry.page.set_visible(shown);
@@ -480,7 +484,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             if asks::kind().as_ref() == Some(&kind) && shell.set_popover(Some(kind)).is_none() { asks::cancel(); }
         }
         Pending::AskGone(tab) => {
-            if asks::tab() == Some(tab) { let _ = shell.set_popover(None); }
+            if asks::tab() == Some(tab) && !asks::saving_password() { let _ = shell.set_popover(None); }
         }
         Pending::DesktopLaunch(urls) => {
             // The launcher starts a second process even if this profile is
@@ -567,6 +571,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             if asks::leaving() { return; }
             if index != shell.active {
                 shell.active = index;
+                shell.tabs_dirty.set(true);
                 shell.remember_tab(id);
                 shell.show_active();
             }
@@ -1964,7 +1969,7 @@ struct Shell {
     workspace: std::cell::Cell<u32>,
     mru: Vec<i32>,
     /// Recently closed web tabs: (url, index, pinned).
-    closed_tabs: Vec<(String, usize, bool)>,
+    closed_tabs: Vec<(String, usize, bool, u32)>,
     /// Tab id -> id of the tab whose link opened it.
     openers: BTreeMap<i32, i32>,
     extensions: Vec<String>,
@@ -1998,7 +2003,7 @@ struct Shell {
     /// Origins where the user said "Never for this site".
     never_save: Vec<String>,
     /// A sign-in waiting for the save card's answer: (tab, login, when).
-    pending_login: Option<(i32, session::StoredPassword, std::time::Instant)>,
+    pending_login: Option<(i32, session::StoredPassword)>,
     /// Where saved passwords go; None until the vault has opened (or in private windows).
     vault: Option<vault::Store>,
     zoom_by_origin: std::collections::BTreeMap<String, i32>,
@@ -2163,8 +2168,13 @@ impl Shell {
             self.chrome_event("close-tab-menu");
         }
         let active = self.tabs.get(self.active)?.browser()?;
-        if asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier() { place_popup_cards(&self.window, false); }
+        let split = self.split_shown().unwrap_or(-1);
+        if (asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier())
+            | (asks::SPLIT_TAB.swap(split, Ordering::Relaxed) != split) { place_popup_cards(&self.window, false); }
         if asks::tab().is_some_and(|tab| tab != active.identifier()) { let _ = self.set_popover(None); }
+        // A restored tab still opening has its address nowhere else: Stop and Reload keep it.
+        if matches!(command, Command::Reload) && wake_again(&active) { return self.state(); }
+        if matches!(command, Command::Stop) { doze(active.identifier()); }
         if matches!(command, Command::Stop | Command::Back | Command::Forward | Command::Reload) { url_arrived(active.identifier()); }
         if matches!(command, Command::Navigate { .. } | Command::Stop | Command::Back | Command::Forward | Command::Reload)
             && self.startup_link.as_ref().and_then(|(tab, _)| tab.browser()).is_some_and(|b| b.identifier() == active.identifier()) {
@@ -2268,6 +2278,7 @@ impl Shell {
                 let at = self.workspaces.iter().position(|w| w.id == id)?;
                 self.workspaces.remove(at);
                 self.tab_workspace.retain(|_, space| *space != id);
+                for closed in &mut self.closed_tabs { if closed.3 == id { closed.3 = 0; } }
                 self.unsaved = true;
                 self.tabs_dirty.set(true);
                 self.show_active();
@@ -2383,6 +2394,8 @@ impl Shell {
             Command::Resize { .. } => return None,
             // Only an answer closes an open card: a menu it replaced reports its own close late.
             Command::Popover { kind: None } if asks::kind().is_some() => {}
+            // A tab's hover card never replaces a question or an extension's pop-up.
+            Command::Popover { kind: Some(kind) } if kind.starts_with("tabpreview:") && (asks::kind().is_some() || self.ext_popup.is_some()) => {}
             Command::Popover { kind } => { self.set_popover(kind)?; }
             Command::Answer { id, ok, text, item } => {
                 asks::answer(id, ok.then_some(asks::Answer { text, item }))?;
@@ -2525,6 +2538,7 @@ impl Shell {
                 };
                 let next_id = mru[next_index];
                 self.active = find(next_id)?;
+                self.tabs_dirty.set(true);
                 self.show_active();
             }
             Command::Pin { id, pinned } => {
@@ -2583,8 +2597,10 @@ impl Shell {
                 self.bookmarks.swap(at, to);
             }
             Command::ReopenClosedTab => {
-                let (url, index, pinned) = self.closed_tabs.pop()?;
                 if self.tabs.len() >= 128 { return None; }
+                let (url, index, pinned, space) = self.closed_tabs.pop()?;
+                // Back in the workspace it was closed in, if that still exists.
+                if space == 0 || self.workspaces.iter().any(|w| w.id == space) { self.workspace.set(space); }
                 let pins = self.pinned_count();
                 let index = if pinned { index.min(pins) } else { index.clamp(pins, self.tabs.len()) };
                 let tab = view(&url, ContentClient::new(), RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
@@ -2598,7 +2614,7 @@ impl Shell {
                 self.tab_bg_colours.insert(index, std::cell::Cell::new(if url == START { current_start_bg() } else { 0xff444d59 }));
                 self.active = index;
                 if let Some(browser) = self.tabs[self.active].browser() {
-                    if pinned { self.pinned.insert(browser.identifier()); }
+                    if pinned { self.pinned.insert(browser.identifier()); } else { self.regroup_moved(browser.identifier()); }
                     self.remember_tab(browser.identifier());
                 }
                 self.tabs_dirty.set(true);
@@ -2614,7 +2630,7 @@ impl Shell {
                 if !self.pinned.contains(&id) { leave::close_tab(&self.tabs[self.active].browser()?); return self.state(); }
                 // Pinned tabs are kept: go to the first other tab instead.
                 let next = (0..self.tabs.len()).find(|&i| self.workspace_at(i) == self.workspace.get() && self.tabs[i].browser().is_some_and(|b| !self.pinned.contains(&b.identifier())));
-                match next { Some(index) => { self.active = index; self.show_active(); } None => { self.dispatch(Command::NewTab); } }
+                match next { Some(index) => { self.active = index; self.tabs_dirty.set(true); self.show_active(); } None => { self.dispatch(Command::NewTab); } }
             }
             Command::NewGroup { id } => { find(id)?; self.new_group(id)?; }
             Command::SetGroup { id, group } => { find(id)?; self.set_group(id, group); }
@@ -2819,7 +2835,7 @@ impl Shell {
             Command::Restart => {
                 if !leave::window_may_close(&self.tabs, leave::Closing::Restart) { return Some(r#"{"ok":true}"#.into()); }
                 self.save_session(true);
-                self.session_path.as_ref()?;
+                if self.session_path.is_none() { leave::stay(); return None; }
                 // The running AppImage's mount disappears on exit. Start the
                 // replacement from the stable package on disk.
                 let exe = std::env::var_os("APPIMAGE").map(PathBuf::from)
@@ -2835,10 +2851,10 @@ impl Shell {
                         cmd.arg(arg);
                     }
                 }
-                cmd.stdin(std::process::Stdio::null())
+                if cmd.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .spawn().ok()?;
+                    .spawn().is_err() { leave::stay(); return None; }
                 post_task(ThreadId::UI, Some(&mut PerformWindowAction::new(self.window.clone(), WindowAction::Close)));
                 return Some(r#"{"ok":true}"#.into());
             }
@@ -2896,6 +2912,7 @@ impl Shell {
                 // Tabs are overlays, not panel children: the visual swap is
                 // purely split_left/active feeding layout geometry below.
                 self.active = partner_idx;
+                self.tabs_dirty.set(true);
                 self.split_id = Some(active_id);
                 self.split_left = Some(partner_id);
                 self.show_active();

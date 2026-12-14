@@ -74,9 +74,9 @@ impl Shell {
             while right && self.group_of_index(edge + 1) == Some(other) { edge += 1; }
             while !right && edge > 0 && self.group_of_index(edge - 1) == Some(other) { edge -= 1; }
         }
-        let start = if right { edge + 1 - members.len() } else { edge.max(self.pinned_count()) };
+        let start = edge.max(self.pinned_count());
         for (offset, id) in members.iter().enumerate() {
-            if let Some(from) = find_after(&self.tabs, *id) { self.move_tab(from, start + offset); }
+            if let Some(from) = find_after(&self.tabs, *id) { self.move_tab(from, member_target(right, edge, start, offset)); }
         }
     }
 
@@ -103,5 +103,28 @@ impl Shell {
         let used: std::collections::BTreeSet<u32> = self.tab_group.values().copied().collect();
         self.groups.retain(|g| used.contains(&g.id));
         if before != (self.tab_group.len(), self.groups.len()) { self.tabs_dirty.set(true); }
+    }
+}
+
+/// Where a group's member number `offset` goes. Moving right, each one leaves its place and lands
+/// on `edge`, which pushes those before it left; moving left, they line up from `start`.
+fn member_target(right: bool, edge: usize, start: usize, offset: usize) -> usize { if right { edge } else { start + offset } }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_moved_group_stays_together() {
+        let moved = |tabs: &str, right: bool, edge: usize| {
+            let mut tabs: Vec<char> = tabs.chars().collect();
+            for (offset, member) in ['a', 'b'].into_iter().enumerate() {
+                let from = tabs.iter().position(|t| *t == member).unwrap();
+                let tab = tabs.remove(from);
+                tabs.insert(super::member_target(right, edge, edge, offset), tab);
+            }
+            tabs.into_iter().collect::<String>()
+        };
+        assert_eq!(moved("abx", true, 2), "xab");
+        assert_eq!(moved("abxy", true, 3), "xyab");
+        assert_eq!(moved("xyab", false, 1), "xaby");
     }
 }

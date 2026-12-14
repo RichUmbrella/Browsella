@@ -52,6 +52,19 @@ pub(super) fn tab_url(browser: &Browser) -> Option<String> {
         .or_else(|| Some(CefString::from(&browser.main_frame()?.url()).to_string()))
 }
 
+/// Stop on a restored tab that is still opening: it sleeps again, keeping its address.
+pub(super) fn doze(id: i32) {
+    AWAITED.with_borrow_mut(|all| { if let Some((kind, ..)) = all.get_mut(&id) { if *kind == Await::Waking { *kind = Await::Asleep; } } });
+}
+
+/// Reload on a restored tab whose page hasn't arrived: starts it again. False for any other tab.
+pub(super) fn wake_again(browser: &Browser) -> bool {
+    doze(browser.identifier());
+    let asleep = AWAITED.with_borrow(|all| all.get(&browser.identifier()).is_some_and(|(kind, ..)| *kind == Await::Asleep));
+    if asleep { wake(browser); }
+    asleep
+}
+
 fn wake(browser: &Browser) {
     let url = AWAITED.with_borrow_mut(|all| {
         let (kind, url, _) = all.get_mut(&browser.identifier()).filter(|(kind, ..)| *kind == Await::Asleep)?;
@@ -169,7 +182,7 @@ impl Shell {
         network_blocker::clear_blocked(id);
         if let Some(url) = tab_url(&browser) {
             if web_url(&url).is_some() {
-                self.closed_tabs.push((url, index, self.pinned.contains(&id)));
+                self.closed_tabs.push((url, index, self.pinned.contains(&id), self.tab_workspace.get(&id).copied().unwrap_or(0)));
                 if self.closed_tabs.len() > 25 {
                     let excess = self.closed_tabs.len() - 25;
                     self.closed_tabs.drain(0..excess);

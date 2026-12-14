@@ -76,6 +76,9 @@ pub fn window_may_close(tabs: &[BrowserView], closing: Closing) -> bool {
     !asked
 }
 
+/// The window stays open after all (a restart failed): ask again next time.
+pub fn stay() { STATE.with_borrow_mut(|s| s.window_ok = false); }
+
 fn answered(id: i32, message: i32, dirty: bool) {
     let Some((closing, last)) = STATE.with_borrow_mut(|s| {
         let closing = s.probes.remove(&(id, message))?;

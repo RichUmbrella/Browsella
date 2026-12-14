@@ -19,7 +19,7 @@ wrap_task! {
                 let login = &self.login;
                 if shell.never_save.contains(&login.origin) { return None; }
                 if shell.passwords.iter().any(|p| p.origin == login.origin && p.username == login.username && p.password == login.password) { return None; }
-                shell.pending_login = Some((self.tab, login.clone(), std::time::Instant::now()));
+                shell.pending_login = Some((self.tab, login.clone()));
                 Some(())
             });
             // After the sign-in had a moment to land (and its page to load).
@@ -32,11 +32,13 @@ wrap_task! {
     struct OfferSave { tab: i32 }
     impl Task {
         fn execute(&self) {
-            let offer = SHELL.with_borrow(|slot| {
-                let (tab, login, _) = slot.as_ref()?.pending_login.as_ref()?;
-                (*tab == self.tab).then(|| (site_of(&login.origin), login.username.clone()))
+            // The card keeps the login it names: a later sign-in can't swap it.
+            let offer = SHELL.with_borrow_mut(|slot| {
+                let shell = slot.as_mut()?;
+                let (_, login) = shell.pending_login.take_if(|(tab, _)| *tab == self.tab)?;
+                Some((login, shell.vault.as_ref()?.label()))
             });
-            if let Some((site, username)) = offer { asks::save_password(self.tab, &site, &username); }
+            if let Some((login, stored)) = offer { asks::save_password(self.tab, &site_of(&login.origin), login, stored); }
         }
     }
 }
@@ -44,11 +46,9 @@ wrap_task! {
 fn site_of(origin: &str) -> String { url::Url::parse(origin).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| origin.into()) }
 
 /// The user's answer to the save card: 1 save, 2 never for this site, anything else not now.
-pub fn decided(tab: i32, item: Option<i32>) {
+pub fn decided(login: session::StoredPassword, item: Option<i32>) {
     SHELL.with_borrow_mut(|slot| {
         let Some(shell) = slot.as_mut() else { return };
-        let Some((pending_tab, login, at)) = shell.pending_login.take() else { return };
-        if pending_tab != tab || at.elapsed() > std::time::Duration::from_secs(600) { return; }
         match item {
             Some(1) => { vault::merge(&mut shell.passwords, vec![login]); }
             Some(2) => { if !shell.never_save.contains(&login.origin) && shell.never_save.len() < 1000 { shell.never_save.push(login.origin); } }
@@ -110,10 +110,13 @@ fn login_fields(body: &[u8]) -> Option<(String, String)> {
     let passwords: Vec<&(String, String)> = fields.iter().filter(|(key, _)| { let k = lower(key); (k.contains("pass") || k == "pwd") && !k.contains("passkey") }).collect();
     let [(_, password)] = passwords[..] else { return None };
     if password.is_empty() || password.len() > 1024 { return None; }
-    let username = fields.iter().find(|(key, value)| {
+    // Best match first: a JSON body's keys come sorted, so `clientName` would hide `email`.
+    let named = |exact: bool, words: &[&str]| words.iter().find_map(|w| fields.iter().find(|(key, value)| {
         let k = lower(key);
-        !value.is_empty() && !k.contains("remember") && ["user", "email", "login", "account", "identifier", "name"].iter().any(|w| k.contains(w))
-    }).map(|(_, value)| value.chars().take(512).collect()).unwrap_or_default();
+        !value.is_empty() && !k.contains("remember") && if exact { k == *w } else { k.contains(w) }
+    }));
+    let username = named(true, &["username", "email", "user", "login", "identifier", "log", "account"])
+        .or_else(|| named(false, &["user", "email", "login", "identifier", "account", "name"])).map(|(_, value)| value.chars().take(512).collect()).unwrap_or_default();
     Some((username, password.clone()))
 }
 
@@ -180,6 +183,8 @@ mod tests {
     fn finds_sign_ins_but_not_sign_ups() {
         assert_eq!(login_fields(b"username=me%40a.test&password=s3cret&remember=on"), Some(("me@a.test".into(), "s3cret".into())));
         assert_eq!(login_fields(br#"{"user":{"email":"me@a.test","password":"s3cret"}}"#), Some(("me@a.test".into(), "s3cret".into())));
+        assert_eq!(login_fields(br#"{"clientName":"web","email":"me@a.test","password":"p"}"#), Some(("me@a.test".into(), "p".into())));
+        assert_eq!(login_fields(b"log=me&pwd=x&wp-submit=Log+In"), Some(("me".into(), "x".into())));
         assert_eq!(login_fields(b"pwd=x"), Some((String::new(), "x".into())));
         assert_eq!(login_fields(b"email=a&password=x&password_confirm=x"), None);
         assert_eq!(login_fields(b"q=search&page=2"), None);

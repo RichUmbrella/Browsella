@@ -71,7 +71,7 @@ export function GlassSelect<T extends string | number>({value, options, onChange
         const move = {ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1}[event.key];
         if (move !== undefined) { event.preventDefault(); items[Math.max(0, Math.min(items.length - 1, move))]?.focus(); }
         else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
-        else if (event.key === 'Tab') close(false);
+        else if (event.key === 'Tab') close(true); // Tab then goes on from the button
       }}>
       {options.map(option => <button key={String(option.value)} type="button" role="option" aria-selected={option.value === value}
         onClick={() => choose(option.value)}>
