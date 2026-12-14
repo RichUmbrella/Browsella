@@ -717,3 +717,20 @@ test('a copied password leaves the clipboard after 30 s, but newer copies stay',
   await page.clock.runFor(31_000);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('something else');
 });
+
+test('website sign-in card: username has the keyboard, Sign in sends both, Escape cancels', async ({page}) => {
+  await popoverSurface(page);
+  await page.goto('/?ask=signin#ask:1');
+  const card = page.getByRole('dialog', {name: 'Sign in to intranet.example'});
+  await expect(card).toContainText('intranet.example asks for a username and password for “Staff area”.');
+  const username = card.getByRole('textbox', {name: 'Username'});
+  await expect(username).toBeFocused();
+  await username.fill('diver');
+  await card.getByLabel('Password').fill('kelp-forest-9');
+  await card.getByRole('button', {name: 'Sign in'}).click();
+  await expect(page.locator('html')).toHaveAttribute('data-answered', 'diver:kelp-forest-9');
+  await expect(card.getByLabel('Password')).toHaveValue('');
+  await page.reload();
+  await page.getByRole('dialog', {name: 'Sign in to intranet.example'}).getByRole('textbox', {name: 'Username'}).press('Escape');
+  await expect(page.locator('html')).toHaveAttribute('data-answered', 'cancel');
+});

@@ -28,6 +28,8 @@ export type SitePermissionKind = keyof typeof SITE_PERMISSIONS | keyof typeof SI
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
   | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'hung' }
+  /** A site or proxy asks for a username and password (HTTP authentication). */
+  | { type: 'signIn'; site: string; realm: string | null; proxy: boolean }
   /** A page wants to open a link in another app (mailto: and the like): ok with item 1 opens it. */
   | { type: 'external'; site: string; scheme: string; app?: string }
   | { type: 'savePassword'; site: string; username: string; stored?: string }
@@ -212,7 +214,8 @@ export type BrowserCommand =
   | { type: 'navigate'; input: string }
   | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number; sidebarRight?: boolean }
   | { type: 'popover'; kind: PopoverKind | null }
-  | { type: 'answer'; id: number; ok: boolean; text: string; item: number }
+  /** `secret`: the password typed on a sign-in card; nothing else sends one. */
+  | { type: 'answer'; id: number; ok: boolean; text: string; item: number; secret?: string }
   | { type: 'popoverSize'; width: number; height: number }
   | { type: 'popoverGone' }
   | { type: 'popoverPlace'; x: number; width: number; y?: number }

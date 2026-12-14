@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Button, Glass, Input } from 'glisse';
 import { KeyRound } from 'lucide-react';
 import type { Ask, BrowserBridge } from './bridge';
@@ -91,6 +91,7 @@ export function AskCard({ask, closing, bridge, focus}: {
       </form>
     </div>
   </Glass>;
+  if (ask.type === 'signIn') return <SignInCard ask={ask} card={card} body={body} bridge={bridge} />;
   if (ask.type === 'hung') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
     aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
     onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
@@ -121,6 +122,32 @@ export function AskCard({ask, closing, bridge, focus}: {
         <div className="actions">
           {ask.type !== 'alert' && <Button type="button" onClick={() => answer(false)}>{ask.type === 'leave' || ask.type === 'reload' ? 'Stay' : 'Cancel'}</Button>}
           <Button type="submit" variant="filled">{downloads ? 'Close' : PAGE_DIALOG[ask.type]}</Button>
+        </div>
+      </form>
+    </div>
+  </Glass>;
+}
+
+/** HTTP authentication: the password stays in this card's state until it's sent, then the field is cleared. */
+function SignInCard({ask, card, body, bridge}: {ask: Extract<Ask, {type: 'signIn'}>; card: string; body: RefObject<HTMLDivElement | null>; bridge: BrowserBridge}) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const send = (ok: boolean) => {
+    bridge.dispatch({type: 'answer', id: ask.id, ok, text: ok ? username : '', item: 0, ...(ok ? {secret: password} : {})});
+    setPassword('');
+  };
+  return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="dialog"
+    aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); send(false); } }}>
+    <div ref={body}>
+      <form onSubmit={event => { event.preventDefault(); send(true); }}>
+        <strong id="page-dialog-title">Sign in to {ask.proxy ? 'the proxy' : ask.site}</strong>
+        <p id="page-dialog-text">{ask.proxy ? `The proxy ${ask.site}` : ask.site} asks for a username and password{ask.realm ? ` for “${ask.realm}”` : ''}.{ask.site.startsWith('http://') ? ' This connection is not secure.' : ''}</p>
+        <Input aria-label="Username" value={username} onValueChange={setUsername} autoComplete="username" maxLength={512} />
+        <Input aria-label="Password" type="password" value={password} onValueChange={setPassword} autoComplete="current-password" maxLength={1024} />
+        <div className="actions">
+          <Button type="button" onClick={() => send(false)}>Cancel</Button>
+          <Button type="submit" variant="filled">Sign in</Button>
         </div>
       </form>
     </div>

@@ -66,7 +66,8 @@ export function createMockBridge(): BrowserBridge {
     // ?fillask: the fill offer for the saved logins (local tests only; the pop-up layer draws it).
     ask: fillOffer ? {id: 1, type: 'fillPassword', site: 'fieldnotes.example', usernames: logins.map(l => l.username)}
       // ?ask=external: that card, for tests.
-      : askParam === 'external' ? {id: 1, type: 'external', site: 'fieldnotes.example', scheme: 'mailto', app: 'Mail'} : undefined,
+      : askParam === 'external' ? {id: 1, type: 'external', site: 'fieldnotes.example', scheme: 'mailto', app: 'Mail'}
+      : askParam === 'signin' ? {id: 1, type: 'signIn', site: 'intranet.example', realm: 'Staff area', proxy: false} : undefined,
     // ?ask=permission: a camera request waiting in the toolbar.
     permission: askParam === 'permission' ? {id: 'p1', origin: 'https://one.example', kind: 'camera'} : null,
   });
@@ -83,7 +84,7 @@ export function createMockBridge(): BrowserBridge {
       const tab = active();
       switch (command.type) {
         case 'answer':
-          if (askParam && command.id === 1) { document.documentElement.dataset.answered = command.ok ? `open ${command.item}` : 'cancel'; askParam = null; }
+          if (askParam && command.id === 1) { document.documentElement.dataset.answered = command.ok ? (askParam === 'signin' ? `${command.text}:${command.secret}` : `open ${command.item}`) : 'cancel'; askParam = null; }
           if (fillOffer && command.id === 1) {
             // What was chosen, for tests: a username, or "not now".
             document.documentElement.dataset.filled = command.ok && command.item > 0 ? logins[command.item - 1]?.username ?? '' : 'not now';
