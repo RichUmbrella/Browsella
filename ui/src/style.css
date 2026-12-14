@@ -2255,3 +2255,15 @@ html body .sidebar.rail .workspace-chip{padding:0 9px}.sidebar.rail .workspace-c
 .fill-login:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .password-add{margin-top:14px}
 .password-add h3{margin:0 0 8px;font-size:13px;font-weight:600}
+/* Glitch pass: an error inside the edit row takes a line of its own; long usernames end in "…"; one rounded focus ring on Glisse inputs */
+.password-edit>[role="alert"]{grid-column:1/-1;order:9}
+.save-password-login span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.save-password-login span:last-child{flex:none}
+.lg-input input:focus-visible{box-shadow:none}
+.save-password>div{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.fill-login{min-width:0}
+.fill-logins{margin:0}
+.glass-select-list{border-radius:var(--r-card)}
+.tab-preview{border-radius:var(--r-card)}
+.perf-page{display:flex;flex-direction:column;gap:var(--sp-3)}
+.password-value.masked{text-overflow:clip}

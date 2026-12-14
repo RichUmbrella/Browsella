@@ -142,14 +142,15 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
       <h3>Add a login</h3>
       <div className="password-edit">
         <Input size="sm" aria-label="Website" placeholder="example.com" value={adding.site} maxLength={2048} autoComplete="off"
-          aria-invalid={addError && !typedSite(adding.site) ? true : undefined} onValueChange={site => { setAddError(''); setAdding(a => ({...a, site})); }} />
-        <Input size="sm" aria-label="Username" placeholder="Username or email" value={adding.username} maxLength={512} autoComplete="off"
+          aria-invalid={addError && !typedSite(adding.site) ? true : undefined} aria-describedby={addError ? 'password-add-error' : undefined} onValueChange={site => { setAddError(''); setAdding(a => ({...a, site})); }} />
+        <Input size="sm" aria-label="Username" placeholder="Username" value={adding.username} maxLength={512} autoComplete="off"
+          aria-invalid={addError.startsWith('This site') || undefined} aria-describedby={addError ? 'password-add-error' : undefined}
           onValueChange={username => { setAddError(''); setAdding(a => ({...a, username})); }} />
         <Input size="sm" aria-label="Password" type="password" placeholder="Password" value={adding.password} maxLength={1024} autoComplete="new-password"
           onValueChange={password => { setAddError(''); setAdding(a => ({...a, password})); }} />
         <Button size="sm" type="submit" variant="filled">Add</Button>
       </div>
-      {addError && <p className="settings-note" role="alert">{addError}</p>}
+      {addError && <p id="password-add-error" className="settings-note" role="alert">{addError}</p>}
     </form>}
     {(browser.neverSave?.length ?? 0) > 0 && <>
       <h3 className="password-never-title">Never saved for</h3>
