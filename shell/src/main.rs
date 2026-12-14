@@ -884,6 +884,11 @@ wrap_render_process_handler! {
             self.router.on_context_released(b.cloned(), f.cloned(), c.cloned());
         }
         fn on_process_message_received(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, source: ProcessId, m: Option<&mut ProcessMessage>) -> i32 {
+            if let Some(message) = m.as_deref().filter(|m| source == ProcessId::BROWSER && CefString::from(&m.name()).to_string() == network_blocker::ALLOWED_MESSAGE) {
+                let list = message.argument_list().map(|args| CefString::from(&args.string(0)).to_string()).unwrap_or_default();
+                network_blocker::receive_allowed(&list);
+                return 1;
+            }
             self.router.on_process_message_received(b.cloned(), f.cloned(), Some(source), m.cloned()) as i32
         }
     }
@@ -1302,6 +1307,9 @@ enum Command {
     OpenDownload { id: u32 },
     RevealDownload { id: u32 },
     ClearDownloads,
+    /// Blocking off (`allowed`) or on for the active page's site.
+    SetBlockingAllowed { allowed: bool, #[serde(default, skip_serializing_if = "Option::is_none")] site: Option<String> },
+    SetCustomFilters { text: String },
     SetAskWhereToSave { enabled: bool },
     AddExtension { dir: String },
     RemoveExtension { dir: String },
@@ -2542,6 +2550,16 @@ impl Shell {
             Command::ClearDownloads => {
                 content_requests::clear_downloads();
             }
+            Command::SetBlockingAllowed { allowed, site } => {
+                let site = match site { Some(site) => site, None => {
+                    let url = CefString::from(&self.tabs.get(self.active)?.browser()?.main_frame()?.url()).to_string();
+                    url::Url::parse(&url).ok()?.host_str()?.to_owned()
+                } };
+                network_blocker::set_allowed(&site, allowed).ok()?;
+                network_blocker::announce_allowed(self.tabs.iter().filter_map(|t| t.browser()?.main_frame()));
+                if let Some(browser) = self.tabs.get(self.active).and_then(|t| t.browser()) { browser.reload(); }
+            }
+            Command::SetCustomFilters { text } => { network_blocker::set_custom_filters(&text).ok()?; }
             Command::SetAskWhereToSave { enabled } => { content_requests::set_ask_where(enabled).ok()?; }
             Command::AddExtension { dir } => {
                 let path = PathBuf::from(dir.trim());

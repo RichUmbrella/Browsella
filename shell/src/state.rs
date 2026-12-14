@@ -42,7 +42,7 @@ impl Shell {
     /// the state carries only this and the toolbar asks for them when it differs.
     fn lists_rev(&mut self) -> String {
         let mut hasher = DefaultHasher::new();
-        (&self.history, &self.bookmarks, &self.start_shortcuts).hash(&mut hasher);
+        (&self.history, &self.bookmarks, &self.start_shortcuts, network_blocker::custom_filters(), network_blocker::allowed_sites()).hash(&mut hasher);
         for (dir, meta) in &self.ext_meta_cache { (dir, &meta.version, &meta.name).hash(&mut hasher); }
         (&self.disabled_extensions, &self.unapproved_extensions, &self.loaded_extensions, &self.pinned_extensions).hash(&mut hasher);
         for source in self.cached_import_sources() { (source.id, source.bookmarks, source.history).hash(&mut hasher); }
@@ -64,7 +64,8 @@ impl Shell {
         }).collect();
         json!({"rev": self.lists_rev(), "history": self.history, "bookmarks": self.bookmarks, "extensions": extensions,
             "importSources": self.cached_import_sources().iter().map(|s| json!({"id": s.id, "label": s.label, "bookmarks": s.bookmarks, "history": s.history})).collect::<Vec<_>>(),
-            "startShortcuts": self.start_shortcuts}).to_string()
+            "startShortcuts": self.start_shortcuts,
+            "customFilters": network_blocker::custom_filters(), "blockingAllowedSites": network_blocker::allowed_sites()}).to_string()
     }
 
     pub(super) fn state(&mut self) -> Option<String> {
@@ -127,6 +128,8 @@ impl Shell {
             "importResult": self.import_result,
             "canReopenClosed": !self.closed_tabs.is_empty(), "groups": self.groups, "splitId": self.split_id, "isPrivate": self.private,
             "blockingEnabled": network_blocker::enabled(),
+            "blockingAllowedHere": active.main_frame().is_some_and(|f| network_blocker::allowed_on(&CefString::from(&f.url()).to_string())),
+            "blockedTotal": network_blocker::blocked(),
             "tabFreezeMinutes": tab_freezer::minutes(),
             "omni": {"query": self.omni_query, "open": self.omni_open, "index": self.omni_index},
             "blockedRequests": network_blocker::blocked_for(active.identifier()), "shortcuts": self.shortcuts,

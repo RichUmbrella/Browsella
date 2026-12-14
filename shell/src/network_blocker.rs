@@ -4,6 +4,13 @@ use cef::{rc::*, *};
 use std::{cell::OnceCell, fs, path::PathBuf, sync::{OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
 const NO_COSMETIC: &str = "browsella-no-cosmetic-filtering";
+const ALLOWED_SWITCH: &str = "browsella-blocking-allowed";
+pub const ALLOWED_MESSAGE: &str = "browsella-blocking-allowed";
+/// Sites (host names, without "www.") where the user turned blocking off. Browser process:
+/// loaded from the profile; renderer: from its launch switch, then updated by message.
+static ALLOWED: std::sync::RwLock<Option<std::collections::BTreeSet<String>>> = std::sync::RwLock::new(None);
+/// Bumped when the user's own filters change; the IO thread then takes the rebuilt rules.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 static SETTINGS: OnceLock<PathBuf> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static BLOCKED: AtomicU64 = AtomicU64::new(0);
@@ -12,10 +19,65 @@ static BLOCKED_BY: std::sync::Mutex<std::collections::BTreeMap<i32, u64>> = std:
 /// Profile filter lists, compiled from launch so the first page doesn't wait for them.
 /// `Blocker` can't cross threads, so the worker hands over its serialized rules (None: no profile lists).
 static EARLY: std::sync::Mutex<Option<std::thread::JoinHandle<Option<Vec<u8>>>>> = std::sync::Mutex::new(None);
-thread_local! { static ENGINE: OnceCell<Blocker> = const { OnceCell::new() }; }
+thread_local! {
+    static ENGINE: OnceCell<Blocker> = const { OnceCell::new() };
+    /// The browser's network engine on the IO thread, with the generation it was built for.
+    static NETWORK: std::cell::RefCell<Option<(u64, Blocker)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The site a host belongs to for the allow list: lower case, without a leading "www.".
+pub fn site_key(host: &str) -> String { host.trim_start_matches("www.").to_ascii_lowercase() }
+
+fn host_of(url: &str) -> Option<String> { url::Url::parse(url).ok()?.host_str().map(site_key) }
+
+/// Is blocking off on the site of `url` (that host or any host under it)?
+pub fn allowed_on(url: &str) -> bool {
+    let Some(host) = host_of(url) else { return false };
+    ALLOWED.read().ok().and_then(|set| set.as_ref().map(|set| set.iter().any(|site| host == *site || host.ends_with(&format!(".{site}"))))).unwrap_or(false)
+}
+
+pub fn allowed_sites() -> Vec<String> { ALLOWED.read().ok().and_then(|set| set.clone()).map(|set| set.into_iter().collect()).unwrap_or_default() }
+
+/// Turns blocking off (`allowed`) or back on for one site, and saves the list.
+pub fn set_allowed(site: &str, allowed: bool) -> std::io::Result<()> {
+    let site = site_key(site.trim());
+    if site.is_empty() || site.len() > 253 || !site.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':') {
+        return Err(std::io::Error::other("not a site"));
+    }
+    let list = {
+        let mut set = ALLOWED.write().map_err(|_| std::io::Error::other("lock"))?;
+        let set = set.get_or_insert_with(Default::default);
+        if allowed { if set.len() < 1000 { set.insert(site); } } else { set.remove(&site); }
+        set.iter().cloned().collect::<Vec<_>>().join("\n")
+    };
+    if let Some(profile) = SETTINGS.get() { fs::write(profile.join("blocking-allowed-sites.txt"), list)?; }
+    Ok(())
+}
+
+/// Renderer: the allow list sent by the browser process.
+pub fn receive_allowed(list: &str) {
+    if let Ok(mut set) = ALLOWED.write() { *set = Some(list.split(',').filter(|s| !s.is_empty()).map(Into::into).collect()); }
+}
+
+/// The user's own rules, always without uBlock's trusted permissions. Saving rebuilds in the background.
+static CUSTOM: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+pub fn custom_filters() -> String { CUSTOM.lock().map(|text| text.clone()).unwrap_or_default() }
+
+pub fn set_custom_filters(text: &str) -> std::io::Result<()> {
+    if text.len() > 1024 * 1024 { return Err(std::io::Error::other("too long")); }
+    let Some(profile) = SETTINGS.get() else { return Ok(()) };
+    fs::write(profile.join("custom-filters.txt"), text)?;
+    if let Ok(mut custom) = CUSTOM.lock() { *custom = text.to_owned(); }
+    if let Ok(mut early) = EARLY.lock() { *early = Some(std::thread::spawn(|| Some(build_engine().serialized_rules()))); }
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
 
 pub fn configure(profile: PathBuf) {
     ENABLED.store(!profile.join("native-blocking-disabled").is_file(), Ordering::Relaxed);
+    if let Ok(mut custom) = CUSTOM.lock() { *custom = fs::read_to_string(profile.join("custom-filters.txt")).unwrap_or_default(); }
+    let sites = fs::read_to_string(profile.join("blocking-allowed-sites.txt")).unwrap_or_default();
+    if let Ok(mut set) = ALLOWED.write() { *set = Some(sites.lines().map(site_key).filter(|s| !s.is_empty()).take(1000).collect()); }
     let _ = SETTINGS.set(profile);
     if enabled() { if let Ok(mut early) = EARLY.lock() { *early = Some(std::thread::spawn(|| profile_engine().map(|engine| engine.serialized_rules()))); } }
 }
@@ -67,20 +129,33 @@ fn profile_engine() -> Option<Blocker> {
         fs::read_to_string(path).ok().filter(|rules| !rules.trim().is_empty())
     });
     // Profile copies from scripts/update-filters.sh replace the bundled lists of the same trust.
-    let (community, ublock) = (read("network-filters.txt"), read("ublock-filters.txt"));
-    if community.is_none() && ublock.is_none() { return None; }
+    let (community, ublock, custom) = (read("network-filters.txt"), read("ublock-filters.txt"), read("custom-filters.txt"));
+    if community.is_none() && ublock.is_none() && custom.is_none() { return None; }
     let mut lists: Vec<(&str, bool)> = browsella_blocker::BUNDLED_LISTS.iter().copied()
         .filter(|(_, trusted)| if *trusted { ublock.is_none() } else { community.is_none() }).collect();
     lists.extend(community.as_deref().map(|rules| (rules, false)));
     lists.extend(ublock.as_deref().map(|rules| (rules, true)));
+    lists.extend(custom.as_deref().map(|rules| (rules, false)));
     Some(Blocker::from_lists(&lists))
 }
 
 /// Browser process: tells new renderers whether to apply cosmetic filters and scriptlets.
 // shortcut: renderers already running keep the setting they started with until they exit.
 pub fn child_process_launch(command_line: Option<&mut CommandLine>) {
-    if let Some(command_line) = command_line.filter(|_| !enabled()) {
-        command_line.append_switch(Some(&NO_COSMETIC.into()));
+    let Some(command_line) = command_line else { return };
+    if !enabled() { command_line.append_switch(Some(&NO_COSMETIC.into())); }
+    let sites = allowed_sites().join(",");
+    if !sites.is_empty() { command_line.append_switch_with_value(Some(&ALLOWED_SWITCH.into()), Some(&sites.as_str().into())); }
+}
+
+/// Browser process: running page processes learn a changed allow list (new ones get the switch).
+pub fn announce_allowed(frames: impl Iterator<Item = Frame>) {
+    let sites = allowed_sites().join(",");
+    for frame in frames {
+        if let Some(mut message) = process_message_create(Some(&ALLOWED_MESSAGE.into())) {
+            if let Some(args) = message.argument_list() { args.set_string(0, Some(&sites.as_str().into())); }
+            frame.send_process_message(ProcessId::RENDERER, Some(&mut message));
+        }
     }
 }
 
@@ -94,7 +169,12 @@ pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     let (Some(frame), Some(context)) = (frame, context) else { return };
     let url = CefString::from(&frame.url()).to_string();
     if !url.starts_with("https://") && !url.starts_with("http://") { return; }
-    if command_line_get_global().is_some_and(|line| line.has_switch(Some(&NO_COSMETIC.into())) != 0) { return; }
+    let line = command_line_get_global();
+    if line.as_ref().is_some_and(|line| line.has_switch(Some(&NO_COSMETIC.into())) != 0) { return; }
+    if ALLOWED.read().is_ok_and(|set| set.is_none()) {
+        receive_allowed(&line.map(|line| CefString::from(&line.switch_value(Some(&ALLOWED_SWITCH.into()))).to_string()).unwrap_or_default());
+    }
+    if allowed_on(&url) { return; }
     let cosmetic = ENGINE.with(|engine| engine.get_or_init(bundled_engine).cosmetic(&url));
     let css: String = cosmetic.hide_selectors.iter()
         .map(|selector| format!("{selector}{{display:none!important}}\n")).collect();
@@ -163,14 +243,20 @@ wrap_resource_request_handler! {
                 if let Some(browser) = b { clear_blocked(browser.identifier()); }
                 return ReturnValue::CONTINUE;
             }
-            if !enabled() { return ReturnValue::CONTINUE; }
+            // `top` is read when the request starts and can still be empty or the previous page,
+            // so the page's own requests also go by their initiator.
+            // shortcut: a frame of an allowed site embedded elsewhere is unblocked too.
+            if !enabled() || allowed_on(&self.top) || allowed_on(&self.initiator) { return ReturnValue::CONTINUE; }
             let url = CefString::from(&request.url()).to_string();
             if !url.starts_with("https://") && !url.starts_with("http://") {
                 return ReturnValue::CONTINUE;
             }
             let method = CefString::from(&request.method()).to_string();
-            let matches = ENGINE.with(|engine| engine.get_or_init(self::engine)
-                .matches(&url, &self.initiator, resource_type(kind), &method).unwrap_or(false));
+            let generation = GENERATION.load(Ordering::Relaxed);
+            let matches = NETWORK.with_borrow_mut(|slot| {
+                if slot.as_ref().is_none_or(|(built, _)| *built != generation) { *slot = Some((generation, self::engine())); }
+                slot.as_ref().is_some_and(|(_, engine)| engine.matches(&url, &self.initiator, resource_type(kind), &method).unwrap_or(false))
+            });
             if matches {
                 BLOCKED.fetch_add(1, Ordering::Relaxed);
                 let bid = b.as_ref().map(|browser| browser.identifier()).unwrap_or(-1);

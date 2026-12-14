@@ -1692,6 +1692,24 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <span className="setting-switch"><span className="setting-state">{(browser.blockingEnabled ?? true) ? 'On' : 'Off'}</span>
           <Switch aria-labelledby="native-blocking" checked={browser.blockingEnabled ?? true}
             onCheckedChange={enabled => bridge.dispatch({type: 'setBlocking', enabled})} /></span></div>
+        <p className="settings-note">{browser.blockedTotal ?? 0} {(browser.blockedTotal ?? 0) === 1 ? 'request' : 'requests'} blocked since Browsella started.</p>
+        {(browser.blockingAllowedSites?.length ?? 0) > 0 && <div className="setting-list" aria-label="Sites where blocking is off">
+          <span className="setting-list-title">Blocking is off on</span>
+          {browser.blockingAllowedSites!.map(site => <div key={site} className="setting">
+            <span>{site}</span>
+            <Button size="sm" aria-label={`Block on ${site} again`} onClick={() => bridge.dispatch({type: 'setBlockingAllowed', allowed: false, site})}>Block again</Button>
+          </div>)}
+        </div>}
+        <form className="setting-form custom-filters" onSubmit={event => {
+          event.preventDefault();
+          const text = (event.currentTarget.elements.namedItem('filters') as HTMLTextAreaElement).value;
+          bridge.dispatch({type: 'setCustomFilters', text});
+        }}>
+          <label htmlFor="custom-filters">My filters <span className="settings-note">(Adblock Plus / uBlock syntax, one per line; network rules only)</span></label>
+          <textarea id="custom-filters" name="filters" rows={4} spellCheck={false} maxLength={1048576}
+            key={browser.customFilters ?? ''} defaultValue={browser.customFilters ?? ''} placeholder={'||ads.example.com^\n@@||example.org/allowed.js'} />
+          <Button size="sm" type="submit">Save filters</Button>
+        </form>
         <div className="setting"><span>Clear browsing data (history &amp; cookies)</span>
           <Button size="sm" tint="var(--lg-destructive)" {...confirmAction('clear-data', 'Clear data', () => bridge.dispatch({type: 'clearBrowsingData'}))} /></div>
         <div className="setting"><span>Private browsing</span>
@@ -2291,6 +2309,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <p className="settings-note">{active.url}</p>
         <p className="settings-note">{active.url.startsWith('https://') ? 'Secure connection (HTTPS).' : active.url.startsWith('http://') ? 'Not secure (HTTP) — this site is served over plain HTTP.' : 'Internal or non-web page.'}</p>
         <p className="settings-note">{browser.blockedRequests ?? 0} {(browser.blockedRequests ?? 0) === 1 ? 'request' : 'requests'} blocked on this page.</p>
+        {(browser.blockingEnabled ?? true) && /^https?:\/\//.test(active.url) && <div className="setting">
+          <span id="site-blocking">Block ads and trackers on this site</span>
+          <Switch aria-labelledby="site-blocking" checked={!browser.blockingAllowedHere}
+            onCheckedChange={on => bridge.dispatch({type: 'setBlockingAllowed', allowed: !on})} />
+        </div>}
         {(/^https?:\/\//.test(active.url)) && <>
           {(['notifications', 'location', 'camera', 'microphone'] as const).map(kind => {
             const current = browser.sitePermissions?.[kind] ?? null;

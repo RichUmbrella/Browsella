@@ -97,6 +97,10 @@ export interface BrowserState {
   downloads?: readonly { id: number; name: string; url?: string; state: string; percent: number; isPdf?: boolean; hasPath?: boolean;
     received?: number; total?: number; /** bytes per second */ speed?: number; reason?: string | null }[];
   askWhereToSave?: boolean;
+  blockedTotal?: number;
+  blockingAllowedHere?: boolean;
+  blockingAllowedSites?: readonly string[];
+  customFilters?: string;
   downloadsDir?: string | null;
   importSources?: readonly {id: string; label: string; bookmarks: boolean; history: boolean}[];
   importResult?: string | null;
@@ -146,6 +150,8 @@ export type BrowserCommand =
   | { type: 'setSitePermission'; kind: SitePermissionKind; decision: 'allow' | 'deny' | null }
   | { type: 'setRestoreTabs'; enabled: boolean }
   | { type: 'setAskWhereToSave'; enabled: boolean }
+  | { type: 'setBlockingAllowed'; allowed: boolean; site?: string }
+  | { type: 'setCustomFilters'; text: string }
   | { type: 'setAutoUpdate'; enabled: boolean }
   | { type: 'navigate'; input: string }
   | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number }
