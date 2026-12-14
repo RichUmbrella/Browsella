@@ -1286,6 +1286,12 @@ enum Command {
     SetShortcuts { bindings: BTreeMap<String, String> },
     ToggleBookmark { url: String, title: Option<String> },
     RemoveBookmark { url: String },
+    /// Renames or refiles a bookmark where it stands.
+    EditBookmark { url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] folder: Option<String> },
+    /// Moves a bookmark one place up (-1) or down (1) among those in its folder.
+    MoveBookmark { url: String, by: i32 },
     ReopenClosedTab,
     DuplicateTab { id: i32 },
     /// Drag-reorder: move tab `id` to position `to` (clamped).
@@ -2466,12 +2472,29 @@ impl Shell {
                     } else {
                         label
                     };
-                    self.bookmarks.push(session::Bookmark { url: canonical, title: label });
+                    self.bookmarks.push(session::Bookmark { url: canonical, title: label, ..Default::default() });
                 }
             }
             Command::RemoveBookmark { url } => {
                 let target = url.trim();
                 self.bookmarks.retain(|b| b.url != target);
+            }
+            Command::EditBookmark { url, title, folder } => {
+                let clean = |text: &str, max: usize| -> String { text.trim().chars().filter(|c| !c.is_control()).take(max).collect() };
+                let bookmark = self.bookmarks.iter_mut().find(|b| b.url == url)?;
+                if let Some(title) = title.map(|t| clean(&t, 200)).filter(|t| !t.is_empty()) { bookmark.title = title; }
+                if let Some(folder) = folder { bookmark.folder = clean(&folder, 60); }
+            }
+            Command::MoveBookmark { url, by } => {
+                let at = self.bookmarks.iter().position(|b| b.url == url)?;
+                let folder = self.bookmarks[at].folder.clone();
+                let same = |b: &session::Bookmark| b.folder == folder;
+                let to = match by {
+                    -1 => self.bookmarks[..at].iter().rposition(same)?,
+                    1 => at + 1 + self.bookmarks[at + 1..].iter().position(same)?,
+                    _ => return None,
+                };
+                self.bookmarks.swap(at, to);
             }
             Command::ReopenClosedTab => {
                 let (url, index, pinned) = self.closed_tabs.pop()?;
@@ -2940,7 +2963,7 @@ impl Shell {
                     } else {
                         title.chars().take(60).collect()
                     };
-                    clean.push(session::Bookmark { url: canonical, title });
+                    clean.push(session::Bookmark { url: canonical, title, ..Default::default() });
                 }
                 publish_start_shortcuts(&clean);
                 self.start_shortcuts = clean;

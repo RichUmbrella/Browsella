@@ -361,3 +361,29 @@ test('Settings → Passwords lists names, reveals one password on request, edits
   await section.getByRole('button', {name: 'Delete?'}).click();
   await expect(section.getByText('No saved passwords yet.')).toBeVisible();
 });
+
+test('bookmarks: filing into a folder and renaming keep their place; moving reorders', async ({page}) => {
+  await page.goto('/');
+  const search = page.getByRole('combobox', {name: 'Smart Search'});
+  for (const site of ['one.example', 'two.example', 'three.example']) {
+    await search.fill(`https://${site}/`); await search.press('Enter');
+    await expect(page.getByRole('button', {name: 'Bookmark page'})).toBeVisible();
+    await page.keyboard.press('Control+d');
+  }
+  await page.getByRole('button', {name: 'Show bookmarks'}).click();
+  await page.getByRole('button', {name: 'Show all'}).click();
+  const region = page.locator('body');
+  const titles = (folder: string) => page.getByRole('region', {name: folder}).locator('.page-row-title');
+  await expect(titles('Not in a folder')).toHaveCount(3);
+  const [a, , c] = await titles('Not in a folder').allTextContents();
+  await region.getByRole('button', {name: 'Edit'}).nth(1).click();
+  await region.getByRole('textbox', {name: 'Bookmark title'}).fill('Second site');
+  await region.getByRole('textbox', {name: 'Bookmark title'}).press('Enter');
+  await expect(titles('Not in a folder')).toHaveText([a, 'Second site', c]);
+  await region.getByRole('button', {name: 'Edit'}).first().click();
+  await region.getByRole('combobox', {name: 'Folder'}).fill('Reading');
+  await region.getByRole('button', {name: 'Save'}).click();
+  await expect(titles('Reading')).toHaveText([a]);
+  await region.getByRole('button', {name: /^Move .* down$/}).first().click();
+  await expect(titles('Not in a folder')).toHaveText([c, 'Second site']);
+});

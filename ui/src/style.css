@@ -2133,3 +2133,11 @@ html:has(.settings-page) .chrome *,
 html:has(.popup-bar) { background: transparent; }
 html:has(.popup-bar) body { background: var(--surface-base); border-radius: 12px; overflow: hidden; height: 100vh;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-foreground) 16%, transparent); }
+
+/* Bookmark folders */
+.bookmark-folder + .bookmark-folder { margin-top: 14px; }
+.bookmark-folder-name { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; padding: 0 8px; font-size: 13px; font-weight: 600; opacity: .85; }
+.bookmark-folder-name svg { width: 16px; height: 16px; flex: none; }
+form.bookmark-edit-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 180px) auto; gap: 6px 8px; align-items: center; }
+form.bookmark-edit-main .page-row-url { grid-column: 1 / 3; grid-row: 2; }
+form.bookmark-edit-main .bookmark-edit-actions { grid-column: 3; grid-row: 1; }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from 'react';
 import { Button } from 'glisse';
-import { Download, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Folder, X } from 'lucide-react';
 import type { BrowserBridge, BrowserState } from './bridge';
 import { DownloadActions, dlStateLabel } from './download-row';
 
@@ -17,6 +17,7 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
   const [selectedHistory, setSelectedHistory] = useState<string[]>([]);
   const [editingBookmark, setEditingBookmark] = useState<string | null>(null);
   const [bookmarkDraft, setBookmarkDraft] = useState('');
+  const [folderDraft, setFolderDraft] = useState('');
   if (page === 'history') {
     const query = search.trim().toLowerCase();
     const visits = (browser.history ?? []).filter(visit =>
@@ -104,7 +105,10 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
   // bookmarks
   const query = search.trim().toLowerCase();
   const bookmarks = (browser.bookmarks ?? []).filter(item =>
-    !query || item.url.toLowerCase().includes(query) || item.title.toLowerCase().includes(query));
+    !query || item.url.toLowerCase().includes(query) || item.title.toLowerCase().includes(query)
+    || (item.folder ?? '').toLowerCase().includes(query));
+  // Unfiled first, then folders in the order their first bookmark was saved.
+  const folders = [...new Set(['', ...bookmarks.map(item => item.folder ?? '')])];
   return <>
     <div className="page-toolbar">
       <input className="page-search" aria-label="Search bookmarks" placeholder="Search bookmarks"
@@ -114,41 +118,37 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
         {isBookmarked ? 'Remove bookmark' : 'Bookmark page'}</Button>}
     </div>
     {bookmarks.length === 0 ? <p className="page-empty">{browser.bookmarks?.length ? 'No matches.' : 'No bookmarks yet — click the star in the address bar or press Ctrl+D.'}</p>
-      : bookmarks.map(item => <div key={item.url} className="page-row">
-        {editingBookmark === item.url ? <>
-          <span className="bookmark-edit-main">
-            <input className="bookmark-edit-input" aria-label="Bookmark title" value={bookmarkDraft}
-              onChange={event => setBookmarkDraft(event.target.value)} maxLength={200}
-              onKeyDown={event => {
-                if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditingBookmark(null); }
-                else if (event.key === 'Enter') {
-                  event.preventDefault(); event.stopPropagation();
-                  const title = bookmarkDraft.trim();
-                  if (title) { bridge.dispatch({type: 'removeBookmark', url: item.url}); bridge.dispatch({type: 'toggleBookmark', url: item.url, title}); }
-                  setEditingBookmark(null);
-                }
-              }} />
-            <span className="page-row-url">{item.url}</span>
-          </span>
-          <span className="page-row-actions bookmark-edit-actions">
-          <Button size="sm" onClick={() => {
-            const title = bookmarkDraft.trim();
-            if (title) {
-              bridge.dispatch({type: 'removeBookmark', url: item.url});
-              bridge.dispatch({type: 'toggleBookmark', url: item.url, title});
-            }
+      : folders.map(folder => <section key={folder} className="bookmark-folder" aria-label={folder || 'Not in a folder'}>
+        {folder && <h3 className="bookmark-folder-name"><Folder aria-hidden="true" />{folder}</h3>}
+        {bookmarks.filter(item => (item.folder ?? '') === folder).map((item, at, list) => <div key={item.url} className="page-row">
+        {editingBookmark === item.url ? <form className="bookmark-edit-main" onSubmit={event => {
+            event.preventDefault();
+            bridge.dispatch({type: 'editBookmark', url: item.url, title: bookmarkDraft.trim() || undefined, folder: folderDraft});
             setEditingBookmark(null);
-          }}>Save</Button>
-          <Button size="sm" onClick={() => setEditingBookmark(null)}>Cancel</Button>
-          </span>
-        </> : <>
+          }} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditingBookmark(null); } }}>
+            <input className="bookmark-edit-input" aria-label="Bookmark title" value={bookmarkDraft} autoFocus
+              onChange={event => setBookmarkDraft(event.target.value)} maxLength={200} />
+            <input className="bookmark-edit-input" aria-label="Folder" placeholder="No folder" list="bookmark-folders" value={folderDraft}
+              onChange={event => setFolderDraft(event.target.value)} maxLength={60} />
+            <span className="page-row-url">{item.url}</span>
+            <span className="page-row-actions bookmark-edit-actions">
+              <Button size="sm" type="submit" variant="filled">Save</Button>
+              <Button size="sm" type="button" onClick={() => setEditingBookmark(null)}>Cancel</Button>
+            </span>
+          </form> : <>
           <button type="button" className="page-row-main" title={item.title ? `${item.title} — ${item.url}` : item.url}
             onClick={() => { open(item.url); }}>
             <span className="page-row-title">{item.title || item.url}</span>
             {item.title && <span className="page-row-url">{item.url}</span>}
           </button>
           <span className="page-row-actions bookmark-actions">
-            <Button size="sm" onClick={() => { setEditingBookmark(item.url); setBookmarkDraft(item.title); }}>Edit</Button>
+            {!query && <>
+              <button type="button" className="dl-copy" aria-label={`Move ${item.title} up`} title="Move up" disabled={at === 0}
+                onClick={() => bridge.dispatch({type: 'moveBookmark', url: item.url, by: -1})}><ChevronUp aria-hidden="true" /></button>
+              <button type="button" className="dl-copy" aria-label={`Move ${item.title} down`} title="Move down" disabled={at === list.length - 1}
+                onClick={() => bridge.dispatch({type: 'moveBookmark', url: item.url, by: 1})}><ChevronDown aria-hidden="true" /></button>
+            </>}
+            <Button size="sm" onClick={() => { setEditingBookmark(item.url); setBookmarkDraft(item.title); setFolderDraft(item.folder ?? ''); }}>Edit</Button>
             <button type="button" className={armedDelete === `bm:${item.url}` ? 'dl-copy armed' : 'dl-copy'}
               aria-label={armedDelete === `bm:${item.url}` ? `Click again to remove ${item.title}` : `Remove bookmark ${item.title}`}
               title={armedDelete === `bm:${item.url}` ? 'Click again to remove' : 'Remove bookmark'}
@@ -156,5 +156,7 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
           </span>
         </>}
       </div>)}
+      </section>)}
+    <datalist id="bookmark-folders">{folders.filter(Boolean).map(folder => <option key={folder} value={folder} />)}</datalist>
   </>;
 }

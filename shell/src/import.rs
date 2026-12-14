@@ -525,7 +525,7 @@ sys.stdout.write(json.dumps(out))
             if url.len() > 8192 || web_url(&url).is_none() { continue; }
             if self.bookmarks.len() >= 5000 { break; }
             if self.bookmarks.iter().any(|b| b.url == url) { continue; }
-            self.bookmarks.push(session::Bookmark { url, title: title.chars().take(200).collect() });
+            self.bookmarks.push(session::Bookmark { url, title: title.chars().take(200).collect(), ..Default::default() });
             added_bookmarks += 1;
         }
         self.import_result = Some(format!(

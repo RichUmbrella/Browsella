@@ -39,6 +39,8 @@ export interface TabGroup {
 export interface Bookmark {
   url: string;
   title: string;
+  /** Folder name; absent when not filed. */
+  folder?: string;
 }
 
 export interface ExtensionInfo {
@@ -199,6 +201,8 @@ export type BrowserCommand =
   | { type: 'setShortcuts'; bindings: Record<string, string> }
   | { type: 'toggleBookmark'; url: string; title?: string }
   | { type: 'removeBookmark'; url: string }
+  | { type: 'editBookmark'; url: string; title?: string; folder?: string }
+  | { type: 'moveBookmark'; url: string; by: -1 | 1 }
   | { type: 'deleteHistory'; urls: string[] }
   | { type: 'retryDownload'; url: string }
   | { type: 'openPage'; page: string }

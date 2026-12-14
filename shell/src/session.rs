@@ -15,10 +15,13 @@ pub struct Visit {
 
 fn one_visit() -> u32 { 1 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash, Default)]
 pub struct Bookmark {
     pub url: String,
     pub title: String,
+    /// The folder it is filed in; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 /// What the start page paints: background, readability overlay and the

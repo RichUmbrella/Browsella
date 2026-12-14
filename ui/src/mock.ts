@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { GROUP_COLORS, type BrowserBridge, type BrowserState, type TabGroup } from './bridge';
+import { GROUP_COLORS, type Bookmark, type BrowserBridge, type BrowserState, type TabGroup } from './bridge';
 
 const articleUrl = 'https://fieldnotes.example/the-tidal-forest';
 const article = `<html lang="en"><head><title>The tidal forest</title></head><body><article>
@@ -29,7 +29,7 @@ export function createMockBridge(): BrowserBridge {
     tabs = order;
   };
   let closedTabs: string[] = [];
-  let bookmarks: { url: string; title: string }[] = [];
+  let bookmarks: Bookmark[] = [];
   const listeners = new Set<() => void>();
   const active = () => tabs.find(tab => tab.id === activeId)!;
   const currentUrl = () => active().entries[active().index];
@@ -216,6 +216,22 @@ export function createMockBridge(): BrowserBridge {
           const idx = bookmarks.findIndex(b => b.url === url);
           if (idx >= 0) bookmarks.splice(idx, 1);
           else bookmarks.push({ url, title: command.title?.trim() || url });
+          break;
+        }
+        case 'editBookmark': {
+          const bookmark = bookmarks.find(b => b.url === command.url);
+          if (!bookmark) return;
+          if (command.title?.trim()) bookmark.title = command.title.trim();
+          if (command.folder !== undefined) bookmark.folder = command.folder.trim() || undefined;
+          break;
+        }
+        case 'moveBookmark': {
+          const at = bookmarks.findIndex(b => b.url === command.url);
+          if (at < 0) return;
+          const same = (b: Bookmark) => (b.folder ?? '') === (bookmarks[at].folder ?? '');
+          const before = bookmarks.slice(0, at).map(same);
+          const to = command.by < 0 ? before.lastIndexOf(true) : bookmarks.findIndex((b, i) => i > at && same(b));
+          if (to >= 0) [bookmarks[at], bookmarks[to]] = [bookmarks[to], bookmarks[at]];
           break;
         }
         case 'removeBookmark': {
