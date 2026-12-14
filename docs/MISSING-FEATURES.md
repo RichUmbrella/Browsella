@@ -11,8 +11,6 @@ means no code for it was found, not that it was tested and failed.
 | H.264/AAC in the release build | Some videos (e.g. X/Twitter embeds) need them. Only local codec builds have them (scripts/apply-codec-cef.sh). |
 | Screen sharing | `getDisplayMedia` is refused: there is no picker to choose a window or screen. Camera and microphone work. |
 | Reading the clipboard from a page | `navigator.clipboard.readText()` is refused without asking. Ctrl+V and writing to the clipboard work. |
-| Bookmark folders | Bookmarks have a full page but are one flat list (no folders). |
-| Saving new passwords | Passwords can be imported, listed and filled in from the key in the address bar, but there is no "Save password?" prompt. |
 | Address and card autofill | Turned off (privacy settings) with no Browsella replacement. |
 | Normal (non-private) second window | Only private windows and web-app windows open separately; no "New window" for the same profile. |
 | Glass everywhere | The site-login (HTTP password) box is Chromium's: this CEF never calls its login hook. So are dialogs and right-click menus inside pop-up windows, and drop-down lists in pages. |
@@ -36,10 +34,12 @@ means no code for it was found, not that it was tested and failed.
 
 Tabs with pinning, muting, freezing, split view, sidebar layout; private
 windows; web apps (install as app); extensions with Chrome Web Store
-installs; content blocking; downloads with pause/resume; bookmarks (flat);
+installs; content blocking; downloads with pause/resume; bookmarks with folders;
 history page with search and day groups; bookmarks page; reader view; find in page; per-site zoom; site
 permissions (notifications, location, camera, microphone); page right-click menu
 with view source and inspect; print; session restore; import from other browsers; themes and
-interface scale; local HTML files; real window.open pop-ups at the requested size, showing the site's address;
+interface scale; local HTML files; window.open pop-ups as cards inside the window at the requested size, showing the site's address;
+saved passwords (encrypted, key in the system keyring) with a save prompt and autofill;
+picture-in-picture;
 glass page dialogs;
 PDFs in a tab; Ctrl+1…9 tab switching; optional auto-update.
