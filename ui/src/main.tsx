@@ -1346,6 +1346,20 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const suggestions = (() => {
     if (!omniIsOpen || !trimmedOmni) return [];
     const items: { key: string; kind: 'bang' | 'tab' | 'bookmark' | 'history' | 'search'; label: string; detail: string; title?: string; run: () => void }[] = [];
+    // "@tabs" (Chrome's keyword) lists every open tab, filtered by what follows it.
+    if ('@tabs'.startsWith(trimmedOmni.toLowerCase()) && trimmedOmni.length < 5) {
+      items.push({ key: 'scope:tabs', kind: 'bang', label: '@tabs', detail: 'Search open tabs',
+        run: () => { addressTyped.current = true; setEditText('@tabs '); setOmniQuery('@tabs '); setOmniIndex(-1); address.current?.focus(); } });
+      return items;
+    }
+    const tabScope = /^@tabs(\s|$)/i.exec(trimmedOmni);
+    if (tabScope) {
+      const q = trimmedOmni.slice(5).trim().toLowerCase();
+      for (const tab of browser.tabs.filter(tab => !q || tabLabel(tab).toLowerCase().includes(q) || tab.url.toLowerCase().includes(q)).slice(0, 6))
+        items.push({ key: `tab:${tab.id}`, kind: 'tab', label: tabLabel(tab), detail: `${tab.id === active.id ? 'This tab' : 'Switch to tab'} · ${tab.url}`,
+          run: () => { setOmniOpen(false); bridge.dispatch({type: 'activate', id: tab.id}); address.current?.blur(); } });
+      return items;
+    }
     if (trimmedOmni.startsWith('!')) {
       for (const b of BANG_DATA) {
         if (b.trigger.startsWith(trimmedOmni)) {
@@ -2124,6 +2138,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
               return;
             }
             const input = editText.trim();
+            if (/^@tabs?$|^@tabs\s/i.test(input)) { suggestions[0]?.run(); return; }
             addressTyped.current = false;
             if (!input) return;
             const band = resolveBang(input, customEngines);
