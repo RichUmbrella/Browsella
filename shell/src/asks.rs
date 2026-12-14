@@ -39,7 +39,7 @@ pub struct Answer { pub text: String, pub item: i32, pub secret: String }
 /// `page` asked; `tab` is what on screen it belongs to (`owner`).
 struct Ask { id: u64, tab: i32, page: i32, kind: String, card: Value, reply: Reply }
 thread_local! {
-    /// Logins whose tab is not on screen: (page, card, reply), asked when it is.
+    /// Logins and dialogs whose tab is not on screen: (page, card, reply), asked when it is.
     static HELD: RefCell<Vec<(i32, Value, Reply)>> = const { RefCell::new(Vec::new()) };
     static ASK: RefCell<Option<Ask>> = const { RefCell::new(None) };
     static LAST_PAGE: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
@@ -140,10 +140,11 @@ fn put_down(tab: i32, page: i32, card: Value, reply: Reply) {
     else { give(reply, None); }
 }
 
-/// Another tab is on screen: ask its login.
+/// Another tab is on screen: ask what it was waiting to.
 pub fn tab_shown() {
     for (page, card, reply) in HELD.take() {
         match browser_host_get_browser_by_identifier(page) {
+            Some(browser) if owner(&browser).is_none() => HELD.with_borrow_mut(|held| held.push((page, card, reply))),
             Some(browser) => ask(&browser, card, reply),
             None => give(reply, None), // closed meanwhile
         }
@@ -292,11 +293,12 @@ wrap_jsdialog_handler! {
                        message_text: Option<&CefString>, default_prompt_text: Option<&CefString>,
                        callback: Option<&mut JsdialogCallback>, _suppress_message: Option<&mut i32>) -> i32 {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
-            let Some(tab) = owner(browser) else { return 0 };
             let kind = if dialog_type == JsdialogType::ALERT { "alert" } else if dialog_type == JsdialogType::CONFIRM { "confirm" } else { "prompt" };
             let card = json!({"type": kind, "site": site(&clip(origin_url)), "text": clip(message_text), "value": clip(default_prompt_text)});
-            if taken(browser) { wait(tab, browser.identifier(), card, Reply::Dialog(callback.clone())); }
-            else { show(tab, browser.identifier(), card, None, Reply::Dialog(callback.clone())); }
+            let reply = Reply::Dialog(callback.clone());
+            // A background tab's dialog waits until the user is there.
+            if owner(browser).is_none() { HELD.with_borrow_mut(|held| held.push((browser.identifier(), card, reply))); }
+            else { ask(browser, card, reply); }
             1
         }
         fn on_before_unload_dialog(&self, browser: Option<&mut Browser>, _message_text: Option<&CefString>, is_reload: i32,
