@@ -648,7 +648,14 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 while to < index && opened_by(&shell.tabs[to]) { to += 1; }
                 let to = to.max(shell.pinned_count());
                 let new_id = shell.tabs[index].browser().map(|b| b.identifier());
-                if let Some(id) = new_id { shell.openers.insert(id, opener); }
+                if let Some(id) = new_id {
+                    shell.openers.insert(id, opener);
+                    // Into the opener's workspace, which may not be the one on screen.
+                    match shell.tab_workspace.get(&opener).copied() {
+                        Some(space) => { shell.tab_workspace.insert(id, space); }
+                        None => { shell.tab_workspace.remove(&id); }
+                    }
+                }
                 shell.move_tab(index, to);
                 index = to;
                 // Like Chrome: a link opened from a grouped tab joins its group.
@@ -1293,6 +1300,14 @@ enum Command {
     SetTabFreezing { minutes: u32 },
     /// Adds (`excluded`) or removes a site that is never frozen.
     SetFreezeExclusion { site: String, excluded: bool },
+    /// Makes a workspace and shows it.
+    NewWorkspace { name: String },
+    /// Shows workspace `id` (0: the main one).
+    SwitchWorkspace { id: u32 },
+    RenameWorkspace { id: u32, name: String },
+    /// Removes a workspace; its tabs move to the main one, never closed.
+    DeleteWorkspace { id: u32 },
+    MoveToWorkspace { tab: i32, workspace: u32 },
     ResolvePermission { id: String, allow: bool },
     ResolveDownload { id: u32, allow: bool },
     PauseDownload { id: u32 },
@@ -1942,6 +1957,11 @@ struct Shell {
     groups: Vec<session::TabGroup>,
     /// Tab id -> its group's id.
     tab_group: BTreeMap<i32, u32>,
+    workspaces: Vec<session::Workspace>,
+    /// Workspace of each tab not in the main one (id 0).
+    tab_workspace: BTreeMap<i32, u32>,
+    /// The workspace on screen: always the active tab's (see `show_active`).
+    workspace: std::cell::Cell<u32>,
     mru: Vec<i32>,
     /// Recently closed web tabs: (url, index, pinned).
     closed_tabs: Vec<(String, usize, bool)>,
@@ -2229,6 +2249,44 @@ impl Shell {
             }
             Command::SetTabFreezing { minutes } => { tab_freezer::set_minutes(minutes).ok()?; }
             Command::SetFreezeExclusion { site, excluded } => { if !tab_freezer::set_excluded(&site, excluded) { return None; } }
+            Command::NewWorkspace { name } => {
+                let name: String = name.trim().chars().take(40).collect();
+                if name.is_empty() || self.workspaces.len() >= 16 || self.tabs.len() >= 128 { return None; }
+                let id = self.workspaces.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+                self.workspaces.push(session::Workspace { id, name });
+                self.unsaved = true;
+                self.switch_workspace(id)?;
+            }
+            Command::SwitchWorkspace { id } => { self.switch_workspace(id)?; }
+            Command::RenameWorkspace { id, name } => {
+                let name: String = name.trim().chars().take(40).collect();
+                if name.is_empty() { return None; }
+                self.workspaces.iter_mut().find(|w| w.id == id)?.name = name;
+                self.unsaved = true;
+            }
+            Command::DeleteWorkspace { id } => {
+                let at = self.workspaces.iter().position(|w| w.id == id)?;
+                self.workspaces.remove(at);
+                self.tab_workspace.retain(|_, space| *space != id);
+                self.unsaved = true;
+                self.tabs_dirty.set(true);
+                self.show_active();
+            }
+            Command::MoveToWorkspace { tab, workspace } => {
+                if workspace != 0 && !self.workspaces.iter().any(|w| w.id == workspace) { return None; }
+                let index = find(tab)?;
+                if workspace == 0 { self.tab_workspace.remove(&tab); } else { self.tab_workspace.insert(tab, workspace); }
+                // Its group stays behind: groups live in one workspace.
+                if self.tab_group.remove(&tab).is_some() { self.prune_groups(); }
+                if self.split_id == Some(tab) || index == self.active { self.split_id = None; self.split_left = None; }
+                self.tabs_dirty.set(true);
+                // The tab on screen left: stay in this workspace (or follow, when it was the last one here).
+                if index == self.active {
+                    let here = self.workspace.get();
+                    if let Some(i) = (0..self.tabs.len()).find(|&i| self.workspace_at(i) == here) { self.active = i; }
+                }
+                self.show_active();
+            }
             Command::OpenReader => { let _ = self.set_popover(None); reader_view::open(&active)?; }
             Command::PictureInPicture => pip::toggle(&active),
             Command::CaptureTab => tab_preview::capture(&active),
@@ -2438,7 +2496,10 @@ impl Shell {
             }
             Command::CloseLeft => {
                 // Pinned tabs sit first (as the UI draws them) and are kept.
-                for tab in self.tabs.iter().take(self.active).skip(self.pinned_count()) { if let Some(browser) = tab.browser() { leave::close_tab(&browser); } }
+                for (i, tab) in self.tabs.iter().enumerate().take(self.active).skip(self.pinned_count()) {
+                    if self.workspace_at(i) != self.workspace.get() { continue; }
+                    if let Some(browser) = tab.browser() { leave::close_tab(&browser); }
+                }
             }
             Command::Cycle { direction } => {
                 if self.tabs.len() < 2 { return None; }
@@ -2451,6 +2512,10 @@ impl Shell {
                         if !mru.contains(&id) { mru.push(id); }
                     }
                 }
+                // Only the workspace on screen.
+                let here = self.workspace.get();
+                mru.retain(|id| self.tab_workspace.get(id).copied().unwrap_or(0) == here);
+                if mru.len() < 2 { return None; }
                 let index = mru.iter().position(|id| *id == active_id).unwrap_or(0);
                 let len = mru.len();
                 let next_index = match direction.as_str() {
@@ -2548,7 +2613,7 @@ impl Shell {
                 let id = self.tabs.get(self.active)?.browser()?.identifier();
                 if !self.pinned.contains(&id) { leave::close_tab(&self.tabs[self.active].browser()?); return self.state(); }
                 // Pinned tabs are kept: go to the first other tab instead.
-                let next = (0..self.tabs.len()).find(|&i| self.tabs[i].browser().is_some_and(|b| !self.pinned.contains(&b.identifier())));
+                let next = (0..self.tabs.len()).find(|&i| self.workspace_at(i) == self.workspace.get() && self.tabs[i].browser().is_some_and(|b| !self.pinned.contains(&b.identifier())));
                 match next { Some(index) => { self.active = index; self.show_active(); } None => { self.dispatch(Command::NewTab); } }
             }
             Command::NewGroup { id } => { find(id)?; self.new_group(id)?; }
@@ -2584,8 +2649,9 @@ impl Shell {
                 self.show_active();
             }
             Command::CloseOthers { id } => {
-                if find(id).is_none() { return None; }
-                for browser in self.tabs.iter().filter_map(|tab| tab.browser()) {
+                let here = self.workspace_at(find(id)?);
+                for (i, browser) in self.tabs.iter().enumerate().filter_map(|(i, tab)| Some((i, tab.browser()?))) {
+                    if self.workspace_at(i) != here { continue; }
                     if browser.identifier() != id && !self.pinned.contains(&browser.identifier()) { leave::close_tab(&browser); }
                 }
             }
@@ -2797,10 +2863,13 @@ impl Shell {
                 if let Some(target_id) = id {
                     if target_id == active_id || find(target_id).is_none() { return None; }
                     self.split_id = if self.split_id == Some(target_id) { None } else { Some(target_id) };
-                } else if self.split_id.is_some() {
+                } else if self.split_shown().is_some() {
                     self.split_id = None;
-                } else if self.tabs.len() >= 2 {
-                    let partner_idx = if self.active + 1 < self.tabs.len() { self.active + 1 } else { self.active - 1 };
+                } else if let Some(partner_idx) = {
+                    // The next tab of this workspace, or the one before.
+                    let here = |i: &usize| self.workspace_at(*i) == self.workspace.get();
+                    (self.active + 1..self.tabs.len()).find(here).or_else(|| (0..self.active).rev().find(here))
+                } {
                     self.split_id = self.tabs[partner_idx].browser().map(|b| b.identifier());
                 } else {
                     let tab = view(START, ContentClient::new(), RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
@@ -2820,7 +2889,7 @@ impl Shell {
                 self.show_active();
             }
             Command::SwapSplit => {
-                let partner_id = self.split_id?;
+                let partner_id = self.split_shown()?;
                 let partner_idx = find(partner_id)?;
                 let active_id = active.identifier();
                 if partner_idx == self.active { return None; }
@@ -3042,6 +3111,7 @@ impl Shell {
         let mut saved_active_tab = 0usize;
         let mut saved_pinned_tabs: Vec<usize> = Vec::new();
         let mut saved_tab_groups: Vec<Option<u32>> = Vec::new();
+        let mut saved_tab_workspaces: Vec<Option<u32>> = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(browser) = tab.browser() {
                 if let Some(url) = tab_url(&browser) {
@@ -3049,6 +3119,7 @@ impl Shell {
                         if i == self.active { saved_active_tab = saved_tab_urls.len(); }
                         if self.pinned.contains(&browser.identifier()) { saved_pinned_tabs.push(saved_tab_urls.len()); }
                         saved_tab_groups.push(self.tab_group.get(&browser.identifier()).copied());
+                        saved_tab_workspaces.push(self.tab_workspace.get(&browser.identifier()).copied());
                         saved_tab_urls.push(url);
                     }
                 }
@@ -3064,6 +3135,7 @@ impl Shell {
                     saved_active_tab = saved.saved_active_tab;
                     saved_pinned_tabs = saved.saved_pinned_tabs.clone();
                     saved_tab_groups = saved.saved_tab_groups.clone();
+                    saved_tab_workspaces = saved.saved_tab_workspaces.clone();
                 }
             }
         }
@@ -3082,6 +3154,7 @@ impl Shell {
                 && saved.site_permissions == self.site_permissions && saved.restore_tabs == self.restore_tabs && saved.auto_update == self.auto_update
                 && saved.saved_tab_urls == saved_tab_urls && saved.saved_active_tab == saved_active_tab
                 && saved.saved_pinned_tabs == saved_pinned_tabs && saved.saved_tab_groups == saved_tab_groups
+                && saved.saved_tab_workspaces == saved_tab_workspaces && saved.workspaces == self.workspaces
                 && (saved.tab_groups == self.groups || !self.tabs_dirty.get()) && !self.unsaved {
                 return;
             }
@@ -3116,7 +3189,7 @@ impl Shell {
             saved_active_tab,
             saved_pinned_tabs,
             tab_groups: if self.tabs_dirty.get() { self.groups.clone() } else { self.saved_session.as_ref().map_or_else(Vec::new, |s| s.tab_groups.clone()) },
-            saved_tab_groups };
+            saved_tab_groups, workspaces: self.workspaces.clone(), saved_tab_workspaces };
         let write = { let next = next.clone(); move || next.save(&path).inspect_err(|error| eprintln!("Unable to save Browsella session: {error}")).is_ok() };
         if force { self.unsaved = !write(); } else { self.saving = Some(std::thread::spawn(write)); self.unsaved = false; }
         // After a failure (a full disk can clear) the stamp spaces the retries.
@@ -3625,6 +3698,7 @@ wrap_window_delegate! {
                 import_result: None,
                 loaded_extensions: self.loaded_extensions.clone(),
                 ext_meta_cache: Vec::new(), told: std::cell::Cell::new(0), saving: None, unsaved: false, groups: restored.filter(|_| restores).map_or_else(Vec::new, |s| s.tab_groups.clone()), tab_group: BTreeMap::new(),
+                workspaces: restored.map_or_else(Vec::new, |s| s.workspaces.clone()), tab_workspace: BTreeMap::new(), workspace: std::cell::Cell::new(0),
                 import_sources_cache: None,
                 // Keep the initial session fsync off the first presentation path.
                 // Explicit saves on shutdown still flush immediately.
@@ -3672,6 +3746,9 @@ wrap_window_delegate! {
             }
             for (i, group) in restored.filter(|_| restores).map_or(&[][..], |s| &s.saved_tab_groups[..]).iter().enumerate() {
                 if let (Some(group), Some(browser)) = (group, shell.tabs.get(i).and_then(|t| t.browser())) { shell.tab_group.insert(browser.identifier(), *group); }
+            }
+            for (i, space) in restored.filter(|_| restores).map_or(&[][..], |s| &s.saved_tab_workspaces[..]).iter().enumerate() {
+                if let (Some(space), Some(browser)) = (space, shell.tabs.get(i).and_then(|t| t.browser())) { shell.tab_workspace.insert(browser.identifier(), *space); }
             }
             shell.prune_groups();
             shell.ensure_chrome_overlay();
@@ -3773,9 +3850,10 @@ wrap_window_delegate! {
             if (40..=48).contains(&command) {
                 SHELL.with_borrow_mut(|slot| {
                     let Some(shell) = slot.as_mut() else { return };
-                    let last = shell.tabs.len().saturating_sub(1);
-                    let index = if command == 48 { last } else { (command - 40) as usize };
-                    let Some(id) = shell.tabs.get(index).and_then(|t| t.browser()).map(|b| b.identifier()) else { return };
+                    // Counted within the workspace on screen.
+                    let here: Vec<usize> = (0..shell.tabs.len()).filter(|&i| shell.workspace_at(i) == shell.workspace.get()).collect();
+                    let index = if command == 48 { here.last().copied() } else { here.get((command - 40) as usize).copied() };
+                    let Some(id) = index.and_then(|i| shell.tabs.get(i)).and_then(|t| t.browser()).map(|b| b.identifier()) else { return };
                     let _ = shell.dispatch(Command::Activate { id });
                 });
                 drain_pending();

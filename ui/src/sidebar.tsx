@@ -8,8 +8,8 @@ export const SIDEBAR_MIN = 200, SIDEBAR_MAX = 330;
 
 /** The tab sidebar's frame. `onClosed` runs once the closing animation has played.
  *  `rail` shows icons only; `onWidth` takes the width the edge handle is dragged to. */
-export function Sidebar({opening, closing, onClosed, count, newTab, backdrop, children, rail, onRail, width, onWidth}: {
-  opening: boolean; closing: boolean; onClosed: () => void; count: number; newTab: () => void; backdrop: ReactNode; children: ReactNode;
+export function Sidebar({opening, closing, onClosed, count, newTab, backdrop, children, label, rail, onRail, width, onWidth}: {
+  opening: boolean; closing: boolean; onClosed: () => void; count: number; newTab: () => void; backdrop: ReactNode; children: ReactNode; label?: ReactNode;
   rail: boolean; onRail: (rail: boolean) => void; width: number; onWidth: (width: number) => void;
 }) {
   const clamp = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)));
@@ -25,7 +25,7 @@ export function Sidebar({opening, closing, onClosed, count, newTab, backdrop, ch
   }}>
   {backdrop}
   <div className="sidebar-head">
-    <span className="sidebar-label" aria-hidden="true">Tabs</span>
+    {label ?? <span className="sidebar-label" aria-hidden="true">Tabs</span>}
     <span className="sidebar-count" aria-hidden="true">{count}</span>
     <button type="button" className="sidebar-add sidebar-newtab" aria-label="New tab" title="New tab" onClick={newTab}><Plus aria-hidden="true" /></button>
   </div>

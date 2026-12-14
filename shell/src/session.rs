@@ -183,6 +183,19 @@ pub struct Session {
     pub saved_tab_groups: Vec<Option<u32>>,
     #[serde(default)]
     pub tab_groups: Vec<TabGroup>,
+    /// Workspaces besides the main one (id 0), which needs no entry.
+    #[serde(default)]
+    pub workspaces: Vec<Workspace>,
+    /// Workspace id per entry of `saved_tab_urls` (`None`: the main one).
+    #[serde(default)]
+    pub saved_tab_workspaces: Vec<Option<u32>>,
+}
+
+/// A named set of tabs; only one is on screen at a time.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone)]
+pub struct Workspace {
+    pub id: u32,
+    pub name: String,
 }
 
 /// A named, coloured run of tabs in the strip.
@@ -314,6 +327,10 @@ impl Session {
         // Dropping a bad address moves the ones after it: move the pins and the active tab along.
         let (active, pins) = (session.saved_active_tab, std::mem::take(&mut session.saved_pinned_tabs));
         let groups = std::mem::take(&mut session.saved_tab_groups);
+        let spaces = std::mem::take(&mut session.saved_tab_workspaces);
+        session.workspaces.truncate(16);
+        session.workspaces.retain(|w| w.id != 0);
+        for space in &mut session.workspaces { space.name = space.name.trim().chars().take(40).collect(); }
         session.tab_groups.truncate(64);
         session.tab_groups.retain(|g| GROUP_COLORS.contains(&g.color.as_str()));
         for group in &mut session.tab_groups { group.name = group.name.trim().chars().take(40).collect(); }
@@ -327,6 +344,8 @@ impl Session {
             // Pinned tabs are never grouped; unknown group ids are dropped.
             let group = groups.get(i).copied().flatten().filter(|id| !pinned && session.tab_groups.iter().any(|g| g.id == *id));
             session.saved_tab_groups.push(group);
+            let space = spaces.get(i).copied().flatten().filter(|id| session.workspaces.iter().any(|w| w.id == *id));
+            session.saved_tab_workspaces.push(space);
             urls.push(url);
         }
         session.saved_tab_urls = urls;
@@ -435,6 +454,14 @@ mod tests {
         let session = Session::open(&path).unwrap();
         assert_eq!(session.saved_tab_groups, [Some(1), None, Some(1)]);
         assert_eq!(session.tab_groups[0].name, "Work");
+        // Workspaces follow the same realignment; unknown ids fall back to the main one.
+        let mut session = sample();
+        session.workspaces = vec![Workspace { id: 0, name: "Main".into() }, Workspace { id: 2, name: " Home ".into() }];
+        session.saved_tab_workspaces = vec![Some(2), Some(2), Some(2), Some(9)];
+        session.save(&path).unwrap();
+        let session = Session::open(&path).unwrap();
+        assert_eq!(session.workspaces, [Workspace { id: 2, name: "Home".into() }]);
+        assert_eq!(session.saved_tab_workspaces, [Some(2), Some(2), None]);
         let _ = fs::remove_dir_all(dir);
     }
 }

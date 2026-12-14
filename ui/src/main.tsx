@@ -3,8 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
-import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, Gauge, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
-import { GROUP_COLORS, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup } from './bridge';
+import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Check, Columns2, Download, EyeOff, Gauge, History, Home, KeyRound, Keyboard, Layers, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
+import { GROUP_COLORS, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup, type Workspace } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
 import { createMockBridge } from './mock';
@@ -31,6 +31,7 @@ import 'glisse/styles.css';
 import './style.css';
 import { GlassSelect } from './glass-select';
 
+type MoreSub = 'page' | 'library' | 'spaces';
 type Layout = 'compact' | 'separate' | 'sidebar';
 const layouts: Layout[] = ['compact', 'separate', 'sidebar'];
 const SETTINGS_NAV = [
@@ -244,8 +245,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     : (isSurface ? showSuggestions : suggestionsOpen) ? 'suggestions' : null) ?? previewKind;
   const morePopover = usePresence(showMore);
   // More's child lists replace the card's contents in place (spec section 1).
-  const [moreSub, setMoreSub] = useState<null | 'page' | 'library'>(null);
-  const moreReturn = useRef<'page' | 'library' | null>(null);
+  const [moreSub, setMoreSub] = useState<MoreSub | null>(null);
+  const moreReturn = useRef<MoreSub | null>(null);
   useEffect(() => { if (!showMore) { setMoreSub(null); moreReturn.current = null; } }, [showMore]);
   useEffect(() => {
     // Focus the first row of a child list, or the originating row on return.
@@ -1078,7 +1079,18 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     action();
   }
 
-  const orderedTabs = [...browser.tabs].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  // Only the workspace on screen; `browser.tabs` keeps every tab.
+  const spaces = browser.workspaces ?? [];
+  const space = browser.workspace ?? 0;
+  const spaceList = [{id: 0, name: 'Main'}, ...spaces];
+  const spaceName = spaceList.find(w => w.id === space)?.name ?? 'Main';
+  // One click goes to the next workspace; More → Workspaces has the list.
+  const spaceChip = spaces.length > 0 && !browser.appName && <button type="button" className="workspace-chip"
+    aria-label={`Workspace: ${spaceName}. Switch to the next one`}
+    onClick={() => { setTabMenuId(null); const next = spaceList[(spaceList.findIndex(w => w.id === space) + 1) % spaceList.length].id; navigate(() => bridge.dispatch({type: 'switchWorkspace', id: next})); }}>
+    <Layers size={14} aria-hidden="true" /><span>{spaceName}</span>
+  </button>;
+  const orderedTabs = browser.tabs.filter(tab => (tab.workspace ?? 0) === space).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   const appMode = !!browser.appName;
   const appTitle = browser.appName ?? undefined;
   const activeOrigin = (() => { try { return new URL(active.url).origin; } catch { return ''; } })();
@@ -1989,7 +2001,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
 
   return <div className={native ? 'browser native' : 'browser'} data-reduced={reduced} data-layout={layout} data-zen={zen} data-wallpaper={photoGlass ? 'true' : undefined} data-sidebar={sidebarMounted && !zen ? 'true' : undefined}>
     {zen && <button type="button" className="zen-exit" aria-label="Exit Zen mode" onClick={() => { setZen(false); localStorage.setItem('zen', 'false'); }}>Exit Zen</button>}
-    {sidebarMounted && !zen && !appMode && <Sidebar opening={sidebarOpening} closing={sidebarClosing} count={orderedTabs.length} newTab={newTab}
+    {sidebarMounted && !zen && !appMode && <Sidebar opening={sidebarOpening} closing={sidebarClosing} count={orderedTabs.length} label={spaceChip || undefined} newTab={newTab}
       onClosed={() => { setSidebarMounted(false); setSidebarClosing(false); }} backdrop={photoGlass && wallStrip(true)}
       rail={sidebarRail} onRail={next => { setSidebarRail(next); localStorage.setItem('sidebar-rail', String(next)); }}
       width={appearance.ui.sidebarWidth} onWidth={sidebarWidth => setAppearance(current => ({...current, ui: {...current.ui, sidebarWidth}}))}>{tabs(true)}</Sidebar>}
@@ -2008,6 +2020,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <span className="app-name">{appTitle}</span>
           {browser.tabs.length > 1 && <Glass className="tab-row app-tab-row" variant="regular">{tabs()}</Glass>}
         </div> : layout === 'separate' ? <div className="window-drag" aria-hidden="true" /> : <Glass className="tab-row" variant="regular">
+          {!sidebarMounted && spaceChip}
           {!sidebarMounted && tabs()}
           {!sidebarMounted && <Tool label="New tab" hint={combo('newTab')} icon={<Plus />} onClick={newTab} />}
         </Glass>}
@@ -2025,6 +2038,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         </>}
       </div>
       {!appMode && !zen && layout === 'separate' && !sidebarMounted && <Glass className="tab-row" variant="regular">
+        {spaceChip}
         {tabs()}
         <Tool label="New tab" hint={combo('newTab')} icon={<Plus />} onClick={newTab} />
       </Glass>}
@@ -2223,7 +2237,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           }
           if (event.key === 'ArrowRight' && (document.activeElement as HTMLElement | null)?.dataset.sub) {
             event.preventDefault();
-            moreReturn.current = null; setMoreSub((document.activeElement as HTMLElement).dataset.sub as 'page' | 'library');
+            moreReturn.current = null; setMoreSub((document.activeElement as HTMLElement).dataset.sub as MoreSub);
             return;
           }
           if (event.key === 'Escape') {
@@ -2255,6 +2269,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <button type="button" role="menuitem" aria-haspopup="menu" data-sub="library" onClick={() => { moreReturn.current = null; setMoreSub('library'); }}>
           <History size={14} aria-hidden="true" /> Library <ChevronRight size={14} aria-hidden="true" className="more-hint" />
         </button>
+        {!appMode && <button type="button" role="menuitem" aria-haspopup="menu" data-sub="spaces" onClick={() => { moreReturn.current = null; setMoreSub('spaces'); }}>
+          <Layers size={14} aria-hidden="true" /> Workspaces <ChevronRight size={14} aria-hidden="true" className="more-hint" />
+        </button>}
         <button type="button" role="menuitem" onClick={() => { setShowExtensions(true); setShowMore(false); }}>
           <Puzzle size={14} aria-hidden="true" /> Extensions
         </button>
@@ -2320,6 +2337,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <AppWindow size={14} aria-hidden="true" /> {browser.appInstall?.state === 'installing' ? `Installing ${browser.appInstall.text}…`
             : appInstalled ? 'Open app window' : browser.installable ? 'Install as web app' : 'Create app from this page'}
         </button>}
+        </>}
+        {moreSub === 'spaces' && <>
+        <button type="button" role="menuitem" className="more-back" onClick={() => { moreReturn.current = 'spaces'; setMoreSub(null); }}>
+          <ChevronLeft size={14} aria-hidden="true" /> More
+        </button>
+        <WorkspaceMenu spaces={spaceList} current={space} tabs={browser.tabs} bridge={bridge} close={() => setShowMore(false)} />
         </>}
         {moreSub === 'library' && <>
         <button type="button" role="menuitem" className="more-back" onClick={() => { moreReturn.current = 'library'; setMoreSub(null); }}>
@@ -2430,15 +2453,21 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <button type="button" role="menuitem" onClick={() => { navigate(() => bridge.dispatch({type: 'duplicateTab', id: menuTab.id})); closeTabMenu(); }}>
           Duplicate tab
         </button>
-        {!menuTab.pinned && <TabGroupMenu tab={menuTab} groups={browser.groups ?? []} bridge={bridge} close={() => closeTabMenu(true)} />}
+        {!menuTab.pinned && <TabGroupMenu tab={menuTab} groups={(browser.groups ?? []).filter(g => orderedTabs.some(t => t.group === g.id))} bridge={bridge} close={() => closeTabMenu(true)} />}
         {native && menuTab.id !== active.id && <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'splitView', id: menuTab.id}); closeTabMenu(); }}>
           {browser.splitId === menuTab.id ? 'Unsplit tab' : 'Split with active tab'}
         </button>}
+        {spaces.length > 0 && <div className="tab-menu-group">
+          {spaceList.filter(w => w.id !== (menuTab.workspace ?? 0)).map(w => <button key={w.id} type="button" role="menuitem"
+            onClick={() => { navigate(() => bridge.dispatch({type: 'moveToWorkspace', tab: menuTab.id, workspace: w.id})); closeTabMenu(); }}>
+            Move to {w.name}
+          </button>)}
+        </div>}
         {browser.canReopenClosed && <button type="button" role="menuitem" onClick={() => { navigate(() => bridge.dispatch({type: 'reopenClosedTab'})); closeTabMenu(); }}>
           Reopen closed tab
         </button>}
         <div className="tab-menu-group">
-          {browser.tabs.length > 1 && <button type="button" role="menuitem" onClick={() => { navigate(() => bridge.dispatch({type: 'closeOthers', id: menuTab.id})); closeTabMenu(); }}>
+          {orderedTabs.length > 1 && <button type="button" role="menuitem" onClick={() => { navigate(() => bridge.dispatch({type: 'closeOthers', id: menuTab.id})); closeTabMenu(); }}>
             Close other tabs
           </button>}
           <button type="button" role="menuitem" onClick={() => { navigate(() => bridge.dispatch({type: 'close', id: menuTab.id})); closeTabMenu(); }}>
@@ -2759,6 +2788,31 @@ bindGlisseTheme();
 if (native) noPageMenu();
 createRoot(document.getElementById('root')!).render(
   <App bridge={native ? createCefBridge() : createMockBridge()} native={native} surface={surface} />);
+
+/** More → Workspaces: switch, add, and rename or remove the one on screen. */
+function WorkspaceMenu({spaces, current, tabs, bridge, close}: {spaces: readonly Workspace[]; current: number; tabs: readonly Tab[]; bridge: BrowserBridge; close: () => void}) {
+  const field = (label: string, value: string, submit: (name: string) => void) =>
+    <input key={label} className="tab-group-input" aria-label={label} placeholder={label} maxLength={40} defaultValue={value} spellCheck={false}
+      onKeyDown={event => {
+        if (event.key === 'Escape') return;
+        event.stopPropagation(); // arrows move the caret here, not the menu
+        const name = event.currentTarget.value.trim();
+        if (event.key === 'Enter' && name) { event.preventDefault(); submit(name); close(); }
+      }} />;
+  return <>
+    {spaces.map(w => <button key={w.id} type="button" role="menuitemradio" aria-checked={w.id === current}
+      onClick={() => { bridge.dispatch({type: 'switchWorkspace', id: w.id}); close(); }}>
+      {w.id === current ? <Check size={14} aria-hidden="true" /> : <Layers size={14} aria-hidden="true" />} {w.name}
+      <span className="more-hint">{tabs.filter(tab => (tab.workspace ?? 0) === w.id).length}</span>
+    </button>)}
+    <div className="more-group" role="presentation" />
+    {current !== 0 && field('Rename this workspace', spaces.find(w => w.id === current)?.name ?? '', name => bridge.dispatch({type: 'renameWorkspace', id: current, name}))}
+    {spaces.length <= 16 && field('New workspace name', '', name => bridge.dispatch({type: 'newWorkspace', name}))}
+    {current !== 0 && <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'deleteWorkspace', id: current}); close(); }}>
+      <X size={14} aria-hidden="true" /> Remove (tabs move to Main)
+    </button>}
+  </>;
+}
 
 /** The tab menu's group part: join a group, or name, colour and manage the tab's own. */
 function TabGroupMenu({tab, groups, bridge, close}: {tab: Tab; groups: readonly TabGroup[]; bridge: BrowserBridge; close: () => void}) {

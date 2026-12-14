@@ -482,3 +482,16 @@ test('first-launch setup: steps, choices stick, skippable, not shown again', asy
   await page.getByRole('main', {name: 'Setup'}).getByRole('button', {name: 'Skip setup'}).click();
   await expect(page.getByRole('main', {name: 'Setup'})).toHaveCount(0);
 });
+
+test('workspaces: the strip shows one workspace; a tab can move to another', async ({page}) => {
+  await page.goto('/?spaces');
+  const strip = page.getByRole('navigation', {name: 'Tabs'});
+  await expect(strip.locator('.tab')).toHaveCount(2);
+  await strip.locator('.tab').first().click({button: 'right'});
+  await page.getByRole('menuitem', {name: 'Move to Work'}).click();
+  await expect(strip.locator('.tab')).toHaveCount(1);
+  await page.getByRole('button', {name: /^Workspace: Main/}).click();
+  await expect(page.getByRole('button', {name: /^Workspace: Work/})).toBeVisible();
+  await expect(strip.locator('.tab')).toHaveCount(1);
+  await expect(strip).toContainText('Start Page');
+});

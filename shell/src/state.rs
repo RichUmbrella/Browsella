@@ -78,7 +78,7 @@ impl Shell {
             let failed = LOAD_FAILED.with_borrow(|failed| failed.contains(&browser.identifier()));
             let muted = browser.host().is_some_and(|host| host.is_audio_muted() != 0);
             Some(json!({"id": browser.identifier(), "url": url, "pendingUrl": pending_url(&browser), "title": title, "failed": failed, "crashed": content_requests::crashed(browser.identifier()),
-                "pinned": self.pinned.contains(&browser.identifier()), "group": self.tab_group.get(&browser.identifier()), "muted": muted, "frozen": tab_freezer::is_frozen(browser.identifier()),
+                "pinned": self.pinned.contains(&browser.identifier()), "group": self.tab_group.get(&browser.identifier()), "workspace": self.tab_workspace.get(&browser.identifier()).copied().unwrap_or(0), "muted": muted, "frozen": tab_freezer::is_frozen(browser.identifier()),
                 "loading": browser.is_loading() != 0, "favicon": favicon_for(browser.identifier()),
                 "failedUrl": content_requests::failed_url(browser.identifier())}))
         }).collect();
@@ -127,12 +127,13 @@ impl Shell {
             "needsRestart": needs_restart,
             "extensionsDir": self.extensions_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
             "importResult": self.import_result,
-            "canReopenClosed": !self.closed_tabs.is_empty(), "groups": self.groups, "splitId": self.split_id, "isPrivate": self.private,
+            "canReopenClosed": !self.closed_tabs.is_empty(), "groups": self.groups, "splitId": self.split_shown(), "isPrivate": self.private,
             "blockingEnabled": network_blocker::enabled(),
             "blockingAllowedHere": active.main_frame().is_some_and(|f| network_blocker::allowed_on(&CefString::from(&f.url()).to_string())),
             "blockedTotal": network_blocker::blocked(),
             "tabFreezeMinutes": tab_freezer::minutes(),
             "tabFreezeExclusions": tab_freezer::exclusions(),
+            "workspaces": self.workspaces, "workspace": self.workspace.get(),
             "omni": {"query": self.omni_query, "open": self.omni_open, "index": self.omni_index},
             "blockedRequests": network_blocker::blocked_for(active.identifier()), "shortcuts": self.shortcuts,
             "restoreTabs": self.restore_tabs,

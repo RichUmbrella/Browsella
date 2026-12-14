@@ -82,13 +82,16 @@ impl Shell {
     /// overlay (sidebar mode) would otherwise paint black over the page.
     /// Chrome-style tabs keep the legacy content-panel path.
     pub(super) fn adopt_tab(&mut self, tab: &BrowserView, chrome_style: bool) -> Option<OverlayController> {
-        if chrome_style {
+        let overlay = if chrome_style {
             self.content_panel.add_child_view(Some(&mut View::from(tab)));
             self.content_layout.set_flex_for_view(Some(&mut View::from(tab)), 1);
             None
         } else {
             self.window.add_overlay_view(Some(&mut View::from(tab)), DockingMode::CUSTOM, 1)
-        }
+        };
+        // A new tab joins the workspace on screen (its browser exists once the view is attached).
+        if let (Some(browser), space @ 1..) = (tab.browser(), self.workspace.get()) { self.tab_workspace.insert(browser.identifier(), space); }
+        overlay
     }
 
     /// Add the chrome overlay view if not yet added. Ordering matters: tab
@@ -217,8 +220,18 @@ impl Shell {
             if let Some(host) = browser.host() { host.close_browser(1); }
         }
         if self.split_id == Some(id) { self.split_id = None; self.split_left = None; }
+        let space = self.workspace.get();
         if index < self.active { self.active -= 1; }
         else if self.active >= self.tabs.len() { self.active = self.tabs.len() - 1; }
+        // Stay in the workspace: its nearest tab, or a new start page if this was its last.
+        if self.workspace_at(self.active) != space {
+            let near = (0..self.tabs.len()).filter(|&i| self.workspace_at(i) == space)
+                .min_by_key(|&i| (i as isize - index as isize).unsigned_abs());
+            match near {
+                Some(i) => self.active = i,
+                None => { self.add_tab(START, RuntimeStyle::ALLOY, ChromeToolbarType::NONE); self.active = self.tabs.len() - 1; }
+            }
+        }
         self.show_active();
         Some(())
     }
@@ -239,18 +252,52 @@ impl Shell {
         leave::forget(id);
         self.pinned.remove(&id);
         if self.tab_group.remove(&id).is_some() { self.prune_groups(); }
+        self.tab_workspace.remove(&id);
         self.openers.remove(&id);
         self.mru.retain(|t| *t != id);
         if self.split_id == Some(id) { self.split_id = None; self.split_left = None; }
     }
 
+    /// The workspace of the tab at `index` (0: the main one).
+    pub(super) fn workspace_at(&self, index: usize) -> u32 {
+        self.tabs.get(index).and_then(|t| t.browser()).and_then(|b| self.tab_workspace.get(&b.identifier()).copied()).unwrap_or(0)
+    }
+
+    /// The split partner, unless it waits in another workspace.
+    pub(super) fn split_shown(&self) -> Option<i32> {
+        self.split_id.filter(|id| self.tab_workspace.get(id).copied().unwrap_or(0) == self.workspace.get())
+    }
+
+    /// Shows workspace `id`: its last active tab, or a new start page in it.
+    pub(super) fn switch_workspace(&mut self, id: u32) -> Option<()> {
+        if id != 0 && !self.workspaces.iter().any(|w| w.id == id) { return None; }
+        if self.workspace.get() == id { return Some(()); }
+        // Come back to this tab later (the first tab after start-up was never activated).
+        if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); }
+        let last = self.mru.iter().filter_map(|tab| self.tab_index(*tab)).find(|&i| self.workspace_at(i) == id);
+        match last.or_else(|| (0..self.tabs.len()).find(|&i| self.workspace_at(i) == id)) {
+            Some(i) => self.active = i,
+            None => {
+                if self.tabs.len() >= 128 { return None; }
+                self.workspace.set(id);
+                self.add_tab(START, RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
+                self.active = self.tabs.len() - 1;
+            }
+        }
+        if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); }
+        self.tabs_dirty.set(true);
+        self.show_active();
+        Some(())
+    }
+
     pub(super) fn show_active(&self) {
+        self.workspace.set(self.workspace_at(self.active));
         self.end_page_fullscreen_if_inactive();
         if self.ext_shown.get() { self.ext_photo.set(None); }
         let active_id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
         for (index, tab) in self.tabs.iter().enumerate() {
             let id = tab.browser().map(|b| b.identifier());
-            let visible = index == self.active || (self.split_id.is_some() && id == self.split_id && id != active_id);
+            let visible = index == self.active || (id.is_some() && id == self.split_shown() && id != active_id);
             let vis = visible as i32;
             if let Some(browser) = tab.browser() {
                 if visible { wake(&browser); tab_freezer::shown(&browser); } else { tab_freezer::hidden(browser.identifier()); }

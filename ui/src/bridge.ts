@@ -26,7 +26,12 @@ export interface Tab {
   crashed?: boolean;
   /** Id of the tab group this tab is in. */
   group?: number | null;
+  /** Id of its workspace (0 or absent: the main one). */
+  workspace?: number;
 }
+
+/** A named set of tabs. The main one (id 0) is not listed. */
+export interface Workspace { id: number; name: string; }
 
 export const GROUP_COLORS = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'] as const;
 export interface TabGroup {
@@ -73,6 +78,9 @@ export interface ExtensionInstallProgress {
 export interface BrowserState {
   tabs: readonly Tab[];
   groups?: readonly TabGroup[];
+  workspaces?: readonly Workspace[];
+  /** The workspace on screen (0: the main one). */
+  workspace?: number;
   activeId: number;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -187,6 +195,10 @@ export type BrowserCommand =
   | { type: 'updateGroup'; group: number; name?: string; color?: TabGroup['color']; collapsed?: boolean }
   | { type: 'ungroup' | 'closeGroup'; group: number }
   | { type: 'moveGroup'; group: number; to: number }
+  | { type: 'newWorkspace'; name: string }
+  | { type: 'switchWorkspace' | 'deleteWorkspace'; id: number }
+  | { type: 'renameWorkspace'; id: number; name: string }
+  | { type: 'moveToWorkspace'; tab: number; workspace: number }
   | { type: 'openSettings'; section?: string }
   | { type: 'installWebStoreExtension'; id: string }
   | { type: 'setZoom'; percent: number }

@@ -49,8 +49,10 @@ impl Shell {
     /// After a drag: a tab dropped inside a group joins it; one dragged away from its group leaves it.
     pub(super) fn regroup_moved(&mut self, id: i32) {
         let Some(at) = find_after(&self.tabs, id) else { return };
-        let left = at.checked_sub(1).and_then(|i| self.group_of_index(i));
-        let right = self.group_of_index(at + 1);
+        // Its neighbours in its own workspace: tabs of others may sit between, unseen.
+        let here = |i: &usize| self.workspace_at(*i) == self.workspace_at(at);
+        let left = (0..at).rev().find(here).and_then(|i| self.group_of_index(i));
+        let right = (at + 1..self.tabs.len()).find(here).and_then(|i| self.group_of_index(i));
         let own = self.tab_group.get(&id).copied();
         if left.is_some() && left == right { self.tab_group.insert(id, left.unwrap()); }
         else if own.is_some() && left != own && right != own { self.tab_group.remove(&id); }

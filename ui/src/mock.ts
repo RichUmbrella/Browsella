@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { GROUP_COLORS, type Bookmark, type BrowserBridge, type BrowserState, type TabGroup } from './bridge';
+import { GROUP_COLORS, type Bookmark, type BrowserBridge, type BrowserState, type TabGroup, type Workspace } from './bridge';
 
 const articleUrl = 'https://fieldnotes.example/the-tidal-forest';
 const article = `<html lang="en"><head><title>The tidal forest</title></head><body><article>
@@ -18,6 +18,10 @@ export function createMockBridge(): BrowserBridge {
     {id: 2, entries: [articleUrl], index: 0, pinned: false, muted: false, group: null as number | null},
   ];
   let groups: TabGroup[] = [];
+  // ?spaces starts with a second workspace (local tests only).
+  const workspaces: Workspace[] = typeof location !== 'undefined' && new URLSearchParams(location.search).has('spaces') ? [{id: 1, name: 'Work'}] : [];
+  const inSpace = new Map<number, number>();
+  const spaceOf = (id: number) => inSpace.get(id) ?? 0;
   // A made-up login so Settings → Passwords has something to show in local tests.
   let logins = [{origin: 'https://fieldnotes.example', username: 'reader@fieldnotes.example', password: 'tide-pool-42'}];
   let neverSave: string[] = [];
@@ -34,7 +38,8 @@ export function createMockBridge(): BrowserBridge {
   const active = () => tabs.find(tab => tab.id === activeId)!;
   const currentUrl = () => active().entries[active().index];
   const snapshot = (): BrowserState => ({
-    tabs: tabs.map(tab => ({id: tab.id, url: tab.entries[tab.index], pinned: tab.pinned, muted: tab.muted, group: tab.group})),
+    tabs: tabs.map(tab => ({id: tab.id, url: tab.entries[tab.index], pinned: tab.pinned, muted: tab.muted, group: tab.group, workspace: spaceOf(tab.id)})),
+    workspaces, workspace: spaceOf(activeId),
     groups: groups.map(g => ({...g})),
     passwords: logins.map(({origin, username}) => ({origin, username})),
     neverSave: [...neverSave],
@@ -207,6 +212,17 @@ export function createMockBridge(): BrowserBridge {
         case 'closeGroup':
           for (const item of tabs.filter(t => t.group === command.group)) this.dispatch({type: 'close', id: item.id});
           return;
+        case 'switchWorkspace': {
+          const target = tabs.find(t => spaceOf(t.id) === command.id);
+          if (target) { activeId = target.id; break; }
+          activeId = nextId++;
+          tabs.push({id: activeId, entries: ['browsella://start'], index: 0, pinned: false, muted: false, group: null});
+          inSpace.set(activeId, command.id);
+          break;
+        }
+        case 'moveToWorkspace':
+          inSpace.set(command.tab, command.workspace);
+          break;
         case 'setDownloadsDir':
           downloadsDir = command.dir.trim() || null;
           break;

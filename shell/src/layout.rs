@@ -129,11 +129,12 @@ impl Shell {
         let ch = win_h.saturating_sub(header_h).max(1);
         let tab_id = |tab: &BrowserView| tab.browser().map(|b| b.identifier());
         let active_id = self.tabs.get(self.active).and_then(|t| tab_id(t));
-        let split_on = !page_full && self.split_id.is_some() && self.split_id != active_id;
+        let split = self.split_shown();
+        let split_on = !page_full && split.is_some() && split != active_id;
         let mut visible_idx: Vec<usize> = Vec::new();
         if !covered {
             for (i, tab) in self.tabs.iter().enumerate() {
-                let is_split = split_on && tab_id(tab) == self.split_id && tab_id(tab) != active_id;
+                let is_split = split_on && tab_id(tab) == split && tab_id(tab) != active_id;
                 if i == self.active || is_split { visible_idx.push(i); }
             }
         }
