@@ -39,6 +39,8 @@ thread_local! {
     static ASK: RefCell<Option<Ask>> = const { RefCell::new(None) };
     static LAST_PAGE: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    /// Dialogs from another page on screen (the other split half) while one is open: shown in turn.
+    static WAITING: RefCell<std::collections::VecDeque<(i32, i32, Value, Reply)>> = const { RefCell::new(std::collections::VecDeque::new()) };
 }
 
 wrap_task! {
@@ -85,7 +87,7 @@ fn owner(browser: &Browser) -> Option<i32> {
 }
 
 fn show(tab: i32, page: i32, mut card: Value, at: Option<(i32, i32)>, reply: Reply) {
-    cancel();
+    release(false);
     let id = NEXT.with(|next| next.replace(next.get() + 1));
     card["id"] = id.into();
     LAST_PAGE.set(page);
@@ -109,13 +111,38 @@ pub fn other_page() -> Option<BrowserView> {
 }
 
 /// Drops the open card, answering it as the user pressing Escape would.
-pub fn cancel() {
+pub fn cancel() { release(true); }
+
+/// Closes the open card unanswered; `next` then shows the next waiting dialog.
+fn release(next: bool) {
     if let Some(ask) = ASK.with_borrow_mut(Option::take) { give(ask.reply, None); }
+    if next { show_next(); }
+}
+
+/// The next waiting dialog whose page is still on screen; the others are answered "cancel".
+fn show_next() {
+    while let Some((tab, page, card, reply)) = WAITING.with_borrow_mut(|queue| queue.pop_front()) {
+        if on_screen(tab) { show(tab, page, card, None, reply); return; }
+        give(reply, None);
+    }
+}
+
+/// A dialog that has to wait for the open one; every waiting callback is still answered exactly once.
+fn wait(tab: i32, page: i32, card: Value, reply: Reply) { WAITING.with_borrow_mut(|queue| queue.push_back((tab, page, card, reply))); }
+
+/// `page` navigated or closed: its waiting dialogs are gone with it.
+fn forget_waiting(page: i32) {
+    let gone = WAITING.with_borrow_mut(|queue| {
+        let (gone, kept): (std::collections::VecDeque<_>, _) = std::mem::take(queue).into_iter().partition(|w| w.1 == page);
+        *queue = kept; gone
+    });
+    for (.., reply) in gone { give(reply, None); }
 }
 
 pub fn answer(id: u64, answer: Option<Answer>) -> Option<()> {
     let ask = ASK.with_borrow_mut(|slot| if slot.as_ref()?.id == id { slot.take() } else { None })?;
     give(ask.reply, answer);
+    show_next();
     Some(())
 }
 
@@ -205,10 +232,11 @@ wrap_jsdialog_handler! {
                        message_text: Option<&CefString>, default_prompt_text: Option<&CefString>,
                        callback: Option<&mut JsdialogCallback>, _suppress_message: Option<&mut i32>) -> i32 {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
-            let Some(tab) = owner(browser).filter(|_| !taken(browser)) else { return 0 };
+            let Some(tab) = owner(browser) else { return 0 };
             let kind = if dialog_type == JsdialogType::ALERT { "alert" } else if dialog_type == JsdialogType::CONFIRM { "confirm" } else { "prompt" };
-            show(tab, browser.identifier(), json!({"type": kind, "site": site(&clip(origin_url)), "text": clip(message_text), "value": clip(default_prompt_text)}),
-                None, Reply::Dialog(callback.clone()));
+            let card = json!({"type": kind, "site": site(&clip(origin_url)), "text": clip(message_text), "value": clip(default_prompt_text)});
+            if taken(browser) { wait(tab, browser.identifier(), card, Reply::Dialog(callback.clone())); }
+            else { show(tab, browser.identifier(), card, None, Reply::Dialog(callback.clone())); }
             1
         }
         fn on_before_unload_dialog(&self, browser: Option<&mut Browser>, _message_text: Option<&CefString>, is_reload: i32,
@@ -216,12 +244,14 @@ wrap_jsdialog_handler! {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
             // The window is already closing: `leave` asked before it started.
             if super::CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 { callback.cont(1, None); return 1; }
-            let Some(tab) = owner(browser).filter(|_| !taken(browser)) else { return 0 };
-            show(tab, browser.identifier(), json!({"type": if is_reload != 0 { "reload" } else { "leave" }}), None, Reply::Dialog(callback.clone()));
+            let Some(tab) = owner(browser) else { return 0 };
+            let card = json!({"type": if is_reload != 0 { "reload" } else { "leave" }});
+            if taken(browser) { wait(tab, browser.identifier(), card, Reply::Dialog(callback.clone())); }
+            else { show(tab, browser.identifier(), card, None, Reply::Dialog(callback.clone())); }
             1
         }
         fn on_reset_dialog_state(&self, browser: Option<&mut Browser>) {
-            if let Some(browser) = browser { defer(Pending::AskGone(browser.identifier())); }
+            if let Some(browser) = browser { forget_waiting(browser.identifier()); defer(Pending::AskGone(browser.identifier())); }
         }
     }
 }
