@@ -175,7 +175,8 @@ impl Shell {
 
     /// Destroy overlay/view for a popup browser that has now closed.
     pub(super) fn destroy_closed_ext_popup(&mut self, browser_id: i32) {
-        if self.ext_popup.as_ref().and_then(|view| view.browser()).map(|b| b.identifier()) == Some(browser_id) {
+        // Closed by its own page: the view has no browser any more.
+        if self.ext_popup.as_ref().is_some_and(|view| view.browser().is_none_or(|b| b.identifier() == browser_id)) {
             if let Some(overlay) = self.ext_popup_overlay.take() {
                 overlay.set_visible(0);
                 overlay.destroy();
@@ -224,13 +225,17 @@ impl Shell {
         if self.ext_popup.is_some() { self.close_ext_popup(); }
         let meta = extensions::read_extension_meta(dir);
         let popup = meta.popup?;
-        let url = format!("chrome-extension://{}/{}", meta.id, popup);
+        self.open_ext_page(dir, &format!("chrome-extension://{}/{}", meta.id, popup), x, y)
+    }
+
+    /// An extension's page as a card under the toolbar: its button's pop-up, or a pop-up window it asked for.
+    pub(super) fn open_ext_page(&mut self, dir: &str, url: &str, x: Option<i32>, y: Option<i32>) -> Option<()> {
         self.close_ext_popup();
         let _ = self.set_popover(None);
         // Transparent-background view (like the popover) so extension pages
         // with rounded/transparent edges composite over the page instead of
         // painting an opaque square behind them.
-        let view = chrome_view(&url, ExtensionPopupClient::new());
+        let view = chrome_view(url, ExtensionPopupClient::new());
         view.set_visible(0);
         let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, 1)?;
         self.ext_popup_x = x.unwrap_or(self.window.size().width - 120);

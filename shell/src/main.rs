@@ -159,6 +159,8 @@ pub(crate) enum Pending {
     ResizeExtPopup(i32, i32, i32),
     ExtPopupLoaded(i32),
     /// A `window.open` popup whose native window was cancelled; open as a tab.
+    /// A pop-up window an extension asked for: a card in this window instead.
+    OpenPopupCard(String),
     OpenPopupTab { url: String, foreground: bool, current: bool, opener: i32 },
     /// A permission prompt decision to persist (resolve runs inside dispatch,
     /// where SHELL is already mutably borrowed — defer the mutation).
@@ -389,6 +391,13 @@ fn place_popup_cards(window: &Window, raise: bool) {
         !all.is_empty()
     }));
     if placed { refresh_popup_addresses(|_| true); }
+}
+
+wrap_task! {
+    struct OpenWebCard { window: Window, popup: BrowserView }
+    impl Task {
+        fn execute(&self) { let _ = open_popup_card(&self.window, self.popup.clone(), asks::ACTIVE_TAB.load(Ordering::Relaxed), 480, 640); }
+    }
 }
 
 wrap_task! {
@@ -639,7 +648,11 @@ fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: W
     // Scripted popups (window.open with size features: sign-in, payment)
     // need a real window so the page keeps its handle (window.opener,
     // postMessage, popup.closed). Let CEF create it.
-    if disposition == WindowOpenDisposition::NEW_POPUP && !url.starts_with("chrome-extension://") { return 0; }
+    if disposition == WindowOpenDisposition::NEW_POPUP {
+        if !url.starts_with("chrome-extension://") { return 0; }
+        defer(Pending::OpenPopupCard(url));
+        return 1;
+    }
     // CEF can report one window.open twice (popup creation plus its first
     // navigation); collapse same-URL reports arriving together.
     let duplicate = LAST_POPUP.with_borrow(|last| {
@@ -904,6 +917,16 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             shell.ext_popup_width = width;
             shell.ext_popup_height = height;
             shell.layout_views();
+        }
+        Pending::OpenPopupCard(url) => {
+            if let Some(id) = url.strip_prefix("chrome-extension://").and_then(|rest| rest.split('/').next()) {
+                let dir = shell.extensions.iter().find(|dir| shell.loaded_extensions.contains(*dir) && extensions::read_extension_meta(dir).id == id).cloned();
+                if let Some(dir) = dir { let _ = shell.open_ext_page(&dir, &url, None, None); }
+            } else if web_url(&url).is_some() {
+                let popup = view(&url, ContentClient::new(), RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
+                // Posted: placing the card reads the shell, which is borrowed here.
+                post_task(ThreadId::UI, Some(&mut OpenWebCard::new(shell.window.clone(), popup)));
+            }
         }
         Pending::OpenPopupTab { url, foreground, current, opener } => {
             if url.starts_with("chrome-extension://") {
@@ -1380,6 +1403,10 @@ wrap_load_handler! {
 wrap_load_handler! {
     struct ExtPopupLoad;
     impl LoadHandler {
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+            let Some(frame) = frame.filter(|f| f.is_main() != 0) else { return };
+            frame.execute_java_script(Some(&include_str!("extension_windows.js").into()), None, 0);
+        }
         fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _http_status_code: i32) {
             if !frame.as_ref().is_some_and(|f| f.is_main() != 0) { return; }
             if let Some(b) = browser.as_ref() { defer(Pending::ExtPopupLoaded(b.identifier())); }
@@ -4539,7 +4566,8 @@ wrap_request_handler! {
             let url = CefString::from(&request.url()).to_string();
             // DevTools and view-source windows also get this client: leave them.
             if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("chrome-extension://")) { return 0; }
-            defer(Pending::OpenPopupTab { url, foreground: true, current: false, opener: -1 });
+            let popup = browser.host().is_some_and(|host| window_shape::is_popup_window(host.window_handle()));
+            defer(if popup { Pending::OpenPopupCard(url) } else { Pending::OpenPopupTab { url, foreground: true, current: false, opener: -1 } });
             post_task(ThreadId::UI, Some(&mut CloseForeign::new(browser.clone())));
             drain_pending();
             1
@@ -4755,6 +4783,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .take(64)
         .collect();
     let loaded_extensions: std::collections::BTreeSet<String> = active_extensions.iter().cloned().collect();
+    // Only our copies in the profile, never a folder of the user's.
+    if let Some(root) = session_path.as_ref().filter(|_| !subprocess).and_then(|path| path.parent()).map(|profile| profile.join("extensions")) {
+        for dir in active_extensions.iter().map(std::path::Path::new).filter(|dir| dir.parent().is_some_and(|parent| parent == root || Some(parent) == root.canonicalize().ok().as_deref())) {
+            let _ = extensions::ready_worker(dir);
+        }
+    }
     let mut app = AppShell::new(Startup::new(root, style, frameless, toolbar, urls, session_path, private, loaded_extensions, app_name.clone(), loaded_session),
         Renderer::new(RendererSideRouter::new(MessageRouterConfig::default())), active_extensions);
     let exit = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());

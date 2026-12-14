@@ -405,6 +405,41 @@ fn resolve_msg(dir: &Path, manifest: &Value, raw: &str) -> String {
     raw.to_owned()
 }
 
+/// Puts `extension_windows.js` in front of the extension's service worker (our own copy in the
+/// profile). New file names when the script changes: Chromium keeps running a worker it knows.
+pub fn ready_worker(dir: &Path) -> Option<()> {
+    const SCRIPT: &str = include_str!("extension_windows.js");
+    let path = dir.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let own = clean_rel(manifest["browsella_worker"].as_str().or(manifest["background"]["service_worker"].as_str()))?;
+    let version = SCRIPT.bytes().fold(0x811c_9dc5u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    // Beside the extension's own file, so the paths in it still resolve.
+    let own = Path::new(own.trim_start_matches("./")).to_path_buf();
+    let file = own.file_name()?.to_str()?.to_owned();
+    let (script, worker) = (format!("browsella-windows-{version:08x}.js"), format!("browsella-worker-{version:08x}.js"));
+    let wrapper = own.with_file_name(&worker).to_str()?.to_owned();
+    if manifest["background"]["service_worker"] == wrapper.as_str() && dir.join(&wrapper).is_file() { return Some(()); }
+    if !dir.join(&own).is_file() { return None; }
+    let (script_at, file_at) = (serde_json::to_string(&format!("./{script}")).ok()?, serde_json::to_string(&format!("./{file}")).ok()?);
+    let code = if manifest["background"]["type"] == "module" { format!("import {script_at};\nimport {file_at};\n") }
+        else { format!("importScripts({script_at}, {file_at});\n") };
+    std::fs::write(dir.join(own.with_file_name(&script)), SCRIPT).ok()?;
+    std::fs::write(dir.join(&wrapper), code).ok()?;
+    // Chromium starts the worker it has registered for this version, and refuses when the file name differs:
+    // the copy gets a version of its own. The extension and our lists still see the real one.
+    let real = manifest["browsella_version"].as_str().or(manifest["version"].as_str())?.to_owned();
+    let mut parts: Vec<&str> = real.split('.').take(3).collect();
+    parts.resize(3, "0");
+    manifest["version"] = format!("{}.{}", parts.join("."), version % 60_000 + 1).into();
+    manifest["browsella_version"] = real.into();
+    manifest["browsella_worker"] = own.to_str()?.into();
+    manifest["background"]["service_worker"] = wrapper.into();
+    // The manifest last and whole: a half-written one would lose the extension.
+    let fresh = dir.join("browsella-manifest.tmp");
+    std::fs::write(&fresh, serde_json::to_vec_pretty(&manifest).ok()?).ok()?;
+    std::fs::rename(fresh, path).ok()
+}
+
 fn clean_rel(raw: Option<&str>) -> Option<String> {
     let s = raw?.trim().trim_start_matches('/');
     if s.is_empty() || s.contains("..") { None } else { Some(s.to_owned()) }
@@ -473,7 +508,7 @@ pub fn read_extension_meta(dir: &str) -> ExtensionMeta {
     let resolved_name = resolve_msg(path, &json, name_raw);
     let name = if resolved_name.starts_with("__MSG_") { fallback } else { resolved_name }
         .chars().take(100).collect();
-    let version = json["version"].as_str().unwrap_or("").chars().take(32).collect();
+    let version = json["browsella_version"].as_str().or(json["version"].as_str()).unwrap_or("").chars().take(32).collect();
     let icon_rel = pick_icon_path(&json["action"]["default_icon"])
         .or_else(|| pick_icon_path(&json["browser_action"]["default_icon"]))
         .or_else(|| pick_icon_path(&json["icons"]));
@@ -502,6 +537,25 @@ pub fn read_extension_meta(dir: &str) -> ExtensionMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_worker_is_wrapped_once() {
+        let dir = std::env::temp_dir().join(format!("browsella-worker-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("js")).unwrap();
+        std::fs::write(dir.join("js/bg.js"), "").unwrap();
+        std::fs::write(dir.join("manifest.json"), r#"{"name":"x","version":"1.2","background":{"service_worker":"js/bg.js","type":"module"}}"#).unwrap();
+        ready_worker(&dir).unwrap();
+        let first = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
+        ready_worker(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("manifest.json")).unwrap(), first);
+        let manifest: Value = serde_json::from_str(&first).unwrap();
+        let worker = std::fs::read_to_string(dir.join(manifest["background"]["service_worker"].as_str().unwrap())).unwrap();
+        assert!(worker.starts_with("import \"./browsella-windows-") && worker.ends_with("import \"./bg.js\";\n"));
+        assert_eq!(manifest["browsella_worker"], "js/bg.js");
+        assert!(manifest["version"].as_str().unwrap().starts_with("1.2.0."));
+        assert_eq!(read_extension_meta(dir.to_str().unwrap()).version, "1.2");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_store_install_replaces_what_was_there() {

@@ -3,7 +3,7 @@
 //! The main window stays square. Chromium antialiases the inner cards.
 
 use std::cell::RefCell;
-use std::ffi::{c_char, c_int, c_ulong, c_void};
+use std::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 
 #[repr(C)]
 struct XRectangle {
@@ -48,6 +48,10 @@ unsafe extern "C" {
     fn XSetErrorHandler(handler: Option<unsafe extern "C" fn(*mut c_void) -> c_int>) -> Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
     fn XGetImage(display: *mut c_void, window: c_ulong, x: c_int, y: c_int, width: c_int, height: c_int, plane_mask: c_ulong, format: c_int) -> *mut c_void;
     fn XGetPixel(image: *mut c_void, x: c_int, y: c_int) -> c_ulong;
+    fn XInternAtom(display: *mut c_void, name: *const c_char, only_if_exists: c_int) -> c_ulong;
+    fn XGetWindowProperty(display: *mut c_void, window: c_ulong, property: c_ulong, offset: c_long, length: c_long, delete: c_int, kind: c_ulong,
+        actual: *mut c_ulong, format: *mut c_int, items: *mut c_ulong, left: *mut c_ulong, data: *mut *mut u8) -> c_int;
+    fn XFree(data: *mut c_void) -> c_int;
     fn XDestroyImage(image: *mut c_void) -> c_int;
 }
 
@@ -115,6 +119,19 @@ pub fn rect_rgba(handle: c_ulong, x_px: i32, y_px: i32, w_px: i32, h_px: i32) ->
     }
     unsafe { XDestroyImage(image); }
     Some(pixels)
+}
+
+/// Did Chromium make this window as a pop-up (`windows.create({type: 'popup'})`), not for tabs?
+pub fn is_popup_window(handle: c_ulong) -> bool {
+    let Some(display) = display_or_none().filter(|_| handle != 0) else { return false };
+    let (mut actual, mut format, mut items, mut left, mut data) = (0, 0, 0, 0, std::ptr::null_mut());
+    unsafe {
+        let role = XInternAtom(display, c"WM_WINDOW_ROLE".as_ptr(), 1);
+        if role == 0 || XGetWindowProperty(display, handle, role, 0, 16, 0, 0, &mut actual, &mut format, &mut items, &mut left, &mut data) != 0 || data.is_null() { return false; }
+        let popup = format == 8 && std::slice::from_raw_parts(data, items as usize) == b"pop-up";
+        XFree(data.cast());
+        popup
+    }
 }
 
 pub fn average_region(handle: c_ulong, x_px: i32, y_px: i32, size_px: i32) -> Option<(u8, u8, u8)> {
