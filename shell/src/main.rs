@@ -128,6 +128,8 @@ pub(crate) enum Pending {
     DesktopLaunch(Vec<String>),
     ShowDownloads,
     PopoverLoaded,
+    /// The other half of a split view got the keyboard (a click in it).
+    HalfFocused(i32),
     /// Show the card `asks` just queued.
     Ask(String),
     /// The page on screen's password field: 0 none, 1 visible and empty, 2 typed in.
@@ -486,10 +488,19 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
         Pending::Ask(kind) => {
             // Refused (fullscreen, or already replaced): the page must not wait for it.
             if asks::kind().as_ref() == Some(&kind) {
+                // Clicking into the page doesn't always tell us the address bar lost the keyboard; closing the card would return it there.
+                if shell.tab_focused() { shell.chrome_focus = false; }
                 if shell.set_popover(Some(kind)).is_none() { asks::cancel(); }
                 // The fill offer leaves the keyboard in the page: someone may be typing there already.
                 else if asks::filling().is_some() { shell.popover_quiet.set(true); }
             }
+        }
+        Pending::HalfFocused(id) => {
+            if shell.split_shown() != Some(id) { return; }
+            shell.activate_half(id);
+            shell.remember_tab(id);
+            shell.show_active();
+            changed();
         }
         Pending::LoginField(tab, field) => {
             // Typing in the form or the field going away closes the offer without counting as "Not now".
@@ -1250,6 +1261,17 @@ wrap_find_handler! {
     }
 }
 
+wrap_focus_handler! {
+    // The half of a split view the user clicks is the one the toolbar works on.
+    struct PageFocus;
+    impl FocusHandler {
+        fn on_got_focus(&self, browser: Option<&mut Browser>) {
+            let Some(id) = browser.map(|b| b.identifier()) else { return };
+            if asks::SPLIT_TAB.load(Ordering::Relaxed) == id { defer(Pending::HalfFocused(id)); }
+        }
+    }
+}
+
 wrap_client! {
     struct ContentClient;
     impl Client {
@@ -1259,6 +1281,7 @@ wrap_client! {
         fn permission_handler(&self) -> Option<PermissionHandler> { Some(content_requests::SitePermissions::new()) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(content_requests::ContentDownloads::new()) }
         fn find_handler(&self) -> Option<FindHandler> { Some(PageFind::new()) }
+        fn focus_handler(&self) -> Option<FocusHandler> { Some(PageFocus::new()) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(PageDisplay::new()) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(asks::PageDialogs::new()) }
         fn dialog_handler(&self) -> Option<DialogHandler> { Some(file_picker::FilePicker::new()) }
