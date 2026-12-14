@@ -58,6 +58,92 @@ struct Download {
     saved_path: Option<PathBuf>,
     start: Option<BeforeDownloadCallback>,
     controls: Option<DownloadItemCallback>,
+    received: i64,
+    total: i64,
+    /// Bytes per second while downloading.
+    speed: i64,
+    reason: Option<&'static str>,
+    /// Display order (newest highest): history from earlier runs sorts below this run's downloads.
+    seq: u64,
+}
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+/// A finished download as kept in the profile's `downloads.json`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedDownload {
+    name: String,
+    url: String,
+    state: String,
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    is_pdf: bool,
+    #[serde(default)]
+    total: i64,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// Downloads kept from earlier runs get ids far above Chromium's own, which count from 1.
+const LOADED_IDS: u32 = 1_000_000_000;
+/// Profile folder of a normal (non-private) window: download history and the ask-where switch live there.
+static PROFILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static ASK_WHERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn configure(profile: PathBuf) {
+    ASK_WHERE.store(profile.join("downloads-ask-where").is_file(), std::sync::atomic::Ordering::Relaxed);
+    let saved: Vec<SavedDownload> = std::fs::read(profile.join("downloads.json")).ok()
+        .filter(|bytes| bytes.len() < 4 * 1024 * 1024)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    DOWNLOADS.with_borrow_mut(|items| for (i, d) in saved.into_iter().rev().take(64).rev().enumerate() {
+        let state = match d.state.as_str() { "complete" => "complete", "cancelled" => "cancelled", _ => "failed" };
+        let reason = d.reason.as_deref().and_then(|r| REASONS.iter().map(|(_, text)| *text).chain([reason_text(0)]).find(|text| *text == r));
+        items.insert(LOADED_IDS + i as u32, Download { name: d.name.chars().take(200).collect(), url: d.url, state, percent: 100 * (state == "complete") as i32,
+            is_pdf: d.is_pdf, saved_path: d.path.filter(|p| p.is_absolute()), start: None, controls: None,
+            received: d.total, total: d.total, speed: 0, reason, seq: i as u64 });
+    });
+    let _ = PROFILE.set(profile);
+}
+
+pub fn ask_where() -> bool { ASK_WHERE.load(std::sync::atomic::Ordering::Relaxed) }
+
+pub fn set_ask_where(enabled: bool) -> std::io::Result<()> {
+    let Some(profile) = PROFILE.get() else { return Ok(()) };
+    let flag = profile.join("downloads-ask-where");
+    if enabled { std::fs::write(flag, b"")?; } else if flag.exists() { std::fs::remove_file(flag)?; }
+    ASK_WHERE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Writes the finished downloads to the profile (never in private windows: no profile is set there).
+fn save_history() {
+    let Some(profile) = PROFILE.get() else { return };
+    let saved: Vec<SavedDownload> = DOWNLOADS.with_borrow(|items| { let mut all: Vec<_> = items.values().collect(); all.sort_by_key(|d| d.seq); all }.into_iter()
+        .filter(|d| matches!(d.state, "complete" | "cancelled" | "failed"))
+        .map(|d| SavedDownload { name: d.name.clone(), url: d.url.clone(), state: d.state.into(), path: d.saved_path.clone(),
+            is_pdf: d.is_pdf, total: d.total, reason: d.reason.map(Into::into) }).collect());
+    let Ok(bytes) = serde_json::to_vec(&saved) else { return };
+    let (path, temporary) = (profile.join("downloads.json"), profile.join("downloads.json.tmp"));
+    use std::os::unix::fs::OpenOptionsExt;
+    let written = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)
+        .and_then(|mut file| { use std::io::Write; file.write_all(&bytes) })
+        .and_then(|_| std::fs::rename(&temporary, &path));
+    if let Err(error) = written { eprintln!("Unable to save download history: {error}"); }
+}
+
+/// Chromium's interrupt reasons (cef_download_interrupt_reason_t) in words.
+const REASONS: [(i32, &str); 23] = [
+    (1, "Couldn't write the file"), (2, "No permission to save there"), (3, "Disk is full"),
+    (5, "File name too long"), (6, "File too large for the disk"), (7, "Blocked as unsafe"),
+    (11, "Blocked by the system"), (20, "Network error"), (21, "Network timed out"),
+    (22, "Network disconnected"), (23, "Server unavailable"), (30, "Server error"),
+    (33, "File not found on the server"), (34, "Not signed in to the server"), (35, "Server certificate problem"),
+    (36, "The server refused"), (24, "Invalid request"), (31, "The server can't resume this download"),
+    (37, "Server unreachable"), (38, "The server sent an incomplete file"), (39, "Unsafe redirect"),
+    (41, "Browsella closed during the download"), (50, "Browsella stopped during the download"),
+];
+fn reason_text(code: i32) -> &'static str {
+    REASONS.iter().find(|(c, _)| *c == code).map_or("Download failed", |(_, text)| *text)
 }
 
 thread_local! {
@@ -346,9 +432,10 @@ wrap_permission_handler! {
 }
 
 pub fn downloads() -> Vec<Value> {
-    DOWNLOADS.with_borrow(|items| items.iter().rev().map(|(id, item)| {
+    DOWNLOADS.with_borrow(|items| { let mut all: Vec<_> = items.iter().collect(); all.sort_by_key(|(_, d)| std::cmp::Reverse(d.seq)); all }.into_iter().map(|(id, item)| {
         json!({"id": id, "name": item.name, "url": item.url, "state": item.state, "percent": item.percent,
-            "isPdf": item.is_pdf, "hasPath": item.saved_path.as_ref().is_some_and(|p| p.exists())})
+            "isPdf": item.is_pdf, "hasPath": item.saved_path.as_ref().is_some_and(|p| p.exists()),
+            "received": item.received, "total": item.total, "speed": item.speed, "reason": item.reason})
     }).collect())
 }
 
@@ -363,6 +450,7 @@ pub fn clear_downloads() {
     DOWNLOADS.with_borrow_mut(|items| {
         items.retain(|_, item| !matches!(item.state, "complete" | "cancelled" | "failed"));
     });
+    save_history();
 }
 
 
@@ -621,10 +709,10 @@ wrap_download_handler! {
                 let url = CefString::from(&item.url()).to_string();
                 if !downloadable(&url) { return 1; }
                 // "Save image as": the file picker asks where.
-                let ask = SAVE_AS.with_borrow_mut(|wanted| if wanted.as_deref() == Some(url.as_str()) { wanted.take() } else { None }).is_some();
+                let ask = SAVE_AS.with_borrow_mut(|wanted| if wanted.as_deref() == Some(url.as_str()) { wanted.take() } else { None }).is_some() || ask_where();
                 DOWNLOADS.with_borrow_mut(|items| {
                     if items.len() >= 64 {
-                        if let Some(id) = items.iter().find(|(_, item)| matches!(item.state, "complete" | "cancelled" | "failed")).map(|(id, _)| *id) {
+                        if let Some(id) = items.iter().filter(|(_, item)| matches!(item.state, "complete" | "cancelled" | "failed")).min_by_key(|(_, item)| item.seq).map(|(id, _)| *id) {
                             items.remove(&id);
                         } else { return; }
                     }
@@ -637,7 +725,8 @@ wrap_download_handler! {
                     // only a file: extensions install from the store alone.
                     let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name)));
                     items.insert(item.id(), Download { name, url, state: "saving", percent: 0,
-                        is_pdf, saved_path: None, start: None, controls: None });
+                        is_pdf, saved_path: None, start: None, controls: None, received: 0, total: item.total_bytes(), speed: 0, reason: None,
+                        seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) });
                     match target {
                         Some(path) => callback.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), ask as i32),
                         None => callback.cont(None, 1),
@@ -651,10 +740,15 @@ wrap_download_handler! {
                                callback: Option<&mut DownloadItemCallback>) {
             if let Some(item) = item {
                 super::changed();
-                DOWNLOADS.with_borrow_mut(|items| {
-                    if let Some(record) = items.get_mut(&item.id()) {
-                        if record.start.is_some() { return; }
+                let finished = DOWNLOADS.with_borrow_mut(|items| {
+                    let record = items.get_mut(&item.id())?;
+                    if record.start.is_some() { return None; }
+                    let was = record.state;
+                    {
                         record.percent = item.percent_complete();
+                        record.received = item.received_bytes();
+                        record.total = item.total_bytes();
+                        record.speed = item.current_speed().max(0);
                         record.state = if item.is_complete() != 0 { "complete" }
                             else if item.is_canceled() != 0 { "cancelled" }
                             else if item.is_interrupted() != 0 { "failed" }
@@ -666,8 +760,14 @@ wrap_download_handler! {
                             if std::path::Path::new(&full).exists() { record.saved_path = Some(PathBuf::from(full)); } else { record.state = "failed"; }
                         }
                         record.controls = if matches!(record.state, "downloading" | "paused") { callback.cloned() } else { None };
+                        if record.state == "failed" && record.reason.is_none() {
+                            record.reason = Some(reason_text(*item.interrupt_reason().as_ref() as i32));
+                        }
+                        if record.state != "downloading" { record.speed = 0; }
                     }
+                    Some(was != record.state && matches!(record.state, "complete" | "cancelled" | "failed"))
                 });
+                if finished == Some(true) { save_history(); }
             }
         }
     }

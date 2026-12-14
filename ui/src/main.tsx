@@ -1738,6 +1738,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         </div>
         {downloadsError && <p className="settings-note settings-error" role="alert">{downloadsError}</p>}
         <p className="settings-note">Currently: {browser.downloadsDir ?? 'ask each time'}. Use an absolute path; leave the field empty to be asked where to save each download.</p>
+        <div className="setting">
+          <span>Ask where to save each file</span>
+          <Switch aria-label="Ask where to save each file" checked={!!browser.askWhereToSave || !browser.downloadsDir}
+            disabled={!browser.downloadsDir}
+            onCheckedChange={enabled => bridge.dispatch({type: 'setAskWhereToSave', enabled})} />
+        </div>
       </section>}
       {native && extensionsSection(true)}
       {native && <section className="settings-section" aria-label="Web Apps">
@@ -2521,9 +2527,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         </div>
         {!browser.downloads?.length && <p className="page-empty">No downloads yet.</p>}
         <ul>{browser.downloads?.map(item => <li key={item.id}>
-          <span title={item.url ? `${item.name} — ${item.url}` : item.name}>{item.name}</span>
-          <span className={`dl-state${item.state === 'failed' ? ' dl-state-failed' : ''}`}>{dlStateLabel(item.state, item.percent)}</span>
-          <DownloadActions item={item} bridge={bridge} copy={copyText} />
+          <span className="dl-text">
+            <span className="dl-name" title={item.url ? `${item.name} — ${item.url}` : item.name}>{item.name}</span>
+            <span className={`dl-state${item.state === 'failed' ? ' dl-state-failed' : ''}`} title={dlStateLabel(item)}>{dlStateLabel(item)}</span>
+          </span>
+          <span className="dl-actions"><DownloadActions item={item} bridge={bridge} copy={copyText} /></span>
         </li>)}</ul>
       </Glass>}
     </header>

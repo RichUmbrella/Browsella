@@ -1302,6 +1302,7 @@ enum Command {
     OpenDownload { id: u32 },
     RevealDownload { id: u32 },
     ClearDownloads,
+    SetAskWhereToSave { enabled: bool },
     AddExtension { dir: String },
     RemoveExtension { dir: String },
     PinExtension { dir: String, pinned: bool },
@@ -2541,6 +2542,7 @@ impl Shell {
             Command::ClearDownloads => {
                 content_requests::clear_downloads();
             }
+            Command::SetAskWhereToSave { enabled } => { content_requests::set_ask_where(enabled).ok()?; }
             Command::AddExtension { dir } => {
                 let path = PathBuf::from(dir.trim());
                 if !path.is_absolute() || !path.join("manifest.json").is_file() { return None; }
@@ -4091,7 +4093,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exit = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if exit >= 0 { std::process::exit(exit); }
     let profile = profile.ok_or("Missing browser profile")?;
-    if !private { network_blocker::configure(profile.clone()); tab_freezer::configure(profile.clone()); }
+    if !private { network_blocker::configure(profile.clone()); tab_freezer::configure(profile.clone()); content_requests::configure(profile.clone()); }
     let settings = Settings {
         root_cache_path: profile.to_string_lossy().as_ref().into(),
         cache_path: if private { CefString::default() } else { profile.to_string_lossy().as_ref().into() },

@@ -119,7 +119,7 @@ impl Shell {
         let logins = active.main_frame().and_then(|frame| login_origin(&frame)).map_or_else(Vec::new, |origin|
             self.passwords.iter().filter(|p| p.origin == origin).map(|p| p.username.clone()).take(20).collect::<Vec<_>>());
         Some(json!({"tabs": tabs, "zoomPercent": zoom.round(), "findMatches": matches,
-            "permission": content_requests::prompts(&active), "downloads": content_requests::downloads(),
+            "permission": content_requests::prompts(&active), "downloads": content_requests::downloads(), "askWhereToSave": content_requests::ask_where(),
             "rev": self.lists_rev(),
             "extensionInstall": extensions::current_install(),
             "needsRestart": needs_restart,

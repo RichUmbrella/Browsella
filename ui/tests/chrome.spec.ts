@@ -1,3 +1,4 @@
+import { dlStateLabel } from '../src/download-row';
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { looksLikeUrl } from '../src/bangs';
@@ -332,4 +333,12 @@ test('tab groups: create, name, colour, collapse, ungroup; pinned tabs survive C
   await expect(nav.locator('.tab')).toHaveCount(2);
   await pinned.click({button: 'middle'});
   await expect(nav.locator('.tab')).toHaveCount(2);
+});
+
+test('download rows say progress, speed, time left and why a download failed', () => {
+  expect(dlStateLabel({state: 'downloading', percent: 25, received: 1_000_000, total: 4_000_000, speed: 500_000}))
+    .toBe('25% · 1.0 MB of 4.0 MB · 500 KB/s · 6 s left');
+  expect(dlStateLabel({state: 'downloading', percent: -1, received: 0, total: 0, speed: 0})).toBe('Downloading');
+  expect(dlStateLabel({state: 'failed', percent: 0, reason: 'Disk is full'})).toBe('Failed — Disk is full');
+  expect(dlStateLabel({state: 'complete', percent: 100, total: 2_500_000_000})).toBe('Complete · 2.5 GB');
 });

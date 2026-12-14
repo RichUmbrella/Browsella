@@ -5,8 +5,22 @@ import type { BrowserBridge, BrowserState } from './bridge';
 
 type Item = NonNullable<BrowserState['downloads']>[number];
 
-export function dlStateLabel(state: string, percent: number) {
-  if (state === 'downloading' && percent >= 0) return `${percent}%`;
+const size = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : bytes >= 1e3 ? `${Math.round(bytes / 1e3)} KB` : `${bytes} B`;
+const duration = (seconds: number) => seconds >= 3600 ? `${Math.floor(seconds / 3600)} h ${Math.round(seconds % 3600 / 60)} min` : seconds >= 60 ? `${Math.round(seconds / 60)} min` : `${Math.max(1, Math.round(seconds))} s`;
+
+/** One line about a download: progress, speed and time left while it runs, why it failed after. */
+export function dlStateLabel(item: Pick<Item, 'state' | 'percent' | 'received' | 'total' | 'speed' | 'reason'>) {
+  const {state, percent, received = 0, total = 0, speed = 0} = item;
+  if (state === 'downloading') {
+    const parts = [percent >= 0 ? `${percent}%` : 'Downloading'];
+    if (received > 0) parts.push(total > 0 ? `${size(received)} of ${size(total)}` : size(received));
+    if (speed > 0) parts.push(`${size(speed)}/s`);
+    if (speed > 0 && total > received) parts.push(`${duration((total - received) / speed)} left`);
+    return parts.join(' · ');
+  }
+  if (state === 'failed') return item.reason ? `Failed — ${item.reason}` : 'Failed';
+  if (state === 'complete' && total > 0) return `Complete · ${size(total)}`;
+  if (state === 'paused' && total > 0) return `Paused · ${size(received)} of ${size(total)}`;
   return state.charAt(0).toUpperCase() + state.slice(1);
 }
 

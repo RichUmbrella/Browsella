@@ -91,7 +91,7 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
                 style={{width: item.state === 'downloading' && item.percent >= 0 ? `${item.percent}%` : '40%'}} />
             </span>
             <span className="page-row-url dl-url-line">
-              <span className={`dl-state${item.state === 'failed' ? ' dl-state-failed' : ''}${item.state === 'cancelled' ? ' dl-state-cancelled' : ''}`}>{dlStateLabel(item.state, item.percent)}</span>
+              <span className={`dl-state${item.state === 'failed' ? ' dl-state-failed' : ''}${item.state === 'cancelled' ? ' dl-state-cancelled' : ''}`}>{dlStateLabel(item)}</span>
               <span className="dl-url-suffix">{item.url ? ` · ${item.url}` : ''}</span>
             </span>
           </span>

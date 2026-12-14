@@ -389,8 +389,12 @@ html:has(.browser.native), body:has(.browser.native) { overflow: hidden; height:
 .chrome-prompt > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .download-list { overflow-y: auto; }
 .download-list ul { margin: 0; padding: 0; list-style: none; }
-.download-list li { display: flex; align-items: center; padding: 3px 8px; gap: 8px; flex-wrap: wrap; }
-.download-list li > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.download-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 5px 8px; gap: 10px; }
+.download-list .dl-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.download-list .dl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.download-list .dl-text .dl-state { font-size: 12px; opacity: .78; overflow: hidden; text-overflow: ellipsis; }
+.download-list .dl-text .dl-state-failed { opacity: 1; }
+.download-list .dl-actions { display: flex; align-items: center; gap: 6px; }
 .chrome-popover .download-list li:hover .dl-copy, .chrome-popover .download-list li:focus-within .dl-copy { opacity: 1; }
 .chrome-popover .download-list li:last-child { padding-bottom: 0; }
 .history-link { width: 100%; padding: 6px 0; font-size: 13.5px; text-align: left; background: transparent; color: inherit;
