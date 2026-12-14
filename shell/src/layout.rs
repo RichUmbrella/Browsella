@@ -242,7 +242,7 @@ impl Shell {
         let page = self.tab_overlays.get(self.active).and_then(Option::as_ref).map(OverlayController::bounds);
         reader_view::place(active_id.filter(|_| !covered).zip(page), relayout);
         if relayout {
-            if self.popover_shown.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
+            if self.popover_shown.get() && !self.popover_covered.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
             if self.ext_shown.get() { if let Some(o) = &self.ext_popup_overlay { o.set_visible(1); } }
             self.raise_ext_card();
             TABS_SHOWN.set(Some(std::time::Instant::now()));

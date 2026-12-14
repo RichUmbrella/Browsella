@@ -1639,6 +1639,8 @@ enum Command {
     Popover { kind: Option<String> },
     /// The popover view measured its card; position and show the view at it.
     PopoverSize { width: i32, height: i32 },
+    /// The card page has drawn since `cover_popover_until_painted`: raise it over the page.
+    PopoverPainted { generation: u64 },
     /// The surface card has unmounted (exit complete): retract now.
     PopoverGone,
     TabMenu { open: bool },
@@ -1927,6 +1929,7 @@ wrap_task! {
                     let (was_active, in_page) = (shell.window.is_active() != 0, shell.tab_focused());
                     if let Some(view) = &shell.popover { view.set_visible(1); }
                     if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(1); }
+                    shell.cover_popover_until_painted();
                     shell.popover_shown.set(true);
                     shell.popover_up.set(true);
                     shell.popover_shown_at.set(Some(std::time::Instant::now()));
@@ -1970,6 +1973,13 @@ wrap_task! {
 // Settle step for popover move/resize bursts: after 120ms without a new
 // rect, hide once, lay out at the final rect, then sample+show. Stale
 // generations (newer rects arrived meanwhile) abort.
+wrap_task! {
+    struct RevealPopover { generation: u64 }
+    impl Task {
+        fn execute(&self) { SHELL.with_borrow(|slot| if let Some(shell) = slot { shell.reveal_popover(self.generation); }); }
+    }
+}
+
 wrap_task! {
     struct ResamplePopover { generation: u64 }
     impl Task {
@@ -2310,6 +2320,8 @@ struct Shell {
     popover_gen: std::cell::Cell<u64>,
     popover_sample_pending: std::cell::Cell<bool>,
     popover_shown: std::cell::Cell<bool>,
+    /// Shown, but kept under the tabs until its page has drawn (`cover_popover_until_painted`).
+    popover_covered: std::cell::Cell<bool>,
     /// The card as last on screen when it was hidden for a switch or
     /// reopen: (x, y, w, h in px, RGBA, when). See composite_shows_ghost.
     popover_ghost: RefCell<Option<(i32, i32, i32, i32, Vec<u8>, std::time::Instant)>>,
@@ -2905,6 +2917,7 @@ impl Shell {
                 // A waiting dialog (the other split half) took its place: closing now would cancel it.
                 if asks::kind().is_none() { let _ = self.set_popover(None); }
             }
+            Command::PopoverPainted { generation } => self.reveal_popover(generation),
             Command::PopoverSize { width, height } => {
                 // The card's edges arrive in device pixels. CEF sizes a view
                 // to round(DIP * scale) pixels: take the largest DIP size that
@@ -4225,7 +4238,7 @@ wrap_window_delegate! {
             let mut shell = Shell { window: window.clone(), chrome, chrome_overlay: None,
                 popover: None, popover_overlay: None, popover_kind: None, popover_size: (350, 320), popover_activatable: true,
                 popover_rect: std::cell::Cell::new(-1), popover_gen: std::cell::Cell::new(0),
-                popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_ghost: RefCell::new(None), popover_up: std::cell::Cell::new(false), popover_ready: std::cell::Cell::new(false),
+                popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_covered: std::cell::Cell::new(false), popover_ghost: RefCell::new(None), popover_up: std::cell::Cell::new(false), popover_ready: std::cell::Cell::new(false),
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
                 popover_x: None, popover_w: None, popover_y: None, omni_query: String::new(), omni_open: false, omni_index: -1,
                 ext_popup: None, ext_popup_overlay: None, ext_popup_dir: None, ext_unfocused: None, ext_popup_x: 0, ext_popup_y: None, ext_photo: std::cell::Cell::new(None), ext_bounds_key: std::cell::Cell::new(-1),

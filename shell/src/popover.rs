@@ -14,6 +14,18 @@ pub(super) fn popup_width(preferred: i32, window: i32) -> i32 {
     preferred.clamp(25, 800).min((window - 16).max(1))
 }
 
+/// The average colour of RGBA pixels.
+fn average(pixels: &[u8]) -> [u8; 3] {
+    let sum = pixels.chunks_exact(4).fold([0u64; 3], |sum, p| [sum[0] + u64::from(p[0]), sum[1] + u64::from(p[1]), sum[2] + u64::from(p[2])]);
+    sum.map(|v| (v / (pixels.len() as u64 / 4).max(1)) as u8)
+}
+
+#[test]
+fn the_average_colour_ignores_alpha() {
+    assert_eq!(average(&[0, 10, 200, 255, 100, 30, 100, 0]), [50, 20, 150]);
+    assert_eq!(average(&[]), [0; 3]);
+}
+
 /// True when card `kind` is a menu or dialog of the open extension pop-up.
 fn ext_asks(kind: &Option<String>) -> bool {
     let ext = asks::EXT_POPUP.load(Ordering::Relaxed);
@@ -45,10 +57,20 @@ impl Shell {
         let cover = |from: i32, len: i32, all: i32| ((f64::from(len) * scale).ceil() as i32 + 1).min(px(all) - px(from)).max(1);
         let (pw, ph) = (cover(x, w, window.width), cover(y, h, window.height));
         let (w, h) = (f64::from(pw) / scale, f64::from(ph) / scale);
-        let photo = window_shape::rect_rgba(handle, px(x), px(y), pw, ph).and_then(|pixels| bitmap_png(&pixels, pw, ph));
+        let pixels = window_shape::rect_rgba(handle, px(x), px(y), pw, ph);
+        // A card just shown is one flat colour, its page's background, for a few frames. Make that
+        // the colour the card is about to have: its glass over the average of the page behind it.
+        let behind = pixels.as_ref().map_or([0; 3], |pixels| {
+            let rows = px(unpack_rect(self.popover_rect.get()).3).clamp(1, ph);
+            average(&pixels[..(pw * rows * 4) as usize])
+        });
+        let blend = format!("const t=document.createElement('canvas').getContext('2d'),c=document.querySelector('.chrome-popover');\
+            t.fillStyle='rgb({})';t.fillRect(0,0,1,1);if(c){{t.fillStyle=getComputedStyle(c).backgroundColor;t.fillRect(0,0,1,1);}}\
+            r.style.setProperty('--under','rgb('+t.getImageData(0,0,1,1).data.slice(0,3)+')');", behind.map(|v| v.to_string()).join(","));
+        let photo = pixels.and_then(|pixels| bitmap_png(&pixels, pw, ph));
         let script = match photo {
             Some(png) => format!("{{const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
-                r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');}}"), // braces: a second top-level const would throw
+                r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');{blend}}}"), // braces: a second top-level const would throw
             None => clear.to_owned(),
         };
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
@@ -333,10 +355,36 @@ impl Shell {
         Some(())
     }
 
+    /// A card's first frames are blank (its page's root colour): keep it under the page
+    /// until the card page has drawn three frames (two left one blank frame now and then), as extension pop-ups wait. Only with no other
+    /// layer over the tabs, which raising them would bury.
+    pub(super) fn cover_popover_until_painted(&self) {
+        // Not suggestions: raising the tabs took the keyboard from the address bar for good
+        // (2026-12-14). Their blank frames keep the card's colour instead.
+        let others = self.popover_kind.as_deref() == Some("suggestions") || self.ext_popup.is_some() || reader_view::open_tab().is_some() || POPUP_ADDRESSES.with_borrow(|all| !all.is_empty());
+        let Some(frame) = self.popover.as_ref().and_then(|view| view.browser()).and_then(|b| b.main_frame()).filter(|_| !others) else { return self.popover_covered.set(false) };
+        self.popover_covered.set(true);
+        self.raise_tabs();
+        let generation = self.popover_gen.get();
+        let script = format!("requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>window.cefQuery({{request:'{{\"type\":\"popoverPainted\",\"generation\":{generation}}}',onSuccess(){{}},onFailure(){{}}}}))));"); // a query without callbacks is never sent
+        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+        // shortcut: a fixed fallback in case the page never answers (renderer busy); 150 ms is ~9 frames.
+        post_delayed_task(ThreadId::UI, Some(&mut RevealPopover::new(generation)), 150);
+    }
+
+    pub(super) fn reveal_popover(&self, generation: u64) {
+        if generation != self.popover_gen.get() || !self.popover_shown.get() { return; }
+        self.popover_covered.set(false);
+        let (was_active, in_page) = (self.window.is_active() != 0, self.tab_focused());
+        if let Some(overlay) = &self.popover_overlay { overlay.set_visible(1); }
+        // Re-showing took the keyboard, as at show.
+        if self.popover_quiet.get() && was_active { self.give_keyboard(!in_page); }
+    }
+
     /// Puts the open extension pop-up's own menu or dialog above it again; false when it has none.
     pub(super) fn raise_ext_card(&self) -> bool {
         if !ext_asks(&self.popover_kind) { return false; }
-        if self.popover_shown.get() { if let Some(card) = &self.popover_overlay { card.set_visible(1); } }
+        if self.popover_shown.get() && !self.popover_covered.get() { if let Some(card) = &self.popover_overlay { card.set_visible(1); } }
         true
     }
 
