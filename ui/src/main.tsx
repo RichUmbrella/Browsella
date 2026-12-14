@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
 import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Check, Columns2, Download, EyeOff, Gauge, History, Home, KeyRound, Keyboard, Layers, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
-import { GROUP_COLORS, SITE_PERMISSIONS, type SitePermissionKind, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup, type Workspace } from './bridge';
+import { GROUP_COLORS, SITE_PERMISSIONS, SITE_SETTINGS, type SitePermissionKind, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup, type Workspace } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
 import { createMockBridge } from './mock';
@@ -768,6 +768,14 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     document.body.appendChild(ta); ta.select();
     document.execCommand('copy');
     ta.remove();
+  }
+  /** A copied password leaves the clipboard after 30 s, unless something else was copied since. */
+  async function copySecret(text: string) {
+    await copyText(text);
+    setTimeout(async () => {
+      try { if (await navigator.clipboard.readText() === text) await navigator.clipboard.writeText(''); }
+      catch { /* shortcut: can't read the clipboard here, so it's left alone rather than risk wiping something newer */ }
+    }, 30_000);
   }
   function toggleSidebar() {
     setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false);
@@ -1781,7 +1789,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           }} /></span></div>
         <p className="settings-note">Hide the toolbar for a focused view. Exit with {combo('zen')}.</p>
       </section>
-      {<PasswordsSection browser={browser} bridge={bridge} copy={text => void copyText(text)} />}
+      {<PasswordsSection browser={browser} bridge={bridge} copy={text => void copySecret(text)} />}
       {native && <section className="settings-section" aria-label="Privacy & Security">
         <h2>Privacy &amp; Security</h2>
         <div className="setting"><span id="native-blocking">Block ads and trackers</span>
@@ -2465,7 +2473,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             onCheckedChange={on => bridge.dispatch({type: 'setBlockingAllowed', allowed: !on})} />
         </div>}
         {(/^https?:\/\//.test(active.url)) && <>
-          {(Object.keys(SITE_PERMISSIONS) as SitePermissionKind[]).filter((kind, at) => at < 4 || browser.sitePermissions?.[kind] || shownPermissions.current.has(kind)).map(kind => {
+          {(Object.keys(SITE_PERMISSIONS) as (keyof typeof SITE_PERMISSIONS)[]).filter((kind, at) => at < 4 || browser.sitePermissions?.[kind] || shownPermissions.current.has(kind)).map(kind => {
             shownPermissions.current.add(kind);
             const current = browser.sitePermissions?.[kind] ?? null;
             return <div key={kind} className="setting">
@@ -2474,6 +2482,16 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                 {(['allow', 'deny', null] as const).map(decision => <Button key={decision ?? 'ask'} size="sm"
                   aria-pressed={current === decision}
                   onClick={() => bridge.dispatch({type: 'setSitePermission', kind, decision})}>{decision === 'allow' ? 'Allow' : decision === 'deny' ? 'Block' : 'Ask'}</Button>)}
+              </span>
+            </div>;
+          })}
+          {(Object.keys(SITE_SETTINGS) as (keyof typeof SITE_SETTINGS)[]).map(kind => {
+            const allowed = (browser.sitePermissions?.[kind] ?? (SITE_SETTINGS[kind][1] ? 'allow' : 'deny')) === 'allow';
+            return <div key={kind} className="setting">
+              <span>{SITE_SETTINGS[kind][0]}</span>
+              <span className="actions">
+                {(['allow', 'deny'] as const).map(decision => <Button key={decision} size="sm" aria-pressed={allowed === (decision === 'allow')}
+                  onClick={() => bridge.dispatch({type: 'setSitePermission', kind, decision})}>{decision === 'allow' ? 'Allow' : 'Block'}</Button>)}
               </span>
             </div>;
           })}
@@ -2566,8 +2584,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <span>This page stopped working.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'reload'})}>Reload</Button>
       </Glass>}
+      {/* Always present, so screen readers announce a prompt when its text arrives. */}
+      <div className="visually-hidden" role="status" aria-live="polite">{permission ? `${permission.origin} asks for permission: ${permission.kind}. Allow or Block buttons are in the toolbar.` : ''}</div>
       {permission && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Site permission">
-        <span><strong>{permission.origin}</strong> wants to {permission.kind === 'files' ? 'view and change files or folders you picked' : permission.kind.split(' and ').map(kind => SITE_PERMISSIONS[kind as SitePermissionKind]?.[1] ?? kind).join(' and ')}.</span>
+        <span><strong>{permission.origin}</strong> wants to {permission.kind === 'files' ? 'view and change files or folders you picked' : permission.kind.split(' and ').map(kind => SITE_PERMISSIONS[kind as keyof typeof SITE_PERMISSIONS]?.[1] ?? kind).join(' and ')}.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: false})}>Block</Button>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: true})}>Allow</Button>
       </Glass>}

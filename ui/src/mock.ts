@@ -37,6 +37,7 @@ export function createMockBridge(): BrowserBridge {
   let performanceSaver = typeof location !== 'undefined' && new URLSearchParams(location.search).has('saver'); // ?saver: local tests only
   let bookmarks: Bookmark[] = [];
   let fillOffer = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fillask');
+  let askParam = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('ask') : null;
   // Site permission decisions per origin, as the shell keeps them.
   const sitePermissions = new Map<string, Record<string, 'allow' | 'deny'>>(
     typeof location !== 'undefined' && new URLSearchParams(location.search).has('perms') ? [['https://one.example', {clipboard: 'allow'}]] : []); // ?perms: local tests only
@@ -63,7 +64,12 @@ export function createMockBridge(): BrowserBridge {
     // Preview of an installed app window: ?app=Name (local tests only).
     appName: typeof location !== 'undefined' ? new URLSearchParams(location.search).get('app') : null,
     // ?fillask: the fill offer for the saved logins (local tests only; the pop-up layer draws it).
-    ask: fillOffer ? {id: 1, type: 'fillPassword', site: 'fieldnotes.example', usernames: logins.map(l => l.username)} : undefined,
+    ask: fillOffer ? {id: 1, type: 'fillPassword', site: 'fieldnotes.example', usernames: logins.map(l => l.username)}
+      // ?ask=fullscreen / ?ask=external: those cards, for tests.
+      : askParam === 'fullscreen' ? {id: 1, type: 'fullscreen', site: 'fieldnotes.example'}
+      : askParam === 'external' ? {id: 1, type: 'external', site: 'fieldnotes.example', scheme: 'mailto', app: 'Mail'} : undefined,
+    // ?ask=permission: a camera request waiting in the toolbar.
+    permission: askParam === 'permission' ? {id: 'p1', origin: 'https://one.example', kind: 'camera'} : null,
   });
   let downloadsDir: string | null = null;
   let state = snapshot();
@@ -78,12 +84,14 @@ export function createMockBridge(): BrowserBridge {
       const tab = active();
       switch (command.type) {
         case 'answer':
+          if (askParam && command.id === 1) { document.documentElement.dataset.answered = command.ok ? `open ${command.item}` : 'cancel'; askParam = null; }
           if (fillOffer && command.id === 1) {
             // What was chosen, for tests: a username, or "not now".
             document.documentElement.dataset.filled = command.ok && command.item > 0 ? logins[command.item - 1]?.username ?? '' : 'not now';
             fillOffer = false;
           }
           break;
+        case 'resolvePermission': if (askParam === 'permission') askParam = null; break;
         case 'setPerformanceSaver': performanceSaver = command.enabled; break;
         case 'setSitePermission': {
           const site = {...sitePermissions.get(origin(currentUrl()))};

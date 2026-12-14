@@ -16,11 +16,22 @@ export const SITE_PERMISSIONS = {
   network: ['Local network', 'reach other devices on your network'],
   computer: ['Apps on this computer', 'reach other apps and services on this computer'],
 } as const;
-export type SitePermissionKind = keyof typeof SITE_PERMISSIONS;
+/** Per-site switches with no prompt: allowed or blocked, default when unset. */
+export const SITE_SETTINGS = {
+  cookies: ['Cookies', true],
+  javascript: ['JavaScript', true],
+  sound: ['Sound', true],
+  popups: ['Pop-ups', false],
+} as const;
+export type SitePermissionKind = keyof typeof SITE_PERMISSIONS | keyof typeof SITE_SETTINGS;
 /** A page dialog or page menu the shell wants drawn and answered. */
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
   | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'hung' }
+  /** A page went full screen: a notice only, no answer. */
+  | { type: 'fullscreen'; site: string }
+  /** A page wants to open a link in another app (mailto: and the like): ok with item 1 opens it. */
+  | { type: 'external'; site: string; scheme: string; app?: string }
   | { type: 'savePassword'; site: string; username: string; stored?: string }
   /** A sign-in page with saved logins: answer item N fills usernames[N-1]. */
   | { type: 'fillPassword'; site: string; usernames: readonly string[] }
