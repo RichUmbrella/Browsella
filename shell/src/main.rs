@@ -169,8 +169,11 @@ fn size_popup(features: Option<&PopupFeatures>, window_info: Option<&mut WindowI
 
 thread_local! { static POPUP_SIZE: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) }; }
 
-/// The header above a pop-up's page, with the page's last committed URL.
-struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayController, height: i32, scale: f64, controls: bool, url: String }
+/// A pop-up (window.open with a size: sign-in, payment) shown as a card inside the browser window:
+/// a header Browsella draws, naming the site, over the page. `overlay` is the header, `page` the page.
+/// Shown only while `opener`'s tab is on screen.
+struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayController, page: OverlayController,
+    opener: i32, width: i32, height: i32, scale: f64, url: String }
 /// Browser ids of those headers: pages are served on the IO thread.
 static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::collections::BTreeSet::new());
 thread_local! { static POPUP_ADDRESSES: std::cell::RefCell<Vec<PopupAddress>> = const { std::cell::RefCell::new(Vec::new()) }; }
@@ -206,17 +209,14 @@ fn refresh_popup_addresses(pick: impl Fn(&mut PopupAddress) -> bool) {
     let background = START_APPEARANCE.lock().ok().and_then(|slot| slot.clone());
     POPUP_ADDRESSES.with(|cell| if let Ok(mut all) = cell.try_borrow_mut() { for entry in all.iter_mut() {
         if !pick(entry) { continue; }
-        let Some(window) = entry.popup.window() else { continue };
         let Some(frame) = entry.bar.browser().and_then(|b| b.main_frame()) else { continue };
-        let width = window.client_area_bounds_in_screen().width.max(1);
-        entry.overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height: entry.height }));
-        // What the logo, shield, padding and window buttons leave for the name.
-        // A narrow window keeps only Close (see .popup-bar in style.css).
+        let width = entry.overlay.bounds().width.max(1);
+        // What the logo, shield, padding and Close leave for the name.
         let wide = f64::from(width) / entry.scale;
-        let room = wide - if !entry.controls { 100.0 } else if wide < 340.0 { 142.0 } else { 206.0 };
+        let room = wide - 142.0;
         let detail = json!({
             "site": popup_address(&entry.url, room / 13.0), "secure": entry.url.starts_with("https://"),
-            "maximized": window.is_maximized() != 0, "controls": entry.controls, "narrow": wide < 340.0, "theme": start_theme_name(), "vars": vars,
+            "maximized": false, "controls": false, "narrow": true, "theme": start_theme_name(), "vars": vars,
             "background": background.as_ref().map(|a| json!({"background": a.background, "image": a.image, "filter": a.filter, "overlay": a.overlay})),
         });
         let script = format!("dispatchEvent(new CustomEvent('browsella-bar', {{detail: {detail}}}));");
@@ -263,24 +263,13 @@ wrap_request_handler! {
     impl RequestHandler {
         fn on_before_browse(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>, r: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
             let url = r.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            let action = match url.strip_prefix(POPUP_BAR) {
+            match url.strip_prefix(POPUP_BAR) {
                 Some("") => return 0,
-                Some("minimize") => WindowAction::Minimize,
-                Some("maximize") => WindowAction::ToggleMaximize,
-                Some("close") => WindowAction::Close,
-                _ => return 1,
-            };
-            if let Some(window) = self.popup.window() { post_task(ThreadId::UI, Some(&mut PerformWindowAction::new(window, action))); }
+                // Asks the page first (beforeunload); `ContentLife::do_close` then removes the card.
+                Some("close") => if let Some(host) = self.popup.browser().and_then(|b| b.host()) { host.close_browser(0); },
+                _ => {}
+            }
             1
-        }
-    }
-}
-
-wrap_drag_handler! {
-    struct PopupBarDrag { popup: BrowserView }
-    impl DragHandler {
-        fn on_draggable_regions_changed(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, regions: Option<&[DraggableRegion]>) {
-            if let Some(window) = self.popup.window() { window.set_draggable_regions(regions); }
         }
     }
 }
@@ -291,75 +280,73 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(PopupBarLife::new()) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(PopupBarLoad::new(self.popup.clone())) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(PopupBarNavigation::new(self.popup.clone())) }
-        fn drag_handler(&self) -> Option<DragHandler> { Some(PopupBarDrag::new(self.popup.clone())) }
     }
 }
 
-wrap_window_delegate! {
-    struct PopupWindow { popup: BrowserView, width: i32, height: i32, frameless: bool }
-    impl ViewDelegate {
-        fn preferred_size(&self, _view: Option<&mut View>) -> Size { Size { width: self.width, height: self.height } }
-    }
-    impl PanelDelegate {}
-    impl WindowDelegate {
-        fn linux_window_properties(&self, _w: Option<&mut Window>, properties: Option<&mut LinuxWindowProperties>) -> i32 {
-            // Browsella's taskbar entry and logo, not Chromium's.
-            let Some(properties) = properties else { return 0 };
-            set_window_identity(properties);
-            1
+/// Opens a pop-up as a card in `window`, centred over the page area.
+fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32, height: i32) -> Option<()> {
+    let scale = peek(|slot| slot.as_ref().map(|shell| shell.ui_scale())).unwrap_or(1.1);
+    // A pop-up opened from a pop-up belongs to the same tab.
+    let opener = POPUP_ADDRESSES.with_borrow(|all| all.iter().find(|e| e.popup.browser().is_some_and(|b| b.identifier() == opener)).map(|e| e.opener)).unwrap_or(opener);
+    // The header view is the card: its header on top, a frame around the page, which is added
+    // after it and so drawn above it. Not activatable: the page keeps the keyboard.
+    let bar = chrome_view(POPUP_BAR, PopupBarClient::new(popup.clone()));
+    let overlay = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0)?;
+    let Some(page) = window.add_overlay_view(Some(&mut View::from(&popup)), DockingMode::CUSTOM, 1) else { overlay.destroy(); return None };
+    let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page, opener, width, height, scale, url }));
+    place_popup_cards(window);
+    popup.request_focus();
+    Some(())
+}
+
+/// Centres each pop-up card in the page area; only the active tab's are shown.
+fn place_popup_cards(window: &Window) {
+    let size = window.size();
+    let top = HEADER_HEIGHT.load(Ordering::Relaxed).clamp(0, size.height);
+    let active = asks::ACTIVE_TAB.load(Ordering::Relaxed);
+    let placed = POPUP_ADDRESSES.with(|cell| cell.try_borrow().is_ok_and(|all| {
+        for entry in all.iter() {
+            let (strip, frame) = ((44.0 * entry.scale).round() as i32, (6.0 * entry.scale).round() as i32);
+            let w = (entry.width.max((240.0 * entry.scale) as i32) + 2 * frame).min((size.width - 32).max(1));
+            let h = (entry.height + strip + frame).min((size.height - top - 32).max(strip + frame + 1));
+            let (x, y) = ((size.width - w) / 2, top + (size.height - top - h) / 2);
+            entry.overlay.set_bounds(Some(&Rect { x, y, width: w, height: h }));
+            entry.page.set_bounds(Some(&Rect { x: x + frame, y: y + strip, width: w - 2 * frame, height: h - strip - frame }));
+            let shown = (entry.opener == active) as i32;
+            entry.overlay.set_visible(shown);
+            entry.page.set_visible(shown);
         }
-        fn is_frameless(&self, _w: Option<&mut Window>) -> i32 { self.frameless as i32 }
-        fn can_resize(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn can_close(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn can_minimize(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn can_maximize(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn on_window_bounds_changed(&self, _w: Option<&mut Window>, _bounds: Option<&Rect>) {
-            refresh_popup_addresses(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) != 0);
-        }
-        fn on_window_destroyed(&self, _w: Option<&mut Window>) {
-            POPUP_ADDRESSES.with_borrow_mut(|all| all.retain(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) == 0));
-        }
-        fn on_window_created(&self, window: Option<&mut Window>) {
-            let Some(window) = window else { return };
-            if let Some(mut icon) = window_icon_image() {
-                window.set_window_icon(Some(&mut icon));
-                window.set_window_app_icon(Some(&mut icon));
-            }
-            let (parent, scale) = peek(|slot| slot.as_ref().map(|sh| (sh.window.bounds(), sh.ui_scale()))).unzip();
-            let scale = scale.unwrap_or(1.1);
-            // Who the page belongs to, in a view of its own the page cannot draw over.
-            let strip = (44.0 * scale).round() as i32;
-            let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
-                horizontal: 0,
-                cross_axis_alignment: cef::sys::cef_axis_alignment_t::CEF_AXIS_ALIGNMENT_STRETCH.into(),
-                inside_border_insets: Insets { top: strip, ..Default::default() },
-                ..Default::default()
-            }));
-            window.set_background_color(window_bg_color());
-            let popup = self.popup.clone();
-            window.add_child_view(Some(&mut View::from(&popup)));
-            if let Some(layout) = layout { layout.set_flex_for_view(Some(&mut View::from(&popup)), 1); }
-            window.set_title(Some(&"Browsella".into()));
-            // Centre on the browser window; the page keeps the size it asked for.
-            // Never so narrow that the site's name would not fit.
-            let (w, h) = (self.width.max((240.0 * scale) as i32), self.height + strip);
-            match parent {
-                Some(p) if p.width > 0 && p.height > 0 =>
-                    window.set_bounds(Some(&Rect { x: p.x + (p.width - w) / 2, y: p.y + (p.height - h) / 2, width: w, height: h })),
-                _ => window.center_window(Some(&Size { width: w, height: h })),
-            }
-            // Not activatable: the page keeps the keyboard.
-            let bar = chrome_view(POPUP_BAR, PopupBarClient::new(popup.clone()));
-            if let Some(overlay) = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0) {
-                let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
-                overlay.set_visible(1);
-                POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, height: strip, scale, controls: self.frameless, url }));
-            }
-            window.show();
-            refresh_popup_addresses(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) != 0);
-            popup.request_focus();
+        !all.is_empty()
+    }));
+    if placed { refresh_popup_addresses(|_| true); }
+}
+
+wrap_task! {
+    // A pop-up's page has closed: remove its card.
+    struct RemovePopupCard { id: i32 }
+    impl Task {
+        fn execute(&self) {
+            let gone = POPUP_ADDRESSES.with_borrow_mut(|all| {
+                let at = all.iter().position(|e| e.popup.browser().is_none_or(|b| b.identifier() == self.id))?;
+                Some(all.remove(at))
+            });
+            if let Some(entry) = gone { entry.overlay.destroy(); entry.page.destroy(); }
         }
     }
+}
+
+/// `ContentLife::do_close` for a pop-up card: true when the card is removed here.
+pub(crate) fn popup_closing(id: i32) -> bool {
+    if !is_popup(id) || CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 { return false; }
+    post_task(ThreadId::UI, Some(&mut RemovePopupCard::new(id)));
+    true
+}
+
+/// Closes the pop-ups a tab opened (the tab is closing).
+fn close_popups_of(tab: i32) {
+    let hosts: Vec<BrowserHost> = POPUP_ADDRESSES.with_borrow(|all| all.iter().filter(|e| e.opener == tab).filter_map(|e| e.popup.browser()?.host()).collect());
+    for host in hosts { host.close_browser(1); }
 }
 
 fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: WindowOpenDisposition) -> i32 {
@@ -1641,14 +1628,14 @@ wrap_browser_view_delegate! {
             // A pop-up opened from a pop-up gets the same window.
             (is_devtools == 0).then(|| ViewStyle::new(self.style, ChromeToolbarType::NONE))
         }
-        fn on_popup_browser_view_created(&self, _view: Option<&mut BrowserView>, popup: Option<&mut BrowserView>, is_devtools: i32) -> i32 {
-            // Our own window, which shows the site's address; CEF's default
-            // one (DevTools) does not.
-            let (Some(popup), 0) = (popup, is_devtools) else { return 0 };
+        fn on_popup_browser_view_created(&self, view: Option<&mut BrowserView>, popup: Option<&mut BrowserView>, is_devtools: i32) -> i32 {
+            // A card inside the browser window, under a header that names the site.
+            // DevTools keeps CEF's own window.
+            let (Some(view), Some(popup), 0) = (view, popup, is_devtools) else { return 0 };
             let (width, height) = POPUP_SIZE.with(|cell| cell.take()).unwrap_or((800, 600));
-            let frameless = SHELL.with(|cell| cell.try_borrow().ok().and_then(|slot| slot.as_ref().map(|shell| shell.frameless))).unwrap_or(true);
-            window_create_top_level(Some(&mut PopupWindow::new(popup.clone(), width, height, frameless)));
-            1
+            let opener = view.browser().map_or(-1, |b| b.identifier());
+            let Some(window) = view.window() else { return 0 };
+            open_popup_card(&window, popup.clone(), opener, width, height).is_some() as i32
         }
     }
 }
@@ -2120,7 +2107,7 @@ impl Shell {
             self.chrome_event("close-tab-menu");
         }
         let active = self.tabs.get(self.active)?.browser()?;
-        asks::ACTIVE_TAB.store(active.identifier(), Ordering::Relaxed);
+        if asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier() { place_popup_cards(&self.window); }
         if asks::tab().is_some_and(|tab| tab != active.identifier()) { let _ = self.set_popover(None); }
         if matches!(command, Command::Stop | Command::Back | Command::Forward | Command::Reload) { url_arrived(active.identifier()); }
         if matches!(command, Command::Navigate { .. } | Command::Stop | Command::Back | Command::Forward | Command::Reload)

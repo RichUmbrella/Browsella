@@ -63,6 +63,7 @@ pub(super) fn bitmap_png(pixels: &[u8], w: i32, h: i32) -> Option<String> {
 impl Shell {
     pub(super) fn layout_views(&self) {
         if !self.presented.get() { return; }
+        place_popup_cards(&self.window);
         let size = self.window.size();
         let win_w = size.width.max(1);
         let win_h = size.height.max(1);

@@ -2049,7 +2049,7 @@ html[data-surface="popover"] .chrome-popover.page-menu { width: 230px; }
 .page-menu hr { width: 100%; height: 1px; margin: 4px 0; border: 0; background: color-mix(in srgb, currentColor 16%, transparent); }
 .page-menu button:disabled { opacity: .42; cursor: default; background: transparent; }
 /* Pop-up window header (popup.tsx). */
-.popup-bar { position: fixed; inset: 0; display: flex; align-items: center; gap: 10px; padding: 0 10px; background: var(--surface-base); color: var(--lg-foreground);
+.popup-bar { position: fixed; inset: 0 0 auto; height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 10px; background: var(--surface-base); color: var(--lg-foreground);
   app-region: drag; -webkit-app-region: drag; overflow: hidden; }
 .popup-bar > :not(.app-background) { position: relative; z-index: 1; flex: none; }
 .popup-bar > .popup-site { flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 0 12px;
@@ -2128,3 +2128,8 @@ html:has(.settings-page) .chrome *,
 .save-password strong svg{width:18px;height:18px;flex:none}
 .save-password-login{display:flex;justify-content:space-between;gap:16px;margin:10px 0 4px;padding:8px 12px;border-radius:var(--r-control);background:color-mix(in srgb, currentColor 7%, transparent)}
 .save-password-login span:last-child{letter-spacing:2px;opacity:.7}
+
+/* The pop-up card: this view is the header plus a frame around the page (drawn over it). */
+html:has(.popup-bar) { background: transparent; }
+html:has(.popup-bar) body { background: var(--surface-base); border-radius: 12px; overflow: hidden; height: 100vh;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-foreground) 16%, transparent); }

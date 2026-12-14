@@ -338,6 +338,8 @@ wrap_life_span_handler! {
             // A closed tab: remove its view (that completes the close) instead
             // of letting CEF ask the whole window to close.
             let Some(id) = browser.map(|b| b.identifier()) else { return 0 };
+            // A pop-up card: left alone, CEF would close the browser window holding it.
+            if super::popup_closing(id) { return 1; }
             if !super::CLOSING_TABS.with_borrow(|ids| ids.contains(&id)) { return 0; }
             super::defer(super::Pending::TabClosed(id));
             1
