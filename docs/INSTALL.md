@@ -210,10 +210,11 @@ a newer codec CEF when its publisher releases one.
 
 1. **Build Browsella from source.** See [BUILDING.md](BUILDING.md). This
    needs Rust, Node.js and the AppImage tools, and fetches the pinned
-   official CEF:
+   official CEF. Run this and every later command from the folder you
+   cloned Browsella into:
 
    ```bash
-   cd ~/Projects/Browsella && scripts/build-cef.sh
+   scripts/build-cef.sh
    ```
 
 2. **Download a codec CEF for the same CEF API.** Its CEF API hash must
@@ -225,7 +226,7 @@ a newer codec CEF when its publisher releases one.
    Then extract it into `build/cef/`:
 
    ```bash
-   cd ~/Projects/Browsella/build/cef && sha256sum cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal.zip && unzip -q cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal.zip
+   cd build/cef && sha256sum cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal.zip && unzip -q cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal.zip && cd ../..
    ```
 
 3. **Swap it in.** This copies `build/browsella` to
@@ -234,13 +235,13 @@ a newer codec CEF when its publisher releases one.
    Chromium version from the pinned one.
 
    ```bash
-   cd ~/Projects/Browsella && scripts/apply-codec-cef.sh "build/cef/cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal"
+   scripts/apply-codec-cef.sh "build/cef/cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal"
    ```
 
 4. **Test it before installing.** Close Browsella, then run the copy:
 
    ```bash
-   ~/Projects/Browsella/build/browsella-codecs/browsella
+   build/browsella-codecs/browsella
    ```
 
    Play an X/Twitter video. To check without one, right-click any page,
@@ -255,14 +256,14 @@ a newer codec CEF when its publisher releases one.
    downloads the AppImage tools and checks them against pinned checksums.
 
    ```bash
-   cd ~/Projects/Browsella && scripts/fetch-appimage-tools.sh && APPIMAGETOOL=build/tools/appimagetool APPIMAGETOOL_SHA256=46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1 APPIMAGE_RUNTIME=build/tools/runtime-x86_64 APPIMAGE_RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 packaging/appimage/build.sh build/browsella-codecs 0.4.5 build/artifacts-codecs
+   scripts/fetch-appimage-tools.sh && APPIMAGETOOL=build/tools/appimagetool APPIMAGETOOL_SHA256=46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1 APPIMAGE_RUNTIME=build/tools/runtime-x86_64 APPIMAGE_RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 packaging/appimage/build.sh build/browsella-codecs 0.4.5 build/artifacts-codecs
    ```
 
 6. **Install it** under its own name, so you can tell it apart from the
    official build:
 
    ```bash
-   cp ~/Projects/Browsella/build/artifacts-codecs/Browsella-0.4.5-x86_64.AppImage ~/Applications/Browsella-0.4.5-codecs-x86_64.AppImage && chmod +x ~/Applications/Browsella-0.4.5-codecs-x86_64.AppImage
+   cp build/artifacts-codecs/Browsella-0.4.5-x86_64.AppImage ~/Applications/Browsella-0.4.5-codecs-x86_64.AppImage && chmod +x ~/Applications/Browsella-0.4.5-codecs-x86_64.AppImage
    ```
 
 7. **Point the launchers at it**, as in "Updating", with

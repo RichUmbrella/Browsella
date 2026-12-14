@@ -7,12 +7,11 @@ means no code for it was found, not that it was tested and failed.
 
 | Feature | Notes |
 |---|---|
-| DRM video (Widevine) out of the box | Netflix, Disney+, Spotify web and similar need Google's Widevine module, which Browsella doesn't ship or download. The engine loads it once added by hand: see INSTALL.md. |
-| H.264/AAC in the release build | Some videos (e.g. X/Twitter embeds) need them. Only local codec builds have them (scripts/apply-codec-cef.sh). |
-| Screen sharing | `getDisplayMedia` is refused: there is no picker to choose a window or screen. Camera and microphone work. |
+| DRM video (Widevine) out of the box | Netflix, Disney+, Spotify web and similar need Google's Widevine module, which only Google may distribute. The engine loads it once added by hand: see [INSTALL.md](INSTALL.md#netflix-and-other-protected-video-widevine). |
+| H.264/AAC in the release build | Some videos (e.g. X/Twitter embeds) need them. They need patent licences, so only a codec build you make yourself has them: see [INSTALL.md](INSTALL.md#optional-h264aac-video-local-builds-only). |
 | Address and card autofill | Turned off (privacy settings) with no Browsella replacement. |
 | Normal (non-private) second window | Only private windows and web-app windows open separately; no "New window" for the same profile. |
-| Glass everywhere | Drop-down lists in pages are Chromium's: CEF draws them itself. Developer tools open in a window of their own. |
+| Glass everywhere | Drop-down lists in pages are Chromium's: CEF draws them itself. |
 
 ## Missing: Chrome extras
 
@@ -39,5 +38,5 @@ with view source and inspect; print; session restore; import from other browsers
 interface scale; local HTML files; window.open pop-ups as cards inside the window at the requested size, showing the site's address;
 saved passwords (encrypted, key in the system keyring) with a save prompt and autofill;
 picture-in-picture;
-glass page dialogs;
+glass page dialogs; developer tools docked under the page; screen sharing (asked every time);
 PDFs in a tab; Ctrl+1…9 tab switching; optional auto-update.
