@@ -25,12 +25,10 @@ enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, 
     FillPassword(i32, String, Vec<String>),
     Hung(UnresponsiveProcessCallback), Stuck(Browser),
     /// Open this address in another program.
-    External(String),
-    /// "Press Esc to leave full screen": nothing to answer.
-    Fullscreen }
+    External(String) }
 
 /// Cards that leave the keyboard in the page and give way to any other.
-fn passive(reply: &Reply) -> bool { matches!(reply, Reply::FillPassword(..) | Reply::Fullscreen) }
+fn passive(reply: &Reply) -> bool { matches!(reply, Reply::FillPassword(..)) }
 
 #[derive(Clone, Default)]
 pub struct Answer { pub text: String, pub item: i32 }
@@ -71,7 +69,7 @@ wrap_task! {
                 (Reply::FillPassword(..), None) => {}
                 // `external_scheme` made sure it starts with a plain scheme, so it can't be read as an option.
                 (Reply::External(url), Some(_)) => { super::spawn_detached(std::process::Command::new("xdg-open").arg(url)); }
-                (Reply::External(_), None) | (Reply::Fullscreen, _) => {}
+                (Reply::External(_), None) => {}
             }
         }
     }
@@ -162,13 +160,6 @@ pub fn stuck(browser: &Browser) {
 pub fn open() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !passive(&ask.reply))) }
 /// The open card leaves the keyboard in the page.
 pub fn quiet() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| passive(&ask.reply))) }
-pub fn fullscreen_notice() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Fullscreen))) }
-
-/// Says which site filled the screen, and how to leave.
-pub fn fullscreen(tab: i32, site: &str) {
-    if open() || !on_screen(tab) { return; }
-    show(tab, tab, json!({"type": "fullscreen", "site": site}), None, Reply::Fullscreen);
-}
 
 /// "Open in Mail?" for a link another program handles. One question at a time: a page can't stack them.
 pub fn external(browser: &Browser, site: &str, url: String) {

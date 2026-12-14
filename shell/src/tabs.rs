@@ -370,11 +370,9 @@ impl Shell {
                 FULLSCREEN_REACHED.set(false);
                 self.window.set_fullscreen(1);
                 self.window.set_accelerator(4, 0x1B, 0, 0, 0, 1);
-                post_delayed_task(ThreadId::UI, Some(&mut NoticeFullscreen::new(id)), 500);
             }
             (false, Some((current, was_full))) if current == id => {
                 self.page_fullscreen.set(None);
-                if asks::fullscreen_notice() { let _ = self.set_popover(None); }
                 if !was_full { self.window.set_fullscreen(0); }
                 self.window.remove_accelerator(4);
             }

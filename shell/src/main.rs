@@ -145,8 +145,6 @@ pub(crate) enum Pending {
     AskLeave(i32, leave::Closing),
     /// A clicked link another program handles.
     External(i32, String),
-    /// Shows the full-screen notice, or (false) takes it away.
-    FullscreenNotice(i32, bool),
     /// Every page agreed to the window closing, or one was just let go.
     CloseWindow(leave::Closing),
     /// A tab shows another address: the saved tabs are out of date.
@@ -357,17 +355,6 @@ fn place_popup_cards(window: &Window, raise: bool) {
         !all.is_empty()
     }));
     if placed { refresh_popup_addresses(|_| true); }
-}
-
-wrap_task! {
-    // Posted once the window has filled the screen: the card is placed on the page.
-    struct NoticeFullscreen { id: i32 }
-    impl Task { fn execute(&self) { defer(Pending::FullscreenNotice(self.id, true)); } }
-}
-
-wrap_task! {
-    struct EndNotice { id: i32 }
-    impl Task { fn execute(&self) { defer(Pending::FullscreenNotice(self.id, false)); } }
 }
 
 wrap_task! {
@@ -696,18 +683,6 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 .and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default();
             shell.leave_page_fullscreen();
             asks::external(&browser, &site, url);
-        }
-        Pending::FullscreenNotice(id, false) => if asks::fullscreen_notice() && asks::tab() == Some(id) { let _ = shell.set_popover(None); },
-        Pending::FullscreenNotice(id, true) => {
-            if shell.page_fullscreen.get().is_none_or(|(tab, _)| tab != id) { return; }
-            // The Chrome-style first tab shows Chromium's own notice.
-            let site = shell.tab_index(id).filter(|&i| shell.tabs[i].runtime_style() != RuntimeStyle::CHROME)
-                .and_then(|i| shell.tabs[i].browser()).and_then(|b| b.main_frame())
-                .and_then(|frame| web_url(&CefString::from(&frame.url()).to_string())).and_then(|url| url.host_str().map(str::to_owned));
-            if let Some(site) = site {
-                asks::fullscreen(id, &site);
-                post_delayed_task(ThreadId::UI, Some(&mut EndNotice::new(id)), 5000);
-            }
         }
         Pending::AskLeave(leave::DOWNLOADS, closing) => {
             let Some(tab) = shell.tabs.get(shell.active).and_then(|tab| tab.browser()) else { return };

@@ -28,8 +28,6 @@ export type SitePermissionKind = keyof typeof SITE_PERMISSIONS | keyof typeof SI
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
   | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'hung' }
-  /** A page went full screen: a notice only, no answer. */
-  | { type: 'fullscreen'; site: string }
   /** A page wants to open a link in another app (mailto: and the like): ok with item 1 opens it. */
   | { type: 'external'; site: string; scheme: string; app?: string }
   | { type: 'savePassword'; site: string; username: string; stored?: string }

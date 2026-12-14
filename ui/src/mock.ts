@@ -65,8 +65,7 @@ export function createMockBridge(): BrowserBridge {
     appName: typeof location !== 'undefined' ? new URLSearchParams(location.search).get('app') : null,
     // ?fillask: the fill offer for the saved logins (local tests only; the pop-up layer draws it).
     ask: fillOffer ? {id: 1, type: 'fillPassword', site: 'fieldnotes.example', usernames: logins.map(l => l.username)}
-      // ?ask=fullscreen / ?ask=external: those cards, for tests.
-      : askParam === 'fullscreen' ? {id: 1, type: 'fullscreen', site: 'fieldnotes.example'}
+      // ?ask=external: that card, for tests.
       : askParam === 'external' ? {id: 1, type: 'external', site: 'fieldnotes.example', scheme: 'mailto', app: 'Mail'} : undefined,
     // ?ask=permission: a camera request waiting in the toolbar.
     permission: askParam === 'permission' ? {id: 'p1', origin: 'https://one.example', kind: 'camera'} : null,

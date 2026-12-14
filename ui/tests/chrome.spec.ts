@@ -667,15 +667,6 @@ test('Settings: a section picked from the top lands at the top, even past sectio
 const popoverSurface = (page: import('@playwright/test').Page) =>
   page.addInitScript(() => document.addEventListener('readystatechange', () => { document.documentElement.dataset.surface = 'popover'; }, {once: true}));
 
-test('full-screen notice: says how to leave, and leaves the keyboard alone', async ({page}) => {
-  await popoverSurface(page);
-  await page.goto('/?ask=fullscreen#ask:1');
-  const notice = page.getByRole('status').filter({hasText: 'is now full screen'});
-  await expect(notice).toContainText('fieldnotes.example is now full screen. Press Esc to exit.');
-  await expect(notice.getByRole('button')).toHaveCount(0);
-  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
-});
-
 test('"Open in Mail?": Cancel has the keyboard, Escape cancels, Open is item 1', async ({page}) => {
   await popoverSurface(page);
   await page.goto('/?ask=external#ask:1');

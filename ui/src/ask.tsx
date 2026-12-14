@@ -16,7 +16,7 @@ export function AskCard({ask, closing, bridge, focus}: {
   useEffect(() => {
     const input = body.current?.querySelector('input');
     // The fill offer opens beside a form someone may be typing in: it leaves the keyboard there.
-    if (ask.type === 'fillPassword' || ask.type === 'fullscreen') return;
+    if (ask.type === 'fillPassword') return;
     if (input) { input.focus(); input.select(); }
     else focus(body.current?.querySelector<HTMLElement>(ask.type === 'menu' ? 'button:not(:disabled)' : '[type="submit"]'));
     // The card is keyed by ask: this runs once per question.
@@ -75,9 +75,6 @@ export function AskCard({ask, closing, bridge, focus}: {
         <Button type="button" onClick={() => answer(true, 0)}>Not now</Button>
       </div>
     </div>
-  </Glass>;
-  if (ask.type === 'fullscreen') return <Glass className={`chrome-popover page-dialog fullscreen-notice${card}`} variant="regular" role="status" style={{position: 'fixed'}}>
-    <div ref={body}><p><strong>{ask.site}</strong> is now full screen. Press <kbd>Esc</kbd> to exit.</p></div>
   </Glass>;
   if (ask.type === 'external') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
     aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
