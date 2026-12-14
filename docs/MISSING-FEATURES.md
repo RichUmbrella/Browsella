@@ -1,6 +1,6 @@
 # Features Browsella lacks compared to Chromium/Chrome
 
-Checked against the code of 0.4.4 (grep of shell/src and ui/src). "Missing"
+Checked against the code of 0.4.5 (grep of shell/src and ui/src). "Missing"
 means no code for it was found, not that it was tested and failed.
 
 ## Missing: likely to be noticed
@@ -12,7 +12,7 @@ means no code for it was found, not that it was tested and failed.
 | Screen sharing | `getDisplayMedia` is refused: there is no picker to choose a window or screen. Camera and microphone work. |
 | Address and card autofill | Turned off (privacy settings) with no Browsella replacement. |
 | Normal (non-private) second window | Only private windows and web-app windows open separately; no "New window" for the same profile. |
-| Glass everywhere | The site-login (HTTP password) box is Chromium's: this CEF never calls its login hook. So are drop-down lists in pages. |
+| Glass everywhere | Drop-down lists in pages are Chromium's: CEF draws them itself. Developer tools open in a window of their own. |
 
 ## Missing: Chrome extras
 
