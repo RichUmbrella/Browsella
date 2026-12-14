@@ -23,14 +23,20 @@ pub(super) fn current_corners(id: i32, generation: u64) -> bool {
 
 /// Script that (re)draws corner masks in `colors` (tl,tr,bl,br; empty = square).
 /// Fixed, click-through, in a shadow root; styles via CSSOM so page CSP allows it.
-pub(super) fn page_corner_script(colors: &[String; 4]) -> String {
+pub(super) fn page_corner_script(colors: &[String; 4]) -> String { corner_script(colors, false) }
+
+/// `page_corner_script`, with a hairline along each curve: a pop-up card's page continuing its frame's edge.
+pub(super) fn popup_corner_script(colors: &[String; 4]) -> String { corner_script(colors, true) }
+
+fn corner_script(colors: &[String; 4], hairline: bool) -> String {
     let spec = serde_json::to_string(colors).unwrap_or_else(|_| "[]".into());
+    let edge = if hairline { "'+'color-mix(in srgb,black 20%,'+c+') '+(r-1.5)+'px,color-mix(in srgb,black 20%,'+c+') '+(r-.5)+'px,'+c+' '+r+'px" } else { "'+c+' '+r+'px" };
     format!("(()=>{{const s={spec},r={PAGE_CORNER_RADIUS};let h=document.getElementById('__browsella_corners');\
 if(!s.some(Boolean)){{if(h)h.remove();return}}\
 if(!h){{h=document.createElement('div');h.id='__browsella_corners';h.attachShadow({{mode:'open'}});document.documentElement.appendChild(h)}}\
 h.style.cssText='all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;contain:strict';\
 const p=[['top:0;left:0','100% 100%'],['top:0;right:0','0 100%'],['bottom:0;left:0','100% 0'],['bottom:0;right:0','0 0']];\
-h.shadowRoot.replaceChildren(...s.map((c,i)=>{{const d=document.createElement('div');if(c)d.style.cssText='position:absolute;width:'+r+'px;height:'+r+'px;'+p[i][0]+';background:radial-gradient(circle at '+p[i][1]+',transparent '+(r-.75)+'px,'+c+' '+r+'px)';return d}}))}})()")
+h.shadowRoot.replaceChildren(...s.map((c,i)=>{{const d=document.createElement('div');if(c)d.style.cssText='position:absolute;width:'+r+'px;height:'+r+'px;'+p[i][0]+';background:radial-gradient(circle at '+p[i][1]+',transparent '+(r-{fade})+'px,{edge})';return d}}))}})()", fade = if hairline { 2.25 } else { 0.75 })
 }
 
 pub(super) fn schedule_page_corners(id: i32) {
@@ -332,7 +338,7 @@ impl Shell {
 
     // Use the adjacent colour only while the lossless capture is pending.
     pub(super) fn apply_page_corners(&self, id: i32, generation: u64) {
-        let Some(i) = self.tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id)) else { return };
+        let Some(i) = self.tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id)) else { return round_popup_page_of(id) };
         let Some(frame) = self.tabs[i].browser().and_then(|b| b.main_frame()) else { return };
         let k = self.tab_rects.get(i).map(|c| c.get()).unwrap_or(-1);
         let visible = self.tab_visible.get(i).is_some_and(|c| c.get() != 0);

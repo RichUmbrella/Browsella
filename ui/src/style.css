@@ -2136,11 +2136,16 @@ html:has(.settings-page) .chrome *,
 .save-password-login span:last-child{letter-spacing:2px;opacity:.7}
 
 /* The pop-up card: this view is the header plus a frame around the page (drawn over it). */
-html:has(.popup-bar) { background: transparent; overflow: hidden; }
+html:has(.popup-bar) { background: transparent; overflow: hidden; height: 100%; } /* the shadow photo is sized to it */
 html:has(.popup-bar) body { background: var(--surface-base); border-radius: 12px; overflow: hidden; contain: paint; /* clips the fixed header too */
   height: calc(100 * var(--vh)); /* html is zoomed: 100vh alone runs past the bottom corners */
-  /* A soft edge, so a white page in a card still stands out on a white page. */
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-foreground) 18%, transparent), inset 0 0 10px color-mix(in srgb, var(--lg-foreground) 12%, transparent); }
+  /* A hairline round the page (the 1 px frame), so a white page still stands out on a white page. */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-foreground) 20%, transparent); }
+html[data-window]:has(.popup-bar) body { border-radius: 12px 12px 0 0; }
+/* The card's view also holds its shadow: the card sits inset by it, over a photo of the page there. */
+html[data-shadow]:has(.popup-bar) body { position: fixed; height: auto;
+  inset: calc(var(--shadow-t) / var(--ui-scale, 1)) calc(var(--shadow-r) / var(--ui-scale, 1)) calc(var(--shadow-b) / var(--ui-scale, 1)) calc(var(--shadow-l) / var(--ui-scale, 1));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-foreground) 20%, transparent), 0 6px 18px rgb(0 0 0 / .18), 0 1px 4px rgb(0 0 0 / .10); }
 
 /* Bookmark folders */
 .bookmark-folder + .bookmark-folder { margin-top: 14px; }

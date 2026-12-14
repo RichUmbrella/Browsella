@@ -14,6 +14,10 @@ interface Bar {
   background?: { background: string; image: string; filter: string; overlay: number };
   /** The page just outside a card's corners (tl, tr, bl, br), shown in its rounded corners. */
   under?: string[];
+  /** In a pop-up window: the header is only the strip, so it meets the page square at the bottom. */
+  window?: boolean;
+  /** A photo of the screen round a card, `inset` (l, t, r, b) DIP wide: its shadow falls on it. */
+  shadow?: { image: string; inset: [number, number, number, number] };
 }
 
 const act = (action: 'close') => location.assign(`browsella://popup/${action}`);
@@ -45,8 +49,18 @@ addEventListener('browsella-bar', event => {
   document.documentElement.dataset.theme = bar.theme;
   for (const [name, value] of Object.entries(bar.vars)) document.documentElement.style.setProperty(name, value);
   const [tl, tr, bl, br] = bar.under ?? [];
-  document.documentElement.style.background = tl && tr && bl && br
-    ? `linear-gradient(to right, ${tl} 50%, ${tr} 50%) top / 100% 50% no-repeat, linear-gradient(to right, ${bl} 50%, ${br} 50%) bottom / 100% 50% no-repeat`
+  const html = document.documentElement;
+  // The photo also holds the card as it was: its corners get the page colour from just outside them.
+  const corner = (c: string | undefined, x: string, y: string) =>
+    c ? `linear-gradient(${c}, ${c}) ${x} ${y} calc(var(--shadow-${y[0]}) / var(--ui-scale, 1)) / 14px 14px no-repeat, ` : '';
+  const sides = (x: 'left' | 'right') => `${x} calc(var(--shadow-${x[0]}) / var(--ui-scale, 1))`;
+  html.style.background = bar.shadow
+    ? corner(tl, sides('left'), 'top') + corner(tr, sides('right'), 'top') + corner(bl, sides('left'), 'bottom') + corner(br, sides('right'), 'bottom')
+      + `url(data:image/png;base64,${bar.shadow.image}) 0 0 / 100% 100% no-repeat`
+    : tl && tr && bl && br ? `linear-gradient(to right, ${tl} 50%, ${tr} 50%) top / 100% 50% no-repeat, linear-gradient(to right, ${bl} 50%, ${br} 50%) bottom / 100% 50% no-repeat`
     : '';
+  html.toggleAttribute('data-shadow', !!bar.shadow);
+  html.toggleAttribute('data-window', !!bar.window);
+  (['l', 't', 'r', 'b'] as const).forEach((side, i) => html.style.setProperty(`--shadow-${side}`, `${bar.shadow?.inset[i] ?? 0}px`));
   root.render(<PopupBar bar={bar} />);
 });

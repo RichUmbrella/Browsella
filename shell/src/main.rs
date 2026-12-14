@@ -197,7 +197,13 @@ struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayCont
     /// Its tab has closed: it goes too, without asking.
     ending: std::cell::Cell<bool>,
     /// What shows just outside the card's corners (tl, tr, bl, br): its header page fills its rounded corners with it.
-    under: std::cell::RefCell<Vec<String>> }
+    under: std::cell::RefCell<Vec<String>>,
+    /// The card itself (x, y, w, h), without its shadow.
+    rect: std::cell::Cell<(i32, i32, i32, i32)>,
+    /// The screen round the card (PNG) and how far it reaches on each side (l, t, r, b): the shadow falls on it.
+    photo: std::cell::RefCell<Option<(String, [i32; 4])>> }
+/// How far a pop-up card's shadow reaches (DIP).
+const POPUP_SHADOW: i32 = 18;
 /// Browser ids of those headers: pages are served on the IO thread.
 static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::collections::BTreeSet::new());
 thread_local! { static POPUP_ADDRESSES: std::cell::RefCell<Vec<PopupAddress>> = const { std::cell::RefCell::new(Vec::new()) }; }
@@ -239,13 +245,15 @@ fn refresh_popup_addresses(pick: impl Fn(&mut PopupAddress) -> bool) {
     POPUP_ADDRESSES.with(|cell| if let Ok(mut all) = cell.try_borrow_mut() { for entry in all.iter_mut() {
         if !pick(entry) { continue; }
         let Some(frame) = entry.bar.browser().and_then(|b| b.main_frame()) else { continue };
-        let width = entry.overlay.bounds().width.max(1);
+        // The card's own width: its view also holds the shadow.
+        let width = if entry.rect.get().2 > 0 { entry.rect.get().2 } else { entry.overlay.bounds().width.max(1) };
         // What the logo, shield, padding and Close leave for the name.
         let wide = f64::from(width) / entry.scale;
         let room = wide - 142.0;
         let detail = json!({
             "site": popup_address(&entry.url, room / 13.0), "secure": entry.url.starts_with("https://"),
-            "maximized": false, "controls": false, "narrow": true, "theme": start_theme_name(), "vars": vars, "under": *entry.under.borrow(),
+            "maximized": false, "controls": false, "narrow": true, "theme": start_theme_name(), "vars": vars, "under": *entry.under.borrow(), "window": entry.page.is_none(),
+            "shadow": entry.photo.borrow().as_ref().map(|(png, inset)| json!({"image": png, "inset": inset})),
             "background": background.as_ref().map(|a| json!({"background": a.background, "image": a.image, "filter": a.filter, "overlay": a.overlay})),
         });
         let script = format!("dispatchEvent(new CustomEvent('browsella-bar', {{detail: {detail}}}));");
@@ -326,7 +334,7 @@ fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32,
     let overlay = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0)?;
     let Some(page) = window.add_overlay_view(Some(&mut View::from(&popup)), DockingMode::CUSTOM, 1) else { overlay.destroy(); return None };
     let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
-    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: Some(page), opener, width, height, scale, url, shown: (-1).into(), ending: false.into(), under: Default::default() }));
+    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: Some(page), opener, width, height, scale, url, shown: (-1).into(), ending: false.into(), under: Default::default(), rect: Default::default(), photo: Default::default() }));
     place_popup_cards(window, false);
     popup.request_focus();
     Some(())
@@ -353,15 +361,20 @@ fn place_popup_cards(window: &Window, raise: bool) {
                 if entry.shown.replace(shown) != shown { if shown != 0 { own.show(); } else { own.hide(); } }
                 continue;
             };
-            let (strip, frame) = ((44.0 * entry.scale).round() as i32, (6.0 * entry.scale).round() as i32);
+            // A hairline round the page, as in the pop-up window.
+            let (strip, frame) = ((44.0 * entry.scale).round() as i32, 1);
             let w = (entry.width.max((240.0 * entry.scale) as i32) + 2 * frame).min((size.width - 32).max(1));
             let h = (entry.height + strip + frame).min((size.height - top - 32).max(strip + frame + 1));
             let (x, y) = ((size.width - w) / 2, top + (size.height - top - h) / 2);
-            let old = entry.overlay.bounds();
-            if (old.x, old.y, old.width, old.height) != (x, y, w, h) || entry.under.borrow().is_empty() {
+            if entry.rect.get() != (x, y, w, h) || entry.under.borrow().is_empty() {
+                // Without its shadow first: the screen round it is photographed once that is drawn.
+                entry.rect.set((x, y, w, h));
+                *entry.photo.borrow_mut() = None;
                 entry.overlay.set_bounds(Some(&Rect { x, y, width: w, height: h }));
+                post_delayed_task(ThreadId::UI, Some(&mut ShadowPopupCard::new(entry.popup.clone())), 80);
                 let (r, b) = (x + w + 2, y + h + 2);
                 *entry.under.borrow_mut() = colors_at(window, [(x - 3, y - 3), (r, y - 3), (x - 3, b), (r, b)]).to_vec();
+                round_popup_page(entry);
             }
             page.set_bounds(Some(&Rect { x: x + frame, y: y + strip, width: w - 2 * frame, height: h - strip - frame }));
             let shown = (entry.opener == active || entry.opener == split) as i32;
@@ -433,7 +446,7 @@ wrap_window_delegate! {
             }
             let (parent, scale) = peek(|slot| slot.as_ref().map(|shell| (shell.window.bounds(), shell.ui_scale()))).unzip();
             let scale = scale.unwrap_or(1.1);
-            let (strip, frame) = ((44.0 * scale).round() as i32, (6.0 * scale).round() as i32);
+            let (strip, frame) = ((44.0 * scale).round() as i32, 1);
             // A frame like a pop-up card's, so a white page still stands out on a white page: a panel of
             // ours (on_theme_colors_changed keeps its colour). The outer 2 px are shaped away.
             window.set_to_fill_layout();
@@ -464,7 +477,7 @@ wrap_window_delegate! {
                 overlay.set_bounds(Some(&Rect { x: 0, y: 0, width: w, height: strip }));
                 overlay.set_visible(1);
                 POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: None,
-                    opener: self.opener, width: self.width, height: strip, scale, url, shown: 1.into(), ending: false.into(), under: Default::default() }));
+                    opener: self.opener, width: self.width, height: strip, scale, url, shown: 1.into(), ending: false.into(), under: Default::default(), rect: Default::default(), photo: Default::default() }));
             }
             window.show();
             shape_popup_window(window);
@@ -497,10 +510,69 @@ wrap_panel_delegate! {
     impl PanelDelegate {}
 }
 
+wrap_task! {
+    // Grows a pop-up card's view by its shadow, over a photo of the screen there.
+    // shortcut: the photo is taken once per placement, so a page scrolled under the card leaves the band stale; re-shoot on scroll if that shows.
+    struct ShadowPopupCard { popup: BrowserView }
+    impl Task {
+        fn execute(&self) {
+            let Some(window) = peek(|slot| slot.as_ref().map(|shell| shell.window.clone())) else { return };
+            let size = window.size();
+            let handle = window.window_handle();
+            let scale = window_shape::scale_for(handle, size.width);
+            let px = |v: i32| (f64::from(v) * scale).round() as i32;
+            let mine = |e: &PopupAddress| e.page.is_some() && e.popup.is_same(Some(&mut View::from(&self.popup))) != 0;
+            let grown = POPUP_ADDRESSES.with(|cell| {
+                let all = cell.try_borrow().ok()?;
+                let entry = all.iter().find(|e| mine(e))?;
+                let (x, y, w, h) = entry.rect.get();
+                let m = POPUP_SHADOW;
+                let (l, t, r, b) = (m.min(x).max(0), m.min(y).max(0), m.min(size.width - x - w).max(0), m.min(size.height - y - h).max(0));
+                let (ex, ey, ew, eh) = (x - l, y - t, w + l + r, h + t + b);
+                let (pw, ph) = (px(ew), px(eh));
+                let pixels = window_shape::rect_rgba(handle, px(ex), px(ey), pw, ph)?;
+                // The page just outside each corner, from the band: the card's corners show it, and so do
+                // its page's bottom corners. (The card itself is in the photo too, so not from there.)
+                let at = |cx: i32, cy: i32| {
+                    let i = ((px(cy).clamp(0, ph - 1) * pw + px(cx).clamp(0, pw - 1)) * 4) as usize;
+                    pixels.get(i..i + 3).map_or_else(|| format!("#{:06x}", window_bg_color() & 0xff_ffff), |c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
+                };
+                *entry.under.borrow_mut() = vec![at(l - 3, t - 3), at(l + w + 2, t - 3), at(l - 3, t + h + 2), at(l + w + 2, t + h + 2)];
+                let png = bitmap_png(&pixels, pw, ph)?;
+                *entry.photo.borrow_mut() = Some((png, [l, t, r, b]));
+                round_popup_page(entry);
+                entry.overlay.set_bounds(Some(&Rect { x: ex, y: ey, width: ew, height: eh }));
+                Some(())
+            });
+            if grown.is_some() {
+                refresh_popup_addresses(|e| mine(e));
+            }
+        }
+    }
+}
+
+/// A pop-up card's page rounds its bottom corners into the card's, over what is under them.
+fn round_popup_page(entry: &PopupAddress) {
+    let under = entry.under.borrow();
+    let (Some(bl), Some(br)) = (under.get(2), under.get(3)) else { return };
+    let Some(frame) = entry.popup.browser().and_then(|b| b.main_frame()) else { return };
+    // Under a card's shadow (the screen can't be read there: overlays aren't in it), shaded as much as it is.
+    let shade = |c: &String| if entry.photo.borrow().is_some() { format!("color-mix(in srgb, black 9%, {c})") } else { c.clone() };
+    let script = popup_corner_script(&[String::new(), String::new(), shade(bl), shade(br)]);
+    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+}
+
+/// `id` loaded a page: if it is a pop-up card's, round its corners again.
+pub(crate) fn round_popup_page_of(id: i32) {
+    POPUP_ADDRESSES.with(|cell| if let Ok(all) = cell.try_borrow() {
+        if let Some(entry) = all.iter().find(|e| e.page.is_some() && e.popup.browser().is_some_and(|b| b.identifier() == id)) { round_popup_page(entry); }
+    });
+}
+
 /// The frame round a pop-up window: the theme's window colour, a little darker.
 fn popup_frame_color() -> u32 {
     let c = window_bg_color();
-    let dim = |shift: u32| (((c >> shift) & 0xff) * 88 / 100) << shift;
+    let dim = |shift: u32| (((c >> shift) & 0xff) * 82 / 100) << shift;
     0xff00_0000 | dim(16) | dim(8) | dim(0)
 }
 
