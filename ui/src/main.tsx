@@ -241,6 +241,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // The tab hover card: drawn in the popover surface as `tabpreview:<tab id>:<x>:<y>`; it never takes the keyboard.
   const [preview, setPreview] = useState<{id: number; x: number; y: number} | null>(null);
   const previewRef = useRef(preview); previewRef.current = preview;
+  // A workspace switch takes the hovered tab off the strip: its card goes too.
+  useEffect(() => { clearTimeout(previewTimer.current); setPreview(null); }, [browser.workspace]);
   const previewTimer = useRef(0);
   const surfacePreviewHash = () => isSurface && location.hash.startsWith('#tabpreview:') ? location.hash.slice(1) as PopoverKind : null;
   const [surfacePreview, setSurfacePreview] = useState<PopoverKind | null>(surfacePreviewHash);

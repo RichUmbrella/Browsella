@@ -588,6 +588,8 @@ html[data-surface="popover"] .chrome-popover {
   backdrop-filter: none; -webkit-backdrop-filter: none;
 }
 html[data-surface="popover"] .chrome-popover.more-popover { width: 260px; max-height: 620px; }
+/* The hover card keeps its own width: its position (main.tsx showPreview) assumes 280px. */
+html[data-surface="popover"] .chrome-popover.tab-preview { width: 280px; max-height: none; }
 html[data-surface="popover"] .chrome-popover.omnibox-suggestions-card { width: 100%; right: auto; max-height: none; }
 .chrome-popover.closing { pointer-events: none; }
 .chrome-popover.closing > * { animation: none; opacity: 0; transition: opacity var(--dur) ease-out; }
