@@ -1,6 +1,6 @@
 # Browsella
 
-Browsella is a Linux desktop browser prototype built on an official
+Browsella is a Linux desktop browser built on an official
 prebuilt Chromium Embedded Framework distribution. The React toolbar uses
 Glisse. Browser tabs and desktop controls occupy separate glass groups at
 the same height.
