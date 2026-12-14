@@ -11,6 +11,8 @@ export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'dow
 export interface Tab {
   id: number;
   url: string;
+  /** Where the user just sent the tab, until a page arrives. */
+  pendingUrl?: string | null;
   title?: string;
   pinned?: boolean;
   muted?: boolean;

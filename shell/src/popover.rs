@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The menu layer: cards, suggestions and extension pop-ups.
+use super::*;
+
+/// Largest DIP length whose device size, round(dip * scale) as CEF sizes
+/// views, does not pass `px` device pixels.
+pub(super) fn popover_dip(px: i32, scale: f64) -> i32 {
+    let mut dip = (px as f64 / scale).ceil() as i32;
+    while dip > 1 && ((dip as f64) * scale).round() as i32 > px { dip -= 1; }
+    dip.max(1)
+}
+
+pub(super) fn popup_width(preferred: i32, window: i32) -> i32 {
+    preferred.clamp(25, 800).min((window - 16).max(1))
+}
+
+impl Shell {
+    pub(super) fn popover_frame(&self) -> Option<Frame> {
+        self.popover.as_ref()?.browser()?.main_frame()
+    }
+
+    /// Cards are Glisse glass, but live in their own overlay view and cannot
+    /// see the page. Give them the real pixels behind them (taken while hidden)
+    /// as a marked backdrop to frost and bend. Taller than the card so added
+    /// rows stay covered, and sharp: around the card it stands in for the page.
+    /// shortcut: a still picture, so a video behind an open card looks paused; needs a live layer from CEF.
+    pub(super) fn sample_under_photo(&self, frame: &Frame, x: i32, y: i32, w: i32) {
+        let clear = "document.documentElement.removeAttribute('data-under-photo');";
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, self.window.size().width);
+        // Suggestions open at their full height; other cards can still grow.
+        let room = if self.popover_kind.as_deref() == Some("suggestions") { unpack_rect(self.popover_rect.get()).3 } else { 640 };
+        let h = (self.window.size().height - y).clamp(1, room.max(1));
+        let px = |v: i32| (f64::from(v) * scale).round() as i32;
+        // At fractional scales the view covers one more pixel than its DIP
+        // size says. A photo without it left a line of bare background under
+        // the suggestions: take one extra and show every pixel at its own size.
+        let window = self.window.size();
+        let cover = |from: i32, len: i32, all: i32| ((f64::from(len) * scale).ceil() as i32 + 1).min(px(all) - px(from)).max(1);
+        let (pw, ph) = (cover(x, w, window.width), cover(y, h, window.height));
+        let (w, h) = (f64::from(pw) / scale, f64::from(ph) / scale);
+        let photo = window_shape::rect_rgba(handle, px(x), px(y), pw, ph).and_then(|pixels| bitmap_png(&pixels, pw, ph));
+        let script = match photo {
+            Some(png) => format!("{{const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
+                r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');}}"), // braces: a second top-level const would throw
+            None => clear.to_owned(),
+        };
+        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+    }
+
+    /// Remember the card's on-screen pixels before it is hidden, if it is
+    /// (or, closing, may still be) visible.
+    pub(super) fn capture_popover_ghost(&self) {
+        // Once hidden, keep the earlier capture: the screen may already show
+        // the page there, and a page "ghost" would hold every reopen back.
+        let key = self.popover_rect.get();
+        if !self.popover_up.get() || key < 0 { return; }
+        let (x, y, w, h) = unpack_rect(key);
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, self.window.size().width);
+        let px = |v: i32| (v as f64 * scale).round() as i32;
+        let (gx, gy, gw, gh) = (px(x), px(y), px(w), px(h));
+        if let Some(pixels) = window_shape::rect_rgba(handle, gx, gy, gw, gh) {
+            self.popover_ghost.replace(Some((gx, gy, gw, gh, pixels, std::time::Instant::now())));
+        }
+    }
+
+    /// True while a corner square of the new card still reads exactly the
+    /// old card's pixels: the composite has not presented the hide yet.
+    pub(super) fn composite_shows_ghost(&self) -> bool {
+        let ghost = self.popover_ghost.borrow();
+        let Some((gx, gy, gw, gh, pixels, at)) = ghost.as_ref() else { return false };
+        let key = self.popover_rect.get();
+        if at.elapsed() > std::time::Duration::from_secs(1) || key < 0 { return false; }
+        let (x, y, w, h) = unpack_rect(key);
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, self.window.size().width);
+        let r = 34.min(w).min(h);
+        let size = (r as f64 * scale).round().max(1.0) as i32;
+        for (dx, dy) in [(0, 0), (w - r, 0), (0, h - r), (w - r, h - r)] {
+            let cx = ((x + dx) as f64 * scale).round() as i32;
+            let cy = ((y + dy) as f64 * scale).round() as i32;
+            let (ix, iy) = (cx.max(*gx), cy.max(*gy));
+            let (iw, ih) = ((cx + size).min(gx + gw) - ix, (cy + size).min(gy + gh) - iy);
+            if iw <= 0 || ih <= 0 || iw * ih * 4 < size * size { continue; }
+            let Some(now) = window_shape::rect_rgba(handle, ix, iy, iw, ih) else { continue };
+            let same = (0..ih).all(|row| (0..iw).all(|col| {
+                let a = ((row * iw + col) * 4) as usize;
+                let b = (((iy - gy + row) * gw + (ix - gx + col)) * 4) as usize;
+                (0..3).all(|c| now[a + c].abs_diff(pixels[b + c]) <= 2)
+            }));
+            if same { return true; }
+        }
+        false
+    }
+
+    pub(super) fn settle_ext(&self, delay: i64) {
+        self.ext_gen.set(self.ext_gen.get() + 1);
+        post_delayed_task(ThreadId::UI, Some(&mut SettleExt::new(self.ext_gen.get())), delay);
+    }
+
+    pub(super) fn ext_photo_current(&self) -> bool {
+        let size = self.window.size();
+        self.ext_photo.get().is_some_and(|(_, w, h)| (w, h) == (size.width, size.height))
+    }
+
+    /// The page pixels anywhere the popup can reach, for outside its rounded
+    /// corners at any size. Not while a closing card is still on screen.
+    pub(super) fn sample_ext_photo(&self) {
+        let waited = self.ext_opened_at.get().is_some_and(|t| t.elapsed().as_millis() > 500);
+        if !waited && (self.popover_up.get() || self.composite_shows_ghost()) { return; }
+        let Some(frame) = self.ext_popup.as_ref().and_then(|v| v.browser()).and_then(|b| b.main_frame()) else { return };
+        let size = self.window.size();
+        let y = self.ext_popup_y.unwrap_or(TOOLBAR_BOTTOM.load(Ordering::Relaxed)).clamp(1, (size.height - 1).max(1));
+        let w = 800.min(size.width);
+        let h = 600.min(size.height - y).max(1);
+        let center = self.ext_anchor_right.get().map_or(self.ext_popup_x, |off| size.width - off);
+        let x = (center - w / 2).clamp(0, size.width - w);
+        let handle = self.window.window_handle();
+        let scale = window_shape::scale_for(handle, size.width);
+        let px = |v: i32| (f64::from(v) * scale).round() as i32;
+        let photo = window_shape::rect_rgba(handle, px(x), px(y), px(w), px(h)).and_then(|pixels| bitmap_png(&pixels, px(w), px(h)));
+        let flat = format!("#{:06x}", window_bg_color() & 0xffffff);
+        let layer = photo.map_or(String::new(), |png| format!("url(data:image/png;base64,{png}) var(--browsella-x, 0px) 0 / {}px {}px no-repeat fixed, ", f64::from(px(w)) / scale, f64::from(px(h)) / scale));
+        let script = format!("{{const s=document.documentElement.style;s.setProperty('--browsella-under','{flat}');s.setProperty('--browsella-x','{}px');s.setProperty('background','{layer}color-mix(in srgb, var(--accent, transparent) 30%, {flat})','important');}}", x - unpack_rect(self.ext_bounds_key.get().max(0)).0);
+        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+        self.ext_photo.set(Some((x, size.width, size.height)));
+    }
+
+    pub(super) fn close_ext_popup(&mut self) {
+        self.window.remove_accelerator(4);
+        // Hide and force-close the browser now, but destroy the overlay/view
+        // only once the browser has closed (destroy_closed_ext_popup, fed by
+        // on_before_close): destroying the view while the browser is still
+        // tearing down aborts CEF (CHECK) for slower popups (Dark Reader).
+        if let Some(overlay) = &self.ext_popup_overlay {
+            overlay.set_visible(0);
+        }
+        let view = self.ext_popup.take();
+        let overlay = self.ext_popup_overlay.take();
+        self.ext_popup_dir = None;
+        self.ext_popup_y = None;
+        self.ext_photo.set(None);
+        self.ext_bounds_key.set(-1);
+        self.ext_anchor_right.set(None);
+        self.ext_opened_at.set(None);
+        self.ext_shown.set(false);
+        self.ext_gen.set(self.ext_gen.get() + 1);
+        if let (Some(view), Some(overlay)) = (view, overlay) {
+            let id = view.browser().map(|b| b.identifier()).unwrap_or(-1);
+            if let Some(host) = view.browser().and_then(|b| b.host()) {
+                host.close_browser(1);
+            }
+            self.retired_ext_popups.push((id, overlay, view));
+        }
+    }
+
+    /// Destroy overlay/view for a popup browser that has now closed.
+    pub(super) fn destroy_closed_ext_popup(&mut self, browser_id: i32) {
+        if self.ext_popup.as_ref().and_then(|view| view.browser()).map(|b| b.identifier()) == Some(browser_id) {
+            if let Some(overlay) = self.ext_popup_overlay.take() {
+                overlay.set_visible(0);
+                overlay.destroy();
+            }
+            self.ext_popup.take();
+            self.ext_popup_dir = None;
+            self.window.remove_accelerator(4);
+            self.ext_popup_y = None;
+            self.ext_photo.set(None);
+            self.ext_bounds_key.set(-1);
+            self.ext_anchor_right.set(None);
+            self.ext_opened_at.set(None);
+            self.ext_shown.set(false);
+        }
+        let mut keep = Vec::new();
+        for (id, overlay, view) in std::mem::take(&mut self.retired_ext_popups) {
+            if id == browser_id || id == -1 {
+                overlay.destroy();
+                drop(view);
+            } else {
+                keep.push((id, overlay, view));
+            }
+        }
+        self.retired_ext_popups = keep;
+    }
+
+    pub(super) fn open_ext_popup(&mut self, dir: &str, x: Option<i32>, y: Option<i32>) -> Option<()> {
+        if self.page_fullscreen.get().is_some() { return None; }
+        // A popup whose browser already went away must not eat the next click
+        // as a toggle: clean it up and open a fresh one instead.
+        let alive = self.ext_popup.as_ref().is_some_and(|view| view.browser().is_some());
+        if self.ext_popup_dir.as_deref() == Some(dir) && alive {
+            self.close_ext_popup();
+            return Some(());
+        }
+        if self.disabled_extensions.iter().any(|d| d == dir)
+            || self.unapproved_extensions.iter().any(|d| d == dir)
+            || !self.loaded_extensions.contains(dir) {
+            return None;
+        }
+        // Pressing its button moves focus, which can close the popup before the
+        // click arrives: that click meant close, not open again.
+        if self.ext_unfocused.take().is_some_and(|(last, at)| last == dir && at.elapsed().as_millis() < 400) { return Some(()); }
+        if self.ext_popup.is_some() { self.close_ext_popup(); }
+        let meta = extensions::read_extension_meta(dir);
+        let popup = meta.popup?;
+        let url = format!("chrome-extension://{}/{}", meta.id, popup);
+        self.close_ext_popup();
+        let _ = self.set_popover(None);
+        // Transparent-background view (like the popover) so extension pages
+        // with rounded/transparent edges composite over the page instead of
+        // painting an opaque square behind them.
+        let view = chrome_view(&url, ExtensionPopupClient::new());
+        view.set_visible(0);
+        let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, 1)?;
+        self.ext_popup_x = x.unwrap_or(self.window.size().width - 120);
+        self.ext_anchor_right.set(x.map(|cx| self.window.size().width - cx));
+        self.ext_opened_at.set(Some(std::time::Instant::now()));
+        self.ext_had_focus.set(false);
+        self.ext_shown.set(false);
+        self.ext_gen.set(self.ext_gen.get() + 1);
+        self.ext_popup_y = y;
+        self.ext_popup_height = EXT_POPUP_HEIGHT;
+        self.ext_popup_width = EXT_POPUP_WIDTH;
+        self.ext_popup = Some(view);
+        self.ext_popup_overlay = Some(overlay);
+        self.ext_popup_dir = Some(dir.to_owned());
+        // Underneath the page until SettleExt raises it.
+        self.layout_views();
+        if let (Some(view), Some(overlay)) = (&self.ext_popup, &self.ext_popup_overlay) {
+            view.set_visible(1);
+            overlay.set_visible(1);
+        }
+        self.raise_tabs();
+        if let Some(v) = &self.ext_popup { v.request_focus(); }
+        // The popup page must receive keys (typing, Escape handling
+        // in-page) while it is open. Positive set only — see ChromeFocus.
+        if let Some(view) = &self.ext_popup {
+            if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
+        }
+        // Escape closes the popup even while its page owns the keyboard.
+        self.window.set_accelerator(4, 0x1B, 0, 0, 0, 1);
+        Some(())
+    }
+
+    /// Open (or switch) the popover view, or hide it when `kind` is `None`.
+    /// The main chrome view renders no popovers in native mode; it only sends
+    /// the kind and mirrors the pressed state we echo back.
+    pub(super) fn set_popover(&mut self, kind: Option<String>) -> Option<()> {
+        // Nothing opens over a fullscreen video.
+        if kind.is_some() && self.page_fullscreen.get().is_some() { return None; }
+        if kind.as_ref().is_some_and(|name| !POPOVER_KINDS.contains(&name.as_str()) && tab_menu_anchor(name).is_none()
+            && asks::kind().as_ref() != Some(name)) { return None; }
+        let was_ask = self.popover_kind.as_ref().is_some_and(|name| name.starts_with("ask:"));
+        if asks::kind() != kind { asks::cancel(); }
+        if self.popover_kind.as_deref() != kind.as_deref() {
+            self.capture_popover_ghost();
+            self.popover_gen.set(self.popover_gen.get() + 1);
+            self.popover_sample_pending.set(false);
+            self.popover_shown.set(false);
+            self.popover_ready.set(false);
+            self.popover_quiet.set(false);
+        }
+        if kind.is_some() { self.close_ext_popup(); }
+        match &kind {
+            None => {
+                // Closing a focused popover (Escape, a menu item) hands focus back to the chrome.
+                if was_ask { self.refocus(); }
+                else if self.popover.as_ref().is_some_and(|view| View::from(view).has_focus() != 0) {
+                    self.chrome.request_focus();
+                }
+                if let Some(frame) = self.popover_frame() {
+                    let _ = frame.execute_java_script(Some(&"location.hash = '';".into()), None, 0);
+                }
+                // The surface retracts the overlay via PopoverGone when its
+                // card unmounts; this delayed hide is only a backstop.
+                if self.popover.is_some() {
+                    post_delayed_task(ThreadId::UI, Some(&mut HidePopover::new()), 170);
+                }
+            }
+            Some(name) => {
+                if self.popover.is_none() {
+                    let url = format!("{POPOVER}#{name}");
+                    let router = BrowserSideRouter::new(MessageRouterConfig::default());
+                    router.add_handler(Arc::new(Queries), false);
+                    let view = chrome_view(&url, PopoverClient::new(router));
+                    view.set_visible(0);
+                    // While showing the omnibox suggestions the popover view
+                    // must never take keyboard focus: showing a focusable
+                    // BrowserView steals it from the omnibox and the first
+                    // keystrokes land in the popover view instead.
+                    View::from(&view).set_focusable(if name == "suggestions" { 0 } else { 1 });
+                    // Suggestions must never activate (can_activate=0): an
+                    // activatable overlay steals host focus when shown,
+                    // stopping omnibox typing after the first character.
+                    // Other popovers keep activation for their inputs.
+                    let activatable = name != "suggestions";
+                    let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM,
+                        if activatable { 1 } else { 0 })?;
+                    let (width, height) = self.popover_size;
+                    overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height }));
+                    overlay.set_visible(0);
+                    self.popover_rect.set(-1); self.popover_activatable = activatable;
+                    self.popover = Some(view);
+                    self.popover_overlay = Some(overlay);
+                } else if self.popover_kind.as_deref() != Some(name.as_str()) {
+                    // Hide until the new card's size arrives and its corners
+                    // have been sampled from the page pixels beneath.
+                    if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+                    self.popover_up.set(false);
+                    // Activation must match the new kind (see creation): a
+                    // reused activatable overlay steals omnibox host focus
+                    // when switching to suggestions, so destroy+re-add the
+                    // overlay controller with the right can_activate flag.
+                    let needed = name != "suggestions";
+                    if needed != self.popover_activatable {
+                        if let Some(view) = self.popover.clone() {
+                            let window = self.window.clone();
+                            if let Some(old) = self.popover_overlay.take() { old.destroy(); }
+                            if let Some(overlay) = window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, if needed { 1 } else { 0 }) {
+                                let (width, height) = self.popover_size;
+                                overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height }));
+                                overlay.set_visible(0);
+                                self.popover_overlay = Some(overlay);
+                                self.popover_rect.set(-1); self.popover_activatable = needed;
+                            } else {
+                                // No overlay to host it: close the browser too (it
+                                // leaked, and the next open made a second one) and
+                                // leave the kind unset so that open starts clean.
+                                if let Some(host) = view.browser().and_then(|b| b.host()) { host.close_browser(1); }
+                                self.popover = None;
+                                self.popover_kind = None;
+                                if let Some(frame) = self.chrome.browser().and_then(|b| b.main_frame()) {
+                                    let _ = frame.execute_java_script(Some(&"dispatchEvent(new CustomEvent('browsella-popover-kind', {detail: null}));".into()), Some(&CHROME.into()), 0);
+                                }
+                                return None;
+                            }
+                        }
+                    }
+                    if let Some(frame) = self.popover_frame() {
+                        // A hash set while the surface's first load is still
+                        // running is lost (it kept showing the old kind):
+                        // load the new kind's URL instead.
+                        if self.popover.as_ref().and_then(|v| v.browser()).is_some_and(|b| b.is_loading() != 0) {
+                            frame.load_url(Some(&format!("{POPOVER}#{name}").as_str().into()));
+                        } else {
+                            let script = format!("location.hash = {};", serde_json::to_string(&format!("#{name}")).ok()?);
+                            let _ = frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+                        }
+                    }
+                }
+                if let Some(view) = &self.popover {
+                    View::from(view).set_focusable(if name == "suggestions" { 0 } else { 1 });
+                }
+            }
+        }
+        let changed = self.popover_kind.as_deref() != kind.as_deref();
+        self.popover_kind = kind.clone();
+        // Omnibox placement is kept across kinds: the UI dedupes popoverPlace, and readers are suggestions-gated.
+        if changed {
+            // Keep the header buttons' pressed state in sync with the view.
+            if let Some(frame) = self.chrome.browser().and_then(|browser| browser.main_frame()) {
+                let detail = serde_json::to_string(&kind).ok()?;
+                let script = format!("dispatchEvent(new CustomEvent('browsella-popover-kind', {{detail: {detail}}}));");
+                let _ = frame.execute_java_script(Some(&script.as_str().into()), Some(&CHROME.into()), 0);
+            }
+        }
+        self.layout_views();
+        if kind.is_some() && changed && !self.popover_sample_pending.get() && !self.popover_shown.get() {
+            // A size report may already have arrived while kind was None
+            // (surface mount race): kick the sample cycle now that a kind
+            // is set, or the card would stay hidden at initial bounds.
+            if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+            self.popover_sample_pending.set(true);
+            post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
+        }
+        // Suggestions: the popover view is non-focusable (see set_focusable
+        // above), but showing its activatable overlay still steals host
+        // focus in practice; PopoverSize re-asserts chrome host focus for
+        // suggestions after showing it (see there).
+        Some(())
+    }
+
+    /// Report install results to the popover view too: in native mode the
+    /// Extensions card (and its form) live there, not in the header view.
+    pub(super) fn popover_event(&self, name: &str) {
+        let Some(frame) = self.popover_frame() else { return };
+        let Ok(encoded) = serde_json::to_string(&format!("browsella-{name}")) else { return };
+        let script = format!("dispatchEvent(new Event({encoded}));");
+        let _ = frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+    }
+
+    /// True when an ext popup is open but keyboard focus has moved to a
+    /// view outside it (a tab page, the chrome, or the popover surface).
+    /// CEF Views has no window mouse-down callback, so page clicks (which
+    /// never reach the chrome view's pointerdown handler) are detected by
+    /// the resulting focus change on the next bridge poll (<=250ms).
+    pub(super) fn ext_outside_focused(&self) -> bool {
+        let Some(ext) = &self.ext_popup else { return false };
+        if !self.ext_shown.get() { return false; }
+        if View::from(ext).has_focus() != 0 { self.ext_had_focus.set(true); return false; }
+        if self.ext_opened_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) { return false; }
+        // Focus never reached the popup (e.g. the opening click also activated
+        // the window): the toolbar still holding focus is not an outside click,
+        // only a page click is. Closing here made Bitwarden flash and vanish.
+        if !self.ext_had_focus.get() { return self.tab_focused(); }
+        let Some(focused) = self.window.focused_view() else { return false };
+        let mut ext_view = View::from(ext);
+        focused.is_same(Some(&mut ext_view)) == 0
+    }
+}

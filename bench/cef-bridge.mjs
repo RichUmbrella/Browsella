@@ -105,7 +105,8 @@ async function click(target, selector) {
 let run;
 try {
   run = await start();
-  const status = () => command(run,{type:'state'});
+  // The large lists come separately from the state.
+  const status = async () => ({...await command(run,{type:'lists'}), ...await command(run,{type:'state'})});
   const initial = await until(status,'initial bridge');
   assert(initial.tabs.length === 1 && (initial.tabs[0].url || '').startsWith('browsella://start'),
     'default launch tab starts at the native Start Page');

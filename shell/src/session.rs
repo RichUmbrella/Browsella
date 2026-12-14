@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, io::{self, Write}, path::Path};
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash)]
 pub struct Visit {
     pub url: String,
     pub title: Option<String>,
@@ -15,7 +15,7 @@ pub struct Visit {
 
 fn one_visit() -> u32 { 1 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash)]
 pub struct Bookmark {
     pub url: String,
     pub title: String,
@@ -335,7 +335,7 @@ impl Session {
         let _ = fs::remove_file(&temporary); // left by a crash under the same process id
         let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
         let result = (|| {
-            serde_json::to_writer(&mut file, self)?;
+            file.write_all(&serde_json::to_vec(self)?)?; // in one go: a File is unbuffered
             file.flush()?;
             file.sync_all()?;
             fs::rename(&temporary, path)

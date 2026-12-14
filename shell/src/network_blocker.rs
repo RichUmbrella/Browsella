@@ -9,11 +9,23 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 static BLOCKED: AtomicU64 = AtomicU64::new(0);
 static BLOCKED_BY: std::sync::Mutex<std::collections::BTreeMap<i32, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Profile filter lists, compiled from launch so the first page doesn't wait for them.
+/// `Blocker` can't cross threads, so the worker hands over its serialized rules (None: no profile lists).
+static EARLY: std::sync::Mutex<Option<std::thread::JoinHandle<Option<Vec<u8>>>>> = std::sync::Mutex::new(None);
 thread_local! { static ENGINE: OnceCell<Blocker> = const { OnceCell::new() }; }
 
 pub fn configure(profile: PathBuf) {
     ENABLED.store(!profile.join("native-blocking-disabled").is_file(), Ordering::Relaxed);
     let _ = SETTINGS.set(profile);
+    if enabled() { if let Ok(mut early) = EARLY.lock() { *early = Some(std::thread::spawn(|| profile_engine().map(|engine| engine.serialized_rules()))); } }
+}
+
+fn engine() -> Blocker {
+    match EARLY.lock().ok().and_then(|mut early| early.take()).and_then(|early| early.join().ok()) {
+        Some(Some(rules)) => Blocker::restore_rules(&rules).unwrap_or_else(|_| build_engine()),
+        Some(None) => bundled_engine(),
+        None => build_engine(),
+    }
 }
 
 pub fn set_enabled(value: bool) -> std::io::Result<()> {
@@ -46,7 +58,9 @@ fn bundled_engine() -> Blocker {
     Blocker::restore_rules(RULES).unwrap_or_else(|_| Blocker::bundled())
 }
 
-fn build_engine() -> Blocker {
+fn build_engine() -> Blocker { profile_engine().unwrap_or_else(bundled_engine) }
+
+fn profile_engine() -> Option<Blocker> {
     let read = |name: &str| SETTINGS.get().and_then(|profile| {
         let path = profile.join(name);
         if fs::metadata(&path).ok()?.len() > 12 * 1024 * 1024 { return None; }
@@ -54,12 +68,12 @@ fn build_engine() -> Blocker {
     });
     // Profile copies from scripts/update-filters.sh replace the bundled lists of the same trust.
     let (community, ublock) = (read("network-filters.txt"), read("ublock-filters.txt"));
-    if community.is_none() && ublock.is_none() { return bundled_engine(); }
+    if community.is_none() && ublock.is_none() { return None; }
     let mut lists: Vec<(&str, bool)> = browsella_blocker::BUNDLED_LISTS.iter().copied()
         .filter(|(_, trusted)| if *trusted { ublock.is_none() } else { community.is_none() }).collect();
     lists.extend(community.as_deref().map(|rules| (rules, false)));
     lists.extend(ublock.as_deref().map(|rules| (rules, true)));
-    Blocker::from_lists(&lists)
+    Some(Blocker::from_lists(&lists))
 }
 
 /// Browser process: tells new renderers whether to apply cosmetic filters and scriptlets.
@@ -155,7 +169,7 @@ wrap_resource_request_handler! {
                 return ReturnValue::CONTINUE;
             }
             let method = CefString::from(&request.method()).to_string();
-            let matches = ENGINE.with(|engine| engine.get_or_init(build_engine)
+            let matches = ENGINE.with(|engine| engine.get_or_init(self::engine)
                 .matches(&url, &self.initiator, resource_type(kind), &method).unwrap_or(false));
             if matches {
                 BLOCKED.fetch_add(1, Ordering::Relaxed);

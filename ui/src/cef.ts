@@ -24,6 +24,7 @@ export function createCefBridge(): BrowserBridge {
     tabs: [{id: 0, url: 'about:blank'}], activeId: 0, canGoBack: false, canGoForward: false, readable: false,
   };
   let last = '';
+  let lists: {rev?: string} = {}; // the large parts, fetched only when the shell's `rev` changes
   const listeners = new Set<() => void>();
   let queue = Promise.resolve();
   const submit = (command: object) => {
@@ -42,22 +43,24 @@ export function createCefBridge(): BrowserBridge {
       if (result === '{}') return; // shell Resize fast-path: no state change
       if (result === last) return;
       last = result;
-      const parsed = JSON.parse(result) as BrowserState & {passwords?: BrowserState['passwords']};
+      const parsed = JSON.parse(result) as BrowserState & {passwords?: BrowserState['passwords']; rev?: string};
+      if (parsed.rev !== undefined && parsed.rev !== lists.rev) lists = JSON.parse(await query({type: 'lists'}));
       // Full-state replies carry tabs (and would drop the on-demand
       // passwords list); partial replies (getPasswords) merge into it.
       state = Array.isArray(parsed.tabs)
-        ? {...parsed, passwords: parsed.passwords ?? state.passwords}
+        ? {...lists, ...parsed, passwords: parsed.passwords ?? state.passwords}
         : {...state, passwords: parsed.passwords ?? state.passwords};
       listeners.forEach(notify => notify());
     }).catch((error: unknown) => console.warn('Browsella bridge', error));
     return queue;
   };
+  // The shell announces changes; this is only a safety net, and a closed menu
+  // layer (empty hash) does without it.
   async function refresh() {
-    await submit({type: 'state'});
-    if (listeners.size > 0) setTimeout(refresh, 250);
+    if (document.documentElement.dataset.surface !== 'popover' || location.hash.length > 1 || !last) await submit({type: 'state'});
+    if (listeners.size > 0) setTimeout(refresh, 2000);
   }
 
-  // A tab closes after its page agreed, not in the reply to the command.
   globalThis.addEventListener?.('browsella-state', () => void submit({type: 'state'}));
 
   // App.fit owns layout measurement (including Find, Sidebar, suggestions,

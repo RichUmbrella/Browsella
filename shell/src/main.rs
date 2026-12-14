@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![recursion_limit = "256"] // the state message is one long json!
+mod import;
+mod desktop;
+mod start_page;
+mod layout;
+mod popover;
+mod tabs;
+mod state;
 mod privacy;
 mod updater;
 mod reader_view;
@@ -20,6 +27,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicI32, Ordering}}};
 use url::Url;
+
+use import::*;
+use desktop::*;
+use start_page::*;
+use layout::*;
+use popover::*;
+use tabs::*;
+use state::*;
 
 const CHROME: &str = "browsella://chrome/";
 const START: &str = "browsella://start";
@@ -58,211 +73,16 @@ static HEADER_HEIGHT: AtomicI32 = AtomicI32::new(112);
 static TOOLBAR_BOTTOM: AtomicI32 = AtomicI32::new(112);
 static SIDEBAR_WIDTH: AtomicI32 = AtomicI32::new(0);
 
-/// Most-visited hosts, published for the scheme handler (which runs off the
-/// UI thread and cannot borrow `SHELL`).
-#[derive(Clone)]
-#[derive(Serialize)]
-struct TopSite { url: String, title: String, host: String, count: u32 }
-static TOP_SITES: Mutex<Vec<TopSite>> = Mutex::new(Vec::new());
 /// Host -> favicon, published for the start page (which runs off the UI thread).
 static HOST_FAVICONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
-// Match the chrome renderer's default before it can read local storage.
-static START_THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(4);
-
-fn start_theme_name() -> &'static str {
-    match START_THEME.load(Ordering::Relaxed) {
-        1 => "sepia",
-        2 => "gray",
-        3 => "night",
-        4 => "midnight",
-        _ => "light",
-    }
-}
-
-fn apply_start_theme(frame: &Frame) {
-    let script = format!("if (location.hostname === 'start' && location.protocol === 'browsella:') document.documentElement.dataset.theme = '{}';", start_theme_name());
-    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-}
-
 fn publish_favicons(favicons: &BTreeMap<String, String>) {
     if let Ok(mut slot) = HOST_FAVICONS.lock() { *slot = favicons.clone(); }
 }
-/// The start page's background and search form, published by the chrome view
-/// and injected into start.html (which runs no script of its own).
-static START_APPEARANCE: Mutex<Option<StartAppearance>> = Mutex::new(None);
-/// Opaque cleared-surface colour for start views (per-wallpaper average;
-/// see appearance_bg_color), kept in step with appearance/theme changes.
-static START_BG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xff444d59);
-/// Explicit settled start-photo geometry (background-size/position px)
-/// published by the chrome view; applied live to start tabs and injected
-/// on load, so the photo layer does not re-raster on sidebar toggles.
-static START_GEOMETRY: Mutex<Option<(String, String)>> = Mutex::new(None);
-/// Device scale (x1000) of the window, for the start page's zoom rules.
-static START_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// CSS that sets the start background's counter-zoom from the page's
-/// resolution (device scale x page zoom) in the same frame as the zoom;
-/// a shell-side --page-zoom update lands a few frames later (the jump).
-fn start_zoom_rules(scale: f64) -> String {
-    if scale <= 0.0 { return String::new(); }
-    let mut levels: Vec<u32> = (3..=50).map(|n| n * 10).collect();
-    levels.extend([25, 33, 67, 75, 125, 175, 250]);
-    levels.sort_unstable();
-    levels.dedup();
-    let mut css = String::from("<style>");
-    for (i, level) in levels.iter().enumerate() {
-        let lo = if i == 0 { 0.0 } else { f64::from(levels[i - 1] + level) / 200.0 };
-        let hi = levels.get(i + 1).map_or(99.0, |next| f64::from(level + next) / 200.0);
-        css.push_str(&format!("@media (min-resolution:{:.4}dppx) and (max-resolution:{:.4}dppx){{.start-bg{{--css-zoom:{}}}}}",
-            lo * scale, hi * scale, f64::from(*level) / 100.0));
-    }
-    css.push_str("</style>");
-    css
-}
-static START_SHORTCUTS: Mutex<Vec<session::Bookmark>> = Mutex::new(Vec::new());
-/// Last rendered start page (key -> bytes): re-rendering re-read template +
-/// rebuilt markup + wrote a temp file on every start load/reload sweep.
-static START_CACHE: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
-
-fn publish_start_shortcuts(items: &[session::Bookmark]) {
-    if let Ok(mut slot) = START_SHORTCUTS.lock() { *slot = items.to_vec(); }
-}
-
 fn escape_html(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
         .replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-fn refresh_top_sites(history: &[Visit]) {
-    let mut hosts: BTreeMap<String, (String, String, u32)> = BTreeMap::new();
-    for visit in history {
-        let Ok(url) = Url::parse(&visit.url) else { continue };
-        let Some(host) = url.host_str() else { continue };
-        if host.is_empty() { continue; }
-        let entry = hosts.entry(host.to_owned())
-            .or_insert_with(|| (visit.url.clone(), visit.title.clone().unwrap_or_else(|| host.to_owned()), 0));
-        entry.2 = entry.2.saturating_add(visit.count.max(1));
-    }
-    let mut sites: Vec<TopSite> = hosts.into_iter()
-        .map(|(host, (url, title, count))| TopSite { url, title, host, count })
-        .collect();
-    sites.sort_by(|left, right| right.count.cmp(&left.count));
-    sites.truncate(8);
-    if let Ok(mut slot) = TOP_SITES.lock() { *slot = sites; }
-}
-
-/// Render the static start page with the most-visited hosts injected.
-/// Renders are cached by (theme, appearance, geometry, sites, shortcuts,
-/// favicon signature) and streamed from memory.
-fn start_stream(root: &std::path::Path) -> Option<StreamReader> {
-    static TEMPLATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let template = TEMPLATE.get_or_init(|| std::fs::read_to_string(root.join("start.html")).unwrap_or_default());
-    if template.is_empty() { return None; }
-    let sites = TOP_SITES.lock().ok().map(|sites| sites.clone()).unwrap_or_default();
-    let pinned = START_SHORTCUTS.lock().ok().map(|items| items.clone()).unwrap_or_default();
-    let theme = start_theme_name();
-    let appearance = START_APPEARANCE.lock().ok().and_then(|value| value.clone()).unwrap_or_default();
-    let image = if appearance.image.is_empty() { "none".to_owned() } else { appearance.image.clone() };
-    let filter = if appearance.filter.is_empty() { "none".to_owned() } else { appearance.filter.clone() };
-    let (geom_size, geom_position) = START_GEOMETRY.lock().ok().and_then(|value| value.clone())
-        .map(|(size, position)| (size, position))
-        .unwrap_or_else(|| (appearance.size.clone(), appearance.position.clone()));
-    let favicon_sig = HOST_FAVICONS.lock().map(|m| (m.len(), m.values().map(|v| v.len()).sum::<usize>())).unwrap_or_default();
-    let scale_milli = START_SCALE.load(Ordering::Relaxed);
-    let cache_key = serde_json::to_string(&(theme, &appearance, &geom_size, &geom_position, &sites, &pinned, favicon_sig, scale_milli)).unwrap_or_default();
-    if let Ok(slot) = START_CACHE.lock() {
-        if let Some((key, bytes)) = slot.as_ref() {
-            if *key == cache_key {
-                let mut handler = ByteReadHandler::new(Arc::new(Mutex::new(ByteStream::new(bytes.clone()))));
-                return stream_reader_create_for_handler(Some(&mut handler));
-            }
-        }
-    }
-    let mut picks: Vec<(String, String, String)> = pinned.into_iter().map(|item| {
-        let host = Url::parse(&item.url).ok().and_then(|url| url.host_str().map(str::to_owned))
-            .unwrap_or_default();
-        (item.url, item.title, host)
-    }).collect();
-    for site in sites {
-        if picks.len() >= 8 { break; }
-        // Internal pages (the start page itself) are not destinations.
-        if web_url(&site.url).is_none() || picks.iter().any(|(url, _, _)| url == &site.url) { continue; }
-        picks.push((site.url, site.title, site.host));
-    }
-    let recents = if picks.is_empty() {
-        "<p class=\"empty\">Sites you visit will appear here. To keep a site here, add it under Settings → Start Page.</p>".to_owned()
-    } else {
-        let mut markup = String::from("<h2 class=\"recents-title\">Jump back in</h2><div class=\"sites\">");
-        for (url, title, raw_host) in picks {
-            let host = escape_html(&raw_host);
-            let title = escape_html(&title);
-            let url = escape_html(&url);
-            let initial = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-            let icon = HOST_FAVICONS.lock().ok().and_then(|map| map.get(&raw_host).cloned());
-            let mark = match icon {
-                Some(source) if source.starts_with("data:image/") =>
-                    format!("<img class=\"favicon\" src=\"{}\" alt=\"\" />", escape_html(&source)),
-                _ => format!("<span class=\"badge\" aria-hidden=\"true\">{initial}</span>"),
-            };
-            markup.push_str(&format!(
-                "<a class=\"site\" href=\"{url}\" title=\"{title}\">{mark}\
-                 <span class=\"meta\"><span class=\"site-title\">{title}</span><span class=\"site-host\">{host}</span></span></a>"
-            ));
-        }
-        markup.push_str("</div>");
-        markup
-    };
-    // The chrome draws the same photo inside its toolbar/sidebar strips, offset
-    // to the page's origin, so the glass there blurs exactly what the page shows.
-    let background = if appearance.background != "transparent" || image != "none" {
-        format!(
-            "{rules}<style>::-webkit-scrollbar-track{{background:#{track:06x}}}</style><div class=\"start-bg{art}\" aria-hidden=\"true\"><div class=\"start-bg-image\" style=\"background-color:{colour};background-image:{image};background-size:{size};background-position:{position};filter:{filter}\"></div><div class=\"start-bg-dim\" style=\"opacity:{dim}\"></div></div>",
-            rules = start_zoom_rules(f64::from(scale_milli) / 1000.0),
-            track = START_BG.load(Ordering::Relaxed) & 0xff_ffff, // the photo ends at the scrollbar: white showed there
-            art = if image == "none" { "" } else { " has-image" },
-            colour = escape_html(&appearance.background),
-            // Quotes in url("...") would end the attribute if left raw.
-            image = escape_html(&image),
-            filter = escape_html(&filter),
-            size = escape_html(&geom_size),
-            position = escape_html(&geom_position),
-            dim = f64::from(appearance.overlay) / 100.0,
-        )
-    } else {
-        String::new()
-    };
-    let search = if appearance.search_action.is_empty() {
-        "<p class=\"start-hint\">Type in the address bar to search or open a site.</p>".to_owned()
-    } else {
-        format!(
-            "<form class=\"search\" action=\"{action}\" method=\"get\" role=\"search\">\
-             <svg class=\"search-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-4-4\"/></svg>\
-             <input type=\"search\" name=\"{param}\" placeholder=\"Search the web\" aria-label=\"Search the web\" autocomplete=\"off\" spellcheck=\"false\" required />\
-             <button type=\"submit\" aria-label=\"Search\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h13m-6-6 6 6-6 6\"/></svg></button>\
-             </form><p class=\"start-hint\">Search from here or the address bar above.</p>",
-            action = escape_html(&appearance.search_action),
-            param = escape_html(&appearance.search_param),
-        )
-    };
-    let tone_attr = if appearance.tone.is_empty() { String::new() } else { format!(" data-tone=\"{}\"", escape_html(&appearance.tone)) };
-    let accent_style = if appearance.accent.is_empty() { String::new() } else { format!("<style>:root{{--accent:{};}}</style>", escape_html(&appearance.accent)) };
-    // Preload the wallpaper so its decode lands before first paint on
-    // tab create/switch (otherwise the cleared average colour flashes).
-    let preload = image.strip_prefix("url(\"").and_then(|s| s.strip_suffix("\")"))
-        .filter(|p| p.starts_with("media/") || p.starts_with("/media/"))
-        .map(|p| format!("<link rel=\"preload\" as=\"image\" href=\"{}\">", escape_html(p)))
-        .unwrap_or_default();
-    let html = template
-        .replace("<html lang=\"en\">", &format!("<html lang=\"en\" data-theme=\"{theme}\"{tone_attr}>"))
-        .replace("</head>", &format!("{accent_style}{preload}</head>"))
-        .replace("<!-- start-bg -->", &background)
-        .replace("<!-- start-search -->", &search)
-        .replace("<!-- most-used -->", &recents);
-    let bytes = html.into_bytes();
-    if let Ok(mut slot) = START_CACHE.lock() { *slot = Some((cache_key, bytes.clone())); }
-    let mut handler = ByteReadHandler::new(Arc::new(Mutex::new(ByteStream::new(bytes))));
-    stream_reader_create_for_handler(Some(&mut handler))
-}
 static UI_BROWSER: AtomicI32 = AtomicI32::new(-1);
 static POPOVER_BROWSER: AtomicI32 = AtomicI32::new(-1);
 thread_local! {
@@ -539,14 +359,6 @@ wrap_window_delegate! {
     }
 }
 
-/// Largest DIP length whose device size, round(dip * scale) as CEF sizes
-/// views, does not pass `px` device pixels.
-fn popover_dip(px: i32, scale: f64) -> i32 {
-    let mut dip = (px as f64 / scale).ceil() as i32;
-    while dip > 1 && ((dip as f64) * scale).round() as i32 > px { dip -= 1; }
-    dip.max(1)
-}
-
 fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: WindowOpenDisposition) -> i32 {
     let (current, foreground) = if disposition == WindowOpenDisposition::CURRENT_TAB {
         (true, true)
@@ -646,6 +458,7 @@ fn drain_pending() {
             let events = PENDING.with_borrow_mut(std::mem::take);
             if events.is_empty() { break; }
             for event in events { apply_pending(shell, event); }
+            changed();
         }
     });
 }
@@ -735,7 +548,6 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
         Pending::CloseTab(id) => {
             if let Some(index) = shell.tab_index(id) {
                 let _ = shell.close_tab(index);
-                let _ = shell.chrome_event("state"); // don't wait for the next poll
             }
         }
         Pending::AskLeave(id, closing) => {
@@ -1364,6 +1176,7 @@ wrap_display_handler! {
             if let (Some(browser), Some(title)) = (browser, title) {
                 let title = title.to_string().chars().take(200).collect();
                 TITLES.with_borrow_mut(|titles| { titles.insert(browser.identifier(), title); });
+                changed();
                 page_traits::refresh_title(browser);
             }
         }
@@ -1381,6 +1194,7 @@ wrap_find_handler! {
                     if count >= 0 { current.0 = count; }
                     if ordinal >= 0 { current.1 = ordinal; }
                 });
+                changed();
             }
         }
     }
@@ -1494,6 +1308,8 @@ enum Command {
     /// Passwords are fetched on demand (Settings) instead of riding every
     /// state reply — the list can be large.
     GetPasswords,
+    /// The large parts of the state (see `lists_rev`).
+    Lists,
     SetSitePermission { kind: String, decision: Option<String> },
     SetRestoreTabs { enabled: bool },
     SetAutoUpdate { enabled: bool },
@@ -1520,6 +1336,7 @@ wrap_task! {
     impl Task {
         fn execute(&self) {
             FAVICONS.with_borrow_mut(|favicons| { favicons.insert(self.tab, self.data_url.clone()); });
+            changed();
             if self.data_url.len() > 32768 || !self.data_url.starts_with("data:image/") { return; }
             // Keep the host-keyed copy for the start page (persisted on exit).
             SHELL.with_borrow_mut(|slot| {
@@ -1834,79 +1651,10 @@ fn window_bg_color() -> u32 {
     }
 }
 
-/// Cleared-surface colour matched to the start page's current background:
-/// the dimmed average of the chosen artwork (builtin averages measured
-/// from the shipped files), the solid colour in solid mode, else the
-/// theme fallback. A cleared frame during a resize then blends with the
-/// dimmed photo instead of flashing white/black.
-fn appearance_bg_color(appearance: &StartAppearance) -> u32 {
-    let image = appearance.image.as_str();
-    let id = image.strip_prefix("url(\"media/backgrounds/")
-        .or_else(|| image.strip_prefix("url(\"/media/backgrounds/"))
-        .and_then(|rest| rest.strip_suffix(".webp\")"));
-    if let Some(id) = id {
-        let avg: Option<(u32, u32, u32)> = match id {
-            "alpine" => Some((0x7f, 0x95, 0xaa)),
-            "aurora" => Some((0x42, 0x61, 0x55)),
-            "deep-space" => Some((0x58, 0x45, 0x4c)),
-            "foggy-forest" => Some((0x6d, 0x60, 0x42)),
-            "glass-waves" => Some((0x34, 0x65, 0x74)),
-            "japanese-night" => Some((0x6c, 0x74, 0x88)),
-            "midnight-blue" => Some((0x09, 0x02, 0x09)),
-            "mountain-sunset" => Some((0x71, 0x7c, 0x80)),
-            "nebula" => Some((0x80, 0x6f, 0x59)),
-            "ocean" => Some((0x57, 0x5b, 0x5c)),
-            _ => None,
-        };
-        if let Some((r, g, b)) = avg {
-            let d = f64::from(appearance.overlay) / 100.0;
-            let mix = |c: u32, dim: u32| ((c as f64 * (1.0 - d)) + (dim as f64 * d)).round() as u32;
-            return 0xff00_0000 | (mix(r, 5) << 16) | (mix(g, 7) << 8) | mix(b, 13);
-        }
-    }
-    let solid = appearance.background.as_str();
-    if solid.len() == 7 && solid.starts_with('#') {
-        if let Ok(rgb) = u32::from_str_radix(&solid[1..], 16) {
-            return 0xff00_0000 | rgb;
-        }
-    }
-    window_bg_color()
-}
-
-/// Current start cleared colour from the published appearance (restored
-/// from the session before startup tabs are created), else theme fallback.
-fn current_start_bg() -> u32 {
-    START_APPEARANCE.lock().ok().and_then(|value| value.clone())
-        .map(|appearance| appearance_bg_color(&appearance))
-        .unwrap_or_else(window_bg_color)
-}
-
-/// Pack a rect into one i64 for equality guards (values are window DIP
-/// coordinates, well under 2^16 each in practice; mask to be safe).
-// A DevTools clip can temporarily resize the live CEF surface. Concurrent
-// clips may restore each other's tiny bounds. Capture the unmodified chrome
-// viewport once and crop locally. Only corner pixels may enter a web page.
-struct CornerCapture {
-    tab: i32,
-    rect: i64,
-    generation: u64,
-    window: (i32, i32),
-    wanted: [bool; 4],
-}
 thread_local! {
     static SNAPS: RefCell<BTreeMap<i32, CornerCapture>> = const { RefCell::new(BTreeMap::new()) };
     static SNAP_OBSERVER: RefCell<Option<Registration>> = const { RefCell::new(None) };
     static CORNER_GENERATIONS: RefCell<BTreeMap<i32, u64>> = const { RefCell::new(BTreeMap::new()) };
-}
-
-fn bitmap_png(pixels: &[u8], w: i32, h: i32) -> Option<String> {
-    let image = image_create()?;
-    if image.add_bitmap(1.0, w, h, ColorType::RGBA_8888, AlphaType::OPAQUE, Some(pixels)) == 0 { return None; }
-    let (mut width, mut height) = (0, 0);
-    let png = image.as_png(1.0, 0, Some(&mut width), Some(&mut height))?;
-    let mut bytes = vec![0; png.size()];
-    if png.data(Some(&mut bytes), 0) != bytes.len() { return None; }
-    Some(CefString::from(&base64_encode(Some(&bytes))).to_string())
 }
 
 wrap_dev_tools_message_observer! {
@@ -1922,20 +1670,6 @@ wrap_dev_tools_message_observer! {
     }
 }
 
-fn current_corners(id: i32, generation: u64) -> bool {
-    CORNER_GENERATIONS.with_borrow(|m| m.get(&id) == Some(&generation))
-}
-
-fn find_after(tabs: &[BrowserView], id: i32) -> Option<usize> {
-    tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id))
-}
-fn unpack_rect(k: i64) -> (i32, i32, i32, i32) {
-    (((k >> 48) & 0xffff) as i32, ((k >> 32) & 0xffff) as i32, ((k >> 16) & 0xffff) as i32, (k & 0xffff) as i32)
-}
-fn rect_key(x: i32, y: i32, w: i32, h: i32) -> i64 {
-    ((x as i64 & 0xffff) << 48) | ((y as i64 & 0xffff) << 32) | ((w as i64 & 0xffff) << 16) | (h as i64 & 0xffff)
-}
-
 // Rounded page corners: delayed so the chrome has repainted before its
 // colour beside each corner is sampled.
 wrap_task! {
@@ -1948,27 +1682,6 @@ wrap_task! {
         }
     }
 }
-fn schedule_page_corners(id: i32) {
-    let generation = CORNER_GENERATIONS.with_borrow_mut(|m| {
-        let value = m.entry(id).or_default();
-        *value += 1;
-        *value
-    });
-    post_delayed_task(ThreadId::UI, Some(&mut PageCorners::new(id, generation)), 160);
-}
-const PAGE_CORNER_RADIUS: i32 = 12;
-/// Script that (re)draws corner masks in `colors` (tl,tr,bl,br; empty = square).
-/// Fixed, click-through, in a shadow root; styles via CSSOM so page CSP allows it.
-fn page_corner_script(colors: &[String; 4]) -> String {
-    let spec = serde_json::to_string(colors).unwrap_or_else(|_| "[]".into());
-    format!("(()=>{{const s={spec},r={PAGE_CORNER_RADIUS};let h=document.getElementById('__browsella_corners');\
-if(!s.some(Boolean)){{if(h)h.remove();return}}\
-if(!h){{h=document.createElement('div');h.id='__browsella_corners';h.attachShadow({{mode:'open'}});document.documentElement.appendChild(h)}}\
-h.style.cssText='all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;contain:strict';\
-const p=[['top:0;left:0','100% 100%'],['top:0;right:0','0 100%'],['bottom:0;left:0','100% 0'],['bottom:0;right:0','0 0']];\
-h.shadowRoot.replaceChildren(...s.map((c,i)=>{{const d=document.createElement('div');if(c)d.style.cssText='position:absolute;width:'+r+'px;height:'+r+'px;'+p[i][0]+';background:radial-gradient(circle at '+p[i][1]+',transparent '+(r-.75)+'px,'+c+' '+r+'px)';return d}}))}})()")
-}
-
 fn view(url: &str, mut client: Client, style: RuntimeStyle, toolbar: ChromeToolbarType) -> BrowserView {
     if url == START {
         let bg = current_start_bg();
@@ -2182,6 +1895,12 @@ struct Shell {
     import_result: Option<String>,
     loaded_extensions: std::collections::BTreeSet<String>,
     ext_meta_cache: Vec<(String, extensions::ExtensionMeta)>,
+    /// Hash of the state last announced to the toolbar and menus.
+    told: std::cell::Cell<u64>,
+    /// The session write under way on its own thread; true when it worked.
+    saving: Option<std::thread::JoinHandle<bool>>,
+    /// The last write failed: `saved_session` is not on disk.
+    unsaved: bool,
     import_sources_cache: Option<(std::time::Instant, Vec<ImportSource>)>,
     last_session_write: std::cell::Cell<Option<std::time::Instant>>,
     session_save_scheduled: std::cell::Cell<bool>,
@@ -2250,240 +1969,6 @@ struct Shell {
 }
 
 impl Shell {
-    /// Attach a freshly created tab view and return its overlay controller.
-    /// ALLOY tabs become overlay views added after the chrome overlay, so
-    /// their surface composites above the chrome view: a windowed chrome
-    /// BrowserView cannot be per-pixel transparent, so a full-height chrome
-    /// overlay (sidebar mode) would otherwise paint black over the page.
-    /// Chrome-style tabs keep the legacy content-panel path.
-    fn adopt_tab(&mut self, tab: &BrowserView, chrome_style: bool) -> Option<OverlayController> {
-        if chrome_style {
-            self.content_panel.add_child_view(Some(&mut View::from(tab)));
-            self.content_layout.set_flex_for_view(Some(&mut View::from(tab)), 1);
-            None
-        } else {
-            self.window.add_overlay_view(Some(&mut View::from(tab)), DockingMode::CUSTOM, 1)
-        }
-    }
-
-    /// Add the chrome overlay view if not yet added. Ordering matters: tab
-    /// overlays must be added after it (to composite above the chrome
-    /// surface), but a Chrome-style tab view must be added before any
-    /// overlay exists (CEF refuses it afterwards).
-    fn ensure_chrome_overlay(&mut self) {
-        if self.chrome_overlay.is_none() {
-            let window = self.window.clone();
-            self.chrome_overlay = window.add_overlay_view(
-                Some(&mut View::from(&self.chrome)),
-                DockingMode::CUSTOM,
-                1,
-            );
-        }
-    }
-
-    fn add_tab(&mut self, url: &str, style: RuntimeStyle, toolbar: ChromeToolbarType) {
-        let tab = view(url, ContentClient::new(), style, toolbar);
-        tab.set_visible(0);
-        let overlay = self.adopt_tab(&tab, style == RuntimeStyle::CHROME);
-        if let Some(mut toolbar_view) = tab.chrome_toolbar() {
-            self.window.add_child_view_at(Some(&mut toolbar_view), 0);
-            toolbar_view.set_visible(1);
-        }
-        self.tabs.push(tab);
-        self.tab_overlays.push(overlay);
-        self.tab_visible.push(std::cell::Cell::new(-1));
-        self.tab_view_visible.push(std::cell::Cell::new(-1));
-        self.tab_rects.push(std::cell::Cell::new(-1));
-        self.tab_bg_colours.push(std::cell::Cell::new(if url == START { current_start_bg() } else { 0xff444d59 }));
-        self.tabs_dirty.set(true);
-    }
-
-    fn tab_index(&self, id: i32) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.browser().is_some_and(|browser| browser.identifier() == id))
-    }
-
-    fn pinned_count(&self) -> usize {
-        self.tabs.iter().filter(|t| t.browser().is_some_and(|b| self.pinned.contains(&b.identifier()))).count()
-    }
-
-    fn move_tab(&mut self, from: usize, to: usize) {
-        if from == to { return; }
-        let active_id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
-        fn shift<T>(v: &mut Vec<T>, from: usize, to: usize) { if from < v.len() && to < v.len() { let x = v.remove(from); v.insert(to, x); } }
-        shift(&mut self.tabs, from, to);
-        shift(&mut self.tab_overlays, from, to);
-        shift(&mut self.tab_visible, from, to);
-        shift(&mut self.tab_view_visible, from, to);
-        shift(&mut self.tab_rects, from, to);
-        shift(&mut self.tab_bg_colours, from, to);
-        if let Some(a) = active_id.and_then(|a| find_after(&self.tabs, a)) { self.active = a; }
-        self.tabs_dirty.set(true);
-    }
-
-    fn close_tab(&mut self, index: usize) -> Option<()> {
-        self.tabs_dirty.set(true);
-        if self.tabs.len() == 1 { self.add_tab(START, RuntimeStyle::ALLOY, ChromeToolbarType::NONE); }
-        let view = self.tabs.remove(index);
-        if self.startup_link.as_ref().is_some_and(|(tab, _)| tab.is_same(Some(&mut View::from(&view))) != 0) {
-            self.startup_link = None;
-        }
-        let tab_overlay = if index < self.tab_overlays.len() { self.tab_overlays.remove(index) } else { None };
-        if index < self.tab_visible.len() { self.tab_visible.remove(index); }
-        if index < self.tab_view_visible.len() { self.tab_view_visible.remove(index); }
-        if index < self.tab_rects.len() { self.tab_rects.remove(index); }
-        if index < self.tab_bg_colours.len() { self.tab_bg_colours.remove(index); }
-        let browser = view.browser()?;
-        let id = browser.identifier();
-        if reader_view::open_tab() == Some(id) { reader_view::close(); }
-        LOAD_FAILED.with_borrow_mut(|failed| { failed.remove(&id); });
-        content_requests::clear_error(id);
-        content_requests::clear_crashed(id);
-        network_blocker::clear_blocked(id);
-        if let Some(frame) = browser.main_frame() {
-            let url = CefString::from(&frame.url()).to_string();
-            if web_url(&url).is_some() {
-                self.closed_tabs.push((url, index, self.pinned.contains(&id)));
-                if self.closed_tabs.len() > 25 {
-                    let excess = self.closed_tabs.len() - 25;
-                    self.closed_tabs.drain(0..excess);
-                }
-            }
-        }
-        self.forget_tab(id);
-        CORNER_GENERATIONS.with_borrow_mut(|m| { m.remove(&id); });
-        TITLES.with_borrow_mut(|titles| titles.remove(&id));
-        clear_favicon(id);
-        MATCHES.with_borrow_mut(|results| results.remove(&id));
-        if let Some(mut toolbar) = view.chrome_toolbar() { self.window.remove_child_view(Some(&mut toolbar)); }
-        // Hiding the view left the page running (a closed video kept
-        // playing, then crashed CEF later). Silence it and close the browser.
-        if let Some(host) = browser.host() { host.set_audio_muted(1); }
-        if view.runtime_style() == RuntimeStyle::CHROME {
-            // CEF allows one Chrome-style BrowserView per window for the
-            // window's lifetime: after this view closes, creating another
-            // Chrome-style view is refused (browser_view_impl.cc:324) and
-            // kills the process, even once this browser has fully closed.
-            // So no later tab can be promoted; retire this view hidden and
-            // drop our reference. (Navigating it to about:blank segfaults
-            // CEF's LocationBarView, and keeping the wrapper alive crashed
-            // in BrowserView::FrameColorsChanged on the next window
-            // activation — its widget is gone but CEF still recolours it.
-            // Dropping the reference lets CEF tear it down.) chrome.tabs
-            // then sees only this dead tab until restart (see
-            // docs/helium-parity.md).
-            // Keep its overlay alive, only hidden: destroying it deletes the
-            // ChromeBrowserView while its Chrome Browser lives on, and the
-            // next window activation (FrameColorsChanged) or per-tab memory
-            // update (GetAccessibleTabLabel -> tab_strip_view) then segfaults.
-            view.set_visible(0);
-            if let Some(overlay) = tab_overlay { overlay.set_visible(0); }
-            // Free the page (memory, timers, media) while the view lives on.
-            // Only without the native toolbar: there, about:blank segfaulted
-            // its LocationBarView.
-            if view.chrome_toolbar().is_none() {
-                if let Some(frame) = browser.main_frame() { frame.load_url(Some(&"about:blank".into())); }
-            }
-            drop(view);
-        } else {
-            // Tear the view down only once CEF reports the browser closed
-            // (Pending::TabClosed), like the extension popup.
-            if let Some(overlay) = &tab_overlay { overlay.set_visible(0); }
-            CLOSING_TABS.with_borrow_mut(|ids| { ids.insert(id); });
-            self.closing_tabs.push((id, view, tab_overlay));
-            if let Some(host) = browser.host() { host.close_browser(1); }
-        }
-        if self.split_id == Some(id) { self.split_id = None; self.split_left = None; }
-        if index < self.active { self.active -= 1; }
-        else if self.active >= self.tabs.len() { self.active = self.tabs.len() - 1; }
-        self.show_active();
-        Some(())
-    }
-
-    fn remember_tab(&mut self, id: i32) {
-        self.mru.retain(|t| *t != id);
-        self.mru.insert(0, id);
-    }
-
-    fn forget_tab(&mut self, id: i32) {
-        tab_freezer::forget(id);
-        page_traits::forget(id);
-        leave::forget(id);
-        self.pinned.remove(&id);
-        self.openers.remove(&id);
-        self.mru.retain(|t| *t != id);
-        if self.split_id == Some(id) { self.split_id = None; self.split_left = None; }
-    }
-
-    fn show_active(&self) {
-        self.end_page_fullscreen_if_inactive();
-        if self.ext_shown.get() { self.ext_photo.set(None); }
-        let active_id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
-        for (index, tab) in self.tabs.iter().enumerate() {
-            let id = tab.browser().map(|b| b.identifier());
-            let visible = index == self.active || (self.split_id.is_some() && id == self.split_id && id != active_id);
-            let vis = visible as i32;
-            if let Some(browser) = tab.browser() {
-                if visible { tab_freezer::shown(&browser); } else { tab_freezer::hidden(browser.identifier()); }
-            }
-            if self.tab_view_visible.get(index).map_or(true, |c| c.get() != vis) {
-                tab.set_visible(vis);
-                if let Some(cell) = self.tab_view_visible.get(index) { cell.set(vis); }
-            }
-        }
-        self.layout_views();
-        // Activating a web tab by click/keyboard must move keyboard focus to
-        // its BrowserView; otherwise focus stays in the chrome view and page
-        // clicks/typing land in the wrong view. Start/internal pages keep
-        // chrome focus so the address bar remains typeable.
-        if let Some(tab) = self.tabs.get(self.active) {
-            let web = tab.browser().and_then(|b| b.main_frame())
-                .map(|f| CefString::from(&f.url()).to_string())
-                .is_some_and(|url| web_url(&url).is_some());
-            if web && !self.chrome_focus { tab.request_focus(); }
-        }
-    }
-
-    /// Apply a new start cleared colour to every tab currently showing the
-    /// start page (and its tracked colour cell), so a later layout sync
-    /// does not need to re-apply it.
-    fn apply_start_bg(&self, bg: u32) {
-        for (i, tab) in self.tabs.iter().enumerate() {
-            let is_start = tab.browser().and_then(|browser| browser.main_frame())
-                .map(|frame| CefString::from(&frame.url()).to_string())
-                .map(|url| url.starts_with("browsella://start"))
-                .unwrap_or(false);
-            if is_start {
-                tab.set_background_color(bg);
-                if let Some(cell) = self.tab_bg_colours.get(i) { cell.set(bg); }
-            }
-        }
-    }
-
-    /// First real presentation: open the startup gate, then the normal
-    /// post-show path applies tab bounds/visibility for real (all guard
-    /// cells are still -1, so every transition genuinely happens).
-    fn present(&self) {
-        if self.presented.replace(true) { return; }
-        let _ = post_delayed_task(ThreadId::UI, Some(&mut FreezeTick::new()), FREEZE_TICK_MS);
-        let _ = post_delayed_task(ThreadId::UI, Some(&mut ZoomWatch::new()), 120);
-        // Opt-in (Settings > Updates); main windows only, not private or app windows.
-        if self.auto_update && !self.private && APP_IDENTITY.get().is_none() { updater::spawn(); }
-        self.show_active();
-        if self.startup_link.is_some() {
-            // The local document and the first chrome Resize can arrive in
-            // either order. Don't wait indefinitely if the local load fails.
-            post_task(ThreadId::UI, Some(&mut OpenStartupLink::new(false)));
-            post_delayed_task(ThreadId::UI, Some(&mut OpenStartupLink::new(true)), 1500);
-        }
-        // A popover opened programmatically before presentation had its
-        // sample aborted by the gate; kick it now (ext popups resample via
-        // the corner-rect mismatch in this layout pass).
-        if self.popover_kind.is_some() && !self.popover_shown.get() && !self.popover_sample_pending.get() {
-            self.popover_sample_pending.set(true);
-            post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
-        }
-    }
-
     /// Gives the toolbar the keyboard.
     fn focus_chrome(&self) {
         // Even when the view already owns the Views-level focus: CEF can leave
@@ -2516,533 +2001,6 @@ impl Shell {
         if toolbar { self.focus_chrome(); }
     }
 
-    fn layout_views(&self) {
-        if !self.presented.get() { return; }
-        let size = self.window.size();
-        let win_w = size.width.max(1);
-        let win_h = size.height.max(1);
-        let header_h = HEADER_HEIGHT.load(Ordering::Relaxed).min(win_h).max(36);
-        // The page sits below a fixed top inset; the chrome is a top-most
-        // overlay, so growing it for suggestions/popovers never reflows or
-        // shrinks the page. The inset changes with the collapsed header (or a
-        // full-page Settings view), never with an open popover.
-        // Replacing the layout manager and re-showing the overlay on every
-        // call drops keyboard focus from the active page. Only relayout when
-        // the inset or window size changed; overlay bounds (cheap, no focus
-        // effect) are still refreshed on every call.
-        let sidebar_w = SIDEBAR_WIDTH.load(Ordering::Relaxed).clamp(0, 400);
-        // Sidebar-width-only AND window-size-only changes must NOT replace
-        // the layout manager: that flashed the chrome strips each frame
-        // (sidebar) and loses tab widgets on resize (each drag step
-        // replaced the LM and the tab layer never committed again).
-        // Tab overlays below use custom bounds, so they still follow;
-        // the (empty) content panel's box inset catches up on the next
-        // real relayout (header inset change).
-        let relayout = self.layout_inset.get() != header_h;
-        if relayout {
-            let layout = self.window.set_to_box_layout(Some(&BoxLayoutSettings {
-                horizontal: 0,
-                cross_axis_alignment: cef::sys::cef_axis_alignment_t::CEF_AXIS_ALIGNMENT_STRETCH.into(),
-                inside_border_insets: Insets { top: header_h, left: sidebar_w, ..Default::default() },
-                ..Default::default()
-            })).unwrap();
-            layout.set_flex_for_view(Some(&mut View::from(&self.content_panel)), 1);
-            self.window.invalidate_layout();
-            self.window.layout();
-            // Relayout drops keyboard focus; the omnibox may be mid-typing.
-            if self.chrome_focus && self.ext_popup.is_none() { self.chrome.request_focus(); }
-            self.layout_inset.set(header_h);
-            self.layout_sidebar.set(sidebar_w);
-        }
-        if let Some(overlay) = &self.chrome_overlay {
-            // The chrome overlay is ALWAYS full window height (its surface
-            // is transparent below the header; active tab overlays above it
-            // cover the page area and take its clicks). Resizing it between
-            // header height and full height at sidebar toggle endpoints
-            // presented a cleared frame — the end-of-animation flash.
-            // Skip redundant set_bounds: fit() fires on most renders, and a
-            // same-rect set_bounds still resizes/repaints the surface.
-            let key = rect_key(0, 0, win_w, win_h);
-            if self.chrome_rect.get() != key {
-                overlay.set_bounds(Some(&Rect { x: 0, y: 0, width: win_w, height: win_h }));
-                self.chrome_rect.set(key);
-            }
-            // Only a real relayout (new inset/size/sidebar) re-shows the
-            // overlay; bounds-only refreshes must not disturb focus.
-            if relayout { overlay.set_visible(1); }
-        }
-        // Tab overlays composite above the chrome overlay inside the content
-        // rect (right of the sidebar inset, below the header inset). A
-        // full-page chrome surface (Settings/History/Extensions/...) reports
-        // the full window height as its header, covering the tabs entirely.
-        // A page in HTML fullscreen (video) covers the whole window.
-        let full = self.page_fullscreen.get().map(|(id, _)| id);
-        let page_full = full.is_some() && self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier()) == full;
-        let (header_h, sidebar_w) = if page_full { (0, 0) } else { (header_h, sidebar_w) };
-        let covered = !page_full && header_h >= win_h;
-        let cw = (win_w - sidebar_w).max(1);
-        let ch = win_h.saturating_sub(header_h).max(1);
-        let tab_id = |tab: &BrowserView| tab.browser().map(|b| b.identifier());
-        let active_id = self.tabs.get(self.active).and_then(|t| tab_id(t));
-        let split_on = !page_full && self.split_id.is_some() && self.split_id != active_id;
-        let mut visible_idx: Vec<usize> = Vec::new();
-        if !covered {
-            for (i, tab) in self.tabs.iter().enumerate() {
-                let is_split = split_on && tab_id(tab) == self.split_id && tab_id(tab) != active_id;
-                if i == self.active || is_split { visible_idx.push(i); }
-            }
-        }
-        let left_idx = visible_idx.iter().copied().find(|&i| {
-            self.split_left.is_some() && tab_id(&self.tabs[i]) == self.split_left
-        }).unwrap_or_else(|| visible_idx.first().copied().unwrap_or(usize::MAX));
-        let split_two = visible_idx.len() >= 2;
-        // Hide outgoing tabs first: showing the incoming tab before hiding
-        // the outgoing one can present a both-visible intermediate frame
-        // (the old tab's page/background bleeding around the new surface).
-        for (i, overlay) in self.tab_overlays.iter().enumerate() {
-            let Some(overlay) = overlay else { continue };
-            if !visible_idx.contains(&i) && self.tab_visible.get(i).map_or(true, |c| c.get() != 0) {
-                overlay.set_visible(0);
-                if let Some(cell) = self.tab_visible.get(i) { cell.set(0); }
-            }
-        }
-        for (i, overlay) in self.tab_overlays.iter().enumerate() {
-            let Some(overlay) = overlay else { continue };
-            let visible = visible_idx.contains(&i);
-            if visible {
-                let (x, w) = if split_two && i != left_idx {
-                    let left_w = (cw.saturating_sub(2)) / 2;
-                    (sidebar_w + left_w + 2, cw - left_w - 2)
-                } else if split_two {
-                    (sidebar_w, (cw.saturating_sub(2)) / 2)
-                } else {
-                    (sidebar_w, cw)
-                };
-                // Keep the cleared-surface colour matched to what the tab
-                // currently shows: the artwork's dimmed average for the
-                // start page, opaque white for web pages (their normal bg).
-                if let Some(cell) = self.tab_bg_colours.get(i) {
-                    let is_start = self.tabs[i].browser().and_then(|browser| browser.main_frame())
-                        .map(|frame| CefString::from(&frame.url()).to_string())
-                        .map(|url| url.starts_with("browsella://start"))
-                        .unwrap_or(false);
-                    let desired = if is_start { START_BG.load(Ordering::Relaxed) } else { 0xffff_ffff };
-                    if cell.get() != desired {
-                        self.tabs[i].set_background_color(desired);
-                        cell.set(desired);
-                    }
-                }
-                let w = w.max(1);
-                let key = rect_key(x, header_h, w, ch);
-                let prev = self.tab_rects.get(i).map(|cell| cell.get());
-                // Deadband: never resize the native surface for a <=1px
-                // x/w delta. A 1px final tick at animation end otherwise
-                // presents a cleared frame until the (area-proportional)
-                // repaint lands — visible at large window sizes, sub-frame
-                // at small ones. On tolerance-hit the stored key stays, so
-                // accumulated steps still apply every 2px during animation.
-                let one_px = prev.is_some_and(|k| k >= 0
-                    && ((k >> 32) & 0xffff) == header_h as i64
-                    && (k & 0xffff) == ch as i64
-                    && ((x as i64 - ((k >> 48) & 0xffff)).abs() <= 1)
-                    && ((w as i64 - ((k >> 16) & 0xffff)).abs() <= 1));
-                if prev != Some(key) && !one_px {
-                    overlay.set_bounds(Some(&Rect { x, y: header_h, width: w, height: ch }));
-                    if let Some(cell) = self.tab_rects.get(i) { cell.set(key); }
-                    if let Some(b) = self.tabs[i].browser() { schedule_page_corners(b.identifier()); }
-                }
-            }
-            let vis = visible as i32;
-            let vis_changed = self.tab_visible.get(i).map_or(true, |c| c.get() != vis);
-            // A relayout re-shows the full-height chrome overlay, which raises it
-            // over the page: re-show visible tabs so they stack above it again.
-            if vis_changed || (relayout && visible) {
-                overlay.set_visible(vis);
-                if let Some(cell) = self.tab_visible.get(i) { cell.set(vis); }
-                if visible { if let Some(b) = self.tabs[i].browser() { schedule_page_corners(b.identifier()); } }
-            }
-        }
-        if relayout {
-            if self.popover_shown.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
-            if self.ext_shown.get() { if let Some(o) = &self.ext_popup_overlay { o.set_visible(1); } }
-            // Re-showing an activatable tab overlay takes focus; give it back to the chrome if it owned it.
-            if self.chrome_focus && self.ext_popup.is_none() { self.focus_chrome(); }
-            let _ = post_delayed_task(ThreadId::UI, Some(&mut Refocus::new()), 30);
-        }
-        self.shape_main_window(false);
-        // The popover is a separate view so the opaque chrome base never shows
-        // beside it: the view is exactly the card and the page surrounds it.
-        // Anchor popups below the toolbar, not at the (possibly full-height)
-        // header inset: with Settings/a full page open, header_h is the whole
-        // window height and anchoring there put popups at/below the bottom
-        // edge. Suggestions anchor at the omnibox bottom relayed by the
-        // chrome view; other popovers/ext popups use the last collapsed
-        // toolbar bottom.
-        let toolbar_bottom = TOOLBAR_BOTTOM.load(Ordering::Relaxed).min(win_h.saturating_sub(1)).max(1);
-        if let (Some(overlay), Some(_popover)) = (&self.popover_overlay, &self.popover) {
-            if self.popover_kind.is_some() {
-                let (mut width, height) = self.popover_size;
-                let mut x = (win_w - width - 10).max(0);
-                let mut y = toolbar_bottom;
-                if self.popover_kind.as_deref() == Some("suggestions") {
-                    if let (Some(px), Some(pw)) = (self.popover_x, self.popover_w) {
-                        width = pw.clamp(160, win_w.max(160));
-                        x = px.clamp(0, (win_w - width).max(0));
-                    }
-                    if let Some(py) = self.popover_y {
-                        y = py.clamp(1, win_h.saturating_sub(1).max(1));
-                    }
-                } else if self.popover_kind.as_deref() == Some("siteinfo") {
-                    // Under the shield at the omnibox's left end, not the toolbar's right.
-                    if let Some(px) = self.popover_x { x = px.clamp(0, (win_w - width).max(0)); }
-                    if let Some(py) = self.popover_y { y = py.clamp(1, (win_h - height).max(1)); }
-                } else if self.popover_kind.as_ref().is_some_and(|kind| kind.starts_with("ask:") && asks::anchor(kind).is_none()) {
-                    x = ((win_w - width) / 2).max(0);
-                    y = (toolbar_bottom + 24).min((win_h - height).max(1));
-                } else if let Some((px, py)) = self.popover_kind.as_deref().and_then(|kind| tab_menu_anchor(kind).or_else(|| asks::anchor(kind))) {
-                    x = px.clamp(0, (win_w - width).max(0));
-                    y = py.clamp(1, (win_h - height).max(1));
-                }
-                // popover_size is already fitted to the card's device pixels
-                // (see Command::PopoverSize); suggestions use the omnibox width.
-                let bw = width.min(win_w).max(1);
-                let bh = height.min(win_h.saturating_sub(y)).max(1);
-                let key = rect_key(x, y, bw, bh);
-                if self.popover_rect.get() != key {
-                    let was_shown = self.popover_shown.get();
-                    let old = (self.popover_rect.get() >= 0).then(|| unpack_rect(self.popover_rect.get()));
-                    if was_shown && old.is_some_and(|(ox, oy, ow, _)| (ox, oy, ow) == (x, y, bw)) {
-                        // Only taller or shorter: the photo behind the card already
-                        // covers the new rows, so it resizes in place, never hiding.
-                        overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
-                        self.popover_rect.set(key);
-                    } else if was_shown {
-                        // Moved/resized while shown: debounced settle — keep
-                        // the card visible at its old rect and only
-                        // hide->bounds->resample once changes stop for
-                        // 120ms (per-report hide/show blinked black).
-                        self.popover_gen.set(self.popover_gen.get() + 1);
-                        self.popover_sample_pending.set(false);
-                        post_delayed_task(ThreadId::UI, Some(&mut ResamplePopover::new(self.popover_gen.get())), 120);
-                    } else {
-                        overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
-                        self.popover_rect.set(key);
-                    }
-                }
-            }
-        }
-        if let (Some(overlay), Some(ext_popup)) = (&self.ext_popup_overlay, &self.ext_popup) {
-            let width = popup_width(self.ext_popup_width, win_w);
-            let y = self.ext_popup_y.map(|v| v.clamp(1, win_h.saturating_sub(1).max(1))).unwrap_or(toolbar_bottom);
-            let height = self.ext_popup_height.min(win_h.saturating_sub(y)).max(1);
-            let x = (self.ext_anchor_right.get().map(|off| win_w - off - width / 2).unwrap_or(self.ext_popup_x - width / 2)).clamp(8, (win_w - width - 8).max(8));
-            // Bounds are 1px smaller than measured (CEF viewport = bounds+1,
-            // same as the popover overlay) and rect-guarded: a same-rect
-            // set_bounds resizes/repaints and presents a cleared frame.
-            let bw = (width - 1).max(1);
-            let bh = (height - 1).max(1);
-            // The window changed under an open popup: step out, retake the photo.
-            if self.ext_shown.get() && !self.ext_photo_current() {
-                self.ext_shown.set(false);
-                self.raise_tabs();
-                self.settle_ext(70);
-            }
-            // The page must cover all of it until then.
-            let y = if self.ext_shown.get() { y } else { y.max(header_h + 1) };
-            let key = rect_key(x, y, bw, bh);
-            if self.ext_bounds_key.get() != key {
-                overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
-                self.ext_bounds_key.set(key);
-                if let (Some((px, ..)), Some(frame)) = (self.ext_photo.get(), ext_popup.browser().and_then(|b| b.main_frame())) {
-                    frame.execute_java_script(Some(&format!("document.documentElement.style.setProperty('--browsella-x','{}px')", px - x).as_str().into()), None, 0);
-                }
-            }
-        }
-    }
-
-    // Use the adjacent colour only while the lossless capture is pending.
-    fn apply_page_corners(&self, id: i32, generation: u64) {
-        let Some(i) = self.tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id)) else { return };
-        let Some(frame) = self.tabs[i].browser().and_then(|b| b.main_frame()) else { return };
-        let k = self.tab_rects.get(i).map(|c| c.get()).unwrap_or(-1);
-        let visible = self.tab_visible.get(i).is_some_and(|c| c.get() != 0);
-        let win = self.window.size();
-        let mut colors: [String; 4] = Default::default();
-        if k >= 0 && visible {
-            let (x, y, w, h) = unpack_rect(k);
-            let (left, top, right, bottom) = (x > 0, y > 0, x + w < win.width, y + h < win.height);
-            let r = PAGE_CORNER_RADIUS;
-            let points = [
-                if left { (x - 3, y + r) } else { (x + r, y - 3) },
-                if top { (x + w - r, y - 3) } else { (x + w + 3, y + r) },
-                if left { (x - 3, y + h - r) } else { (x + r, y + h + 3) },
-                if right { (x + w + 3, y + h - r) } else { (x + w - r, y + h + 3) },
-            ];
-            let want = [left || top, right || top, left || bottom, right || bottom];
-            let sampled = self.corner_colors_at(points);
-            for n in 0..4 { if want[n] { colors[n] = sampled[n].clone(); } }
-        }
-        frame.execute_java_script(Some(&CefString::from(page_corner_script(&colors).as_str())), None, 0);
-        let wanted = colors.each_ref().map(|c| !c.is_empty());
-        if !wanted.contains(&true) { return; }
-        let Some(host) = self.chrome.browser().and_then(|b| b.host()) else { return };
-        SNAP_OBSERVER.with_borrow_mut(|observer| {
-            if observer.is_none() { *observer = host.add_dev_tools_message_observer(Some(&mut SnapObserver::new())); }
-        });
-        let Some(mut params) = dictionary_value_create() else { return };
-        params.set_string(Some(&"format".into()), Some(&"png".into()));
-        params.set_bool(Some(&"optimizeForSpeed".into()), 1);
-        let message = host.execute_dev_tools_method(0, Some(&"Page.captureScreenshot".into()), Some(&mut params));
-        if message != 0 {
-            SNAPS.with_borrow_mut(|m| {
-                m.insert(message, CornerCapture { tab: id, rect: k, generation, window: (win.width, win.height), wanted });
-            });
-        }
-    }
-
-    fn paint_corners(&self, job: CornerCapture, data: &str) -> Option<()> {
-        let i = find_after(&self.tabs, job.tab)?;
-        if self.tab_rects.get(i)?.get() != job.rect || self.tab_visible.get(i)?.get() == 0 { return None; }
-        let frame = self.tabs[i].browser()?.main_frame()?;
-        let png = base64_decode(Some(&data.into()))?;
-        let mut bytes = vec![0; png.size()];
-        if png.data(Some(&mut bytes), 0) != bytes.len() { return None; }
-        let image = image_create()?;
-        if image.add_png(1.0, Some(&bytes)) == 0 { return None; }
-        let (mut width, mut height) = (0, 0);
-        let bitmap = image.as_bitmap(1.0, ColorType::RGBA_8888, AlphaType::OPAQUE, Some(&mut width), Some(&mut height))?;
-        let (ww, wh) = job.window;
-        if ww <= 0 || wh <= 0 || width <= 0 || height <= 0 { return None; }
-        let (x, y, w, h) = unpack_rect(job.rect);
-        let r = PAGE_CORNER_RADIUS;
-        if w < r || h < r || x+w > ww || y+h > wh { return None; }
-        let scale = width as f64 / ww as f64;
-        if (scale * wh as f64 - height as f64).abs() > 3.0 { return None; }
-        let size = (r as f64 * scale).round() as i32;
-        if !(1..=256).contains(&size) || size > width.min(height) { return None; }
-        for (n, (sx, sy)) in [(x,y), (x+w-r,y), (x,y+h-r), (x+w-r,y+h-r)].into_iter().enumerate() {
-            if !job.wanted[n] { continue; }
-            let left = ((sx as f64 * scale).round() as i32).min(width-size);
-            let top = ((sy as f64 * scale).round() as i32).min(height-size);
-            let mut buffer = vec![0; size as usize * 4];
-            let mut pixels = vec![0; (size * size * 4) as usize];
-            for (row, line) in pixels.chunks_exact_mut(size as usize * 4).enumerate() {
-                let offset = ((top as usize + row) * width as usize + left as usize) * 4;
-                if bitmap.data(Some(&mut buffer), offset) != line.len() { return None; }
-                line.copy_from_slice(&buffer);
-            }
-            let data = bitmap_png(&pixels, size, size)?;
-            let (cx, cy) = [(1, 1), (0, 1), (1, 0), (0, 0)][n.min(3)];
-            let script = format!("(()=>{{const h=document.getElementById('__browsella_corners');const d=h&&h.shadowRoot&&h.shadowRoot.children[{n}];if(!d||!d.style.background)return;\
-const b=atob('{data}'),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);\
-createImageBitmap(new Blob([u],{{type:'image/png'}})).then(img=>{{const r={PAGE_CORNER_RADIUS},s=devicePixelRatio,c=document.createElement('canvas');c.width=Math.round(r*s);c.height=Math.round(r*s);\
-c.style.cssText='position:absolute;inset:0;width:100%;height:100%';const x=c.getContext('2d');x.drawImage(img,0,0,c.width,c.height);\
-x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{cy}*c.height,c.width,0,Math.PI*2);x.fill();d.style.background='none';d.replaceChildren(c)}}).catch(()=>{{}})}})()");
-            frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-        }
-        Some(())
-    }
-
-    fn shape_main_window(&self, force: bool) {
-        let size = self.window.size();
-        let maximized = self.window.is_maximized() != 0;
-        // XShape per layout pass is a needless round-trip during drags;
-        // shape only depends on (w, h, maximized).
-        let key = ((size.width.max(1) as i64) << 40) | ((size.height.max(1) as i64) << 16) | maximized as i64;
-        if !force && self.shape_key.get() == key { return; }
-        self.shape_key.set(key);
-        window_shape::shape_rounded(self.window.window_handle(), size.width.max(1), size.height.max(1),
-            0.0, true, true); // square corners (user request); page corners are rounded instead
-    }
-
-    fn popover_frame(&self) -> Option<Frame> {
-        self.popover.as_ref()?.browser()?.main_frame()
-    }
-
-    // The overlay is hidden during sampling. Read only the four notches of
-    // the final composite, including any boundary between header and tab.
-    fn sample_corners(&self) {
-        let Some(frame) = self.popover_frame() else { return };
-        let key = self.popover_rect.get();
-        if key < 0 { return; }
-        let (x,y,w,h) = unpack_rect(key);
-        // Crops and the flat under-colour go in separate variables: the
-        // crops are masked to the pixels outside the card's rounded corners
-        // (style.css, html[data-surface=popover]::before) so the translucent
-        // card always sits on one uniform colour. Painting the crops under
-        // the whole card showed four 24 DIP page squares through the glass.
-        let (crops, flat) = self.corner_layers(x,y,w,h);
-        let script = format!("document.documentElement.style.setProperty('--under-crops', '{}');document.documentElement.style.setProperty('--under', '{flat}');",
-            if crops.is_empty() { "none".to_owned() } else { crops });
-        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-        self.sample_under_photo(&frame, x, y, w);
-    }
-
-    /// Cards are Glisse glass, but live in their own overlay view and cannot
-    /// see the page. Give them the real pixels behind them (taken while hidden)
-    /// as a marked backdrop to frost and bend. Taller than the card so added
-    /// rows stay covered, and sharp: around the card it stands in for the page.
-    /// shortcut: a still picture, so a video behind an open card looks paused; needs a live layer from CEF.
-    fn sample_under_photo(&self, frame: &Frame, x: i32, y: i32, w: i32) {
-        let clear = "document.documentElement.removeAttribute('data-under-photo');";
-        let handle = self.window.window_handle();
-        let scale = window_shape::scale_for(handle, self.window.size().width);
-        // Suggestions open at their full height; other cards can still grow.
-        let room = if self.popover_kind.as_deref() == Some("suggestions") { unpack_rect(self.popover_rect.get()).3 } else { 640 };
-        let h = (self.window.size().height - y).clamp(1, room.max(1));
-        let px = |v: i32| (f64::from(v) * scale).round() as i32;
-        // At fractional scales the view covers one more pixel than its DIP
-        // size says. A photo without it left a line of bare background under
-        // the suggestions: take one extra and show every pixel at its own size.
-        let window = self.window.size();
-        let cover = |from: i32, len: i32, all: i32| ((f64::from(len) * scale).ceil() as i32 + 1).min(px(all) - px(from)).max(1);
-        let (pw, ph) = (cover(x, w, window.width), cover(y, h, window.height));
-        let (w, h) = (f64::from(pw) / scale, f64::from(ph) / scale);
-        let photo = window_shape::rect_rgba(handle, px(x), px(y), pw, ph).and_then(|pixels| bitmap_png(&pixels, pw, ph));
-        let script = match photo {
-            Some(png) => format!("{{const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
-                r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');}}"), // braces: a second top-level const would throw
-            None => clear.to_owned(),
-        };
-        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-    }
-
-    /// Remember the card's on-screen pixels before it is hidden, if it is
-    /// (or, closing, may still be) visible.
-    fn capture_popover_ghost(&self) {
-        // Once hidden, keep the earlier capture: the screen may already show
-        // the page there, and a page "ghost" would hold every reopen back.
-        let key = self.popover_rect.get();
-        if !self.popover_up.get() || key < 0 { return; }
-        let (x, y, w, h) = unpack_rect(key);
-        let handle = self.window.window_handle();
-        let scale = window_shape::scale_for(handle, self.window.size().width);
-        let px = |v: i32| (v as f64 * scale).round() as i32;
-        let (gx, gy, gw, gh) = (px(x), px(y), px(w), px(h));
-        if let Some(pixels) = window_shape::rect_rgba(handle, gx, gy, gw, gh) {
-            self.popover_ghost.replace(Some((gx, gy, gw, gh, pixels, std::time::Instant::now())));
-        }
-    }
-
-    /// True while a corner square of the new card still reads exactly the
-    /// old card's pixels: the composite has not presented the hide yet.
-    fn composite_shows_ghost(&self) -> bool {
-        let ghost = self.popover_ghost.borrow();
-        let Some((gx, gy, gw, gh, pixels, at)) = ghost.as_ref() else { return false };
-        let key = self.popover_rect.get();
-        if at.elapsed() > std::time::Duration::from_secs(1) || key < 0 { return false; }
-        let (x, y, w, h) = unpack_rect(key);
-        let handle = self.window.window_handle();
-        let scale = window_shape::scale_for(handle, self.window.size().width);
-        let r = 34.min(w).min(h);
-        let size = (r as f64 * scale).round().max(1.0) as i32;
-        for (dx, dy) in [(0, 0), (w - r, 0), (0, h - r), (w - r, h - r)] {
-            let cx = ((x + dx) as f64 * scale).round() as i32;
-            let cy = ((y + dy) as f64 * scale).round() as i32;
-            let (ix, iy) = (cx.max(*gx), cy.max(*gy));
-            let (iw, ih) = ((cx + size).min(gx + gw) - ix, (cy + size).min(gy + gh) - iy);
-            if iw <= 0 || ih <= 0 || iw * ih * 4 < size * size { continue; }
-            let Some(now) = window_shape::rect_rgba(handle, ix, iy, iw, ih) else { continue };
-            let same = (0..ih).all(|row| (0..iw).all(|col| {
-                let a = ((row * iw + col) * 4) as usize;
-                let b = (((iy - gy + row) * gw + (ix - gx + col)) * 4) as usize;
-                (0..3).all(|c| now[a + c].abs_diff(pixels[b + c]) <= 2)
-            }));
-            if same { return true; }
-        }
-        false
-    }
-
-    /// (corner crop layers, flat fallback colour) for an overlay rect.
-    fn corner_layers(&self, x: i32, y: i32, w: i32, h: i32) -> (String, String) {
-        let handle = self.window.window_handle();
-        let scale = window_shape::scale_for(handle, self.window.size().width);
-        // Must cover the card radius in DIP: 22px More/suggestions radius ×
-        // the largest Interface scale, 1.5 (ui/src/appearance.ts) = 33 DIP.
-        let r = 34.min(w).min(h);
-        let size = (r as f64 * scale).round().max(1.0) as i32;
-        let mut layers = Vec::new();
-        for (dx, dy, pos) in [(0,0,"left top"), (w-r,0,"right top"), (0,h-r,"left bottom"), (w-r,h-r,"right bottom")] {
-            let px = ((x+dx) as f64 * scale).round() as i32;
-            let py = ((y+dy) as f64 * scale).round() as i32;
-            if let Some(data) = window_shape::region_rgba(handle, px, py, size).and_then(|p| bitmap_png(&p, size, size)) {
-                // The popover document is CSS-zoomed by --ui-scale: size in DIP.
-                layers.push(format!("url(data:image/png;base64,{data}) {pos} / calc({r}px / var(--ui-scale, 1)) calc({r}px / var(--ui-scale, 1)) no-repeat fixed"));
-            }
-        }
-        (layers.join(","), format!("#{:06x}", window_bg_color() & 0xffffff))
-    }
-
-    /// Sample X11 pixels at four DIP points (tl,tr,bl,br), falling back to
-    /// the theme page colour per corner on failure (a failed region must not
-    /// abort all four colours, or the CSS transparent fallback shows CEF's
-    /// white base in the notches).
-    fn corner_colors_at(&self, points: [(i32, i32); 4]) -> [String; 4] {
-        let window = self.window.size();
-        let handle = self.window.window_handle();
-        let scale = window_shape::scale_for(handle, window.width);
-        let fallback = format!("#{:06x}", window_bg_color() & 0x00ff_ffff);
-        let mut colors = Vec::new();
-        for (cx, cy) in points {
-            let max_px = ((window.width as f64 * scale).round() as i32 - 5).max(0);
-            let max_py = ((window.height as f64 * scale).round() as i32 - 5).max(0);
-            let px = ((cx as f64 * scale).round() as i32 - 2).clamp(0, max_px);
-            let py = ((cy as f64 * scale).round() as i32 - 2).clamp(0, max_py);
-            match window_shape::average_region(handle, px, py, 5) {
-                Some((r, g, b)) => colors.push(format!("#{r:02x}{g:02x}{b:02x}")),
-                None => colors.push(fallback.to_string()),
-            }
-        }
-        <[String; 4]>::try_from(colors).unwrap_or_else(|_| [fallback.clone(), fallback.clone(), fallback.clone(), fallback])
-    }
-
-    /// Showing a shown overlay only puts it on top.
-    fn raise_tabs(&self) {
-        for (overlay, visible) in self.tab_overlays.iter().zip(&self.tab_visible) {
-            if let (Some(overlay), true) = (overlay, visible.get() != 0) { overlay.set_visible(1); }
-        }
-    }
-
-    fn settle_ext(&self, delay: i64) {
-        self.ext_gen.set(self.ext_gen.get() + 1);
-        post_delayed_task(ThreadId::UI, Some(&mut SettleExt::new(self.ext_gen.get())), delay);
-    }
-
-    fn ext_photo_current(&self) -> bool {
-        let size = self.window.size();
-        self.ext_photo.get().is_some_and(|(_, w, h)| (w, h) == (size.width, size.height))
-    }
-
-    /// The page pixels anywhere the popup can reach, for outside its rounded
-    /// corners at any size. Not while a closing card is still on screen.
-    fn sample_ext_photo(&self) {
-        let waited = self.ext_opened_at.get().is_some_and(|t| t.elapsed().as_millis() > 500);
-        if !waited && (self.popover_up.get() || self.composite_shows_ghost()) { return; }
-        let Some(frame) = self.ext_popup.as_ref().and_then(|v| v.browser()).and_then(|b| b.main_frame()) else { return };
-        let size = self.window.size();
-        let y = self.ext_popup_y.unwrap_or(TOOLBAR_BOTTOM.load(Ordering::Relaxed)).clamp(1, (size.height - 1).max(1));
-        let w = 800.min(size.width);
-        let h = 600.min(size.height - y).max(1);
-        let center = self.ext_anchor_right.get().map_or(self.ext_popup_x, |off| size.width - off);
-        let x = (center - w / 2).clamp(0, size.width - w);
-        let handle = self.window.window_handle();
-        let scale = window_shape::scale_for(handle, size.width);
-        let px = |v: i32| (f64::from(v) * scale).round() as i32;
-        let photo = window_shape::rect_rgba(handle, px(x), px(y), px(w), px(h)).and_then(|pixels| bitmap_png(&pixels, px(w), px(h)));
-        let flat = format!("#{:06x}", window_bg_color() & 0xffffff);
-        let layer = photo.map_or(String::new(), |png| format!("url(data:image/png;base64,{png}) var(--browsella-x, 0px) 0 / {}px {}px no-repeat fixed, ", f64::from(px(w)) / scale, f64::from(px(h)) / scale));
-        let script = format!("{{const s=document.documentElement.style;s.setProperty('--browsella-under','{flat}');s.setProperty('--browsella-x','{}px');s.setProperty('background','{layer}color-mix(in srgb, var(--accent, transparent) 30%, {flat})','important');}}", x - unpack_rect(self.ext_bounds_key.get().max(0)).0);
-        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-        self.ext_photo.set(Some((x, size.width, size.height)));
-    }
-
-    /// Push the chrome appearance variables (glass knobs) into the popover
-    /// surface and ext-popup frames so they match the chrome's material.
-    /// Interface scale (Settings), 0.8 to 1.5.
-    fn ui_scale(&self) -> f64 {
-        self.appearance_vars.get("--ui-scale").and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.1).clamp(0.8, 1.5)
-    }
-
     fn apply_appearance_vars(&self) {
         if self.appearance_vars.is_empty() { return; }
         let mut script = String::new();
@@ -3056,411 +2014,6 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         if let Some(frame) = self.ext_popup.as_ref().and_then(|v| v.browser()).and_then(|b| b.main_frame()) {
             let _ = frame.execute_java_script(Some(&script.as_str().into()), None, 0);
         }
-    }
-
-    fn close_ext_popup(&mut self) {
-        self.window.remove_accelerator(4);
-        // Hide and force-close the browser now, but destroy the overlay/view
-        // only once the browser has closed (destroy_closed_ext_popup, fed by
-        // on_before_close): destroying the view while the browser is still
-        // tearing down aborts CEF (CHECK) for slower popups (Dark Reader).
-        if let Some(overlay) = &self.ext_popup_overlay {
-            overlay.set_visible(0);
-        }
-        let view = self.ext_popup.take();
-        let overlay = self.ext_popup_overlay.take();
-        self.ext_popup_dir = None;
-        self.ext_popup_y = None;
-        self.ext_photo.set(None);
-        self.ext_bounds_key.set(-1);
-        self.ext_anchor_right.set(None);
-        self.ext_opened_at.set(None);
-        self.ext_shown.set(false);
-        self.ext_gen.set(self.ext_gen.get() + 1);
-        if let (Some(view), Some(overlay)) = (view, overlay) {
-            let id = view.browser().map(|b| b.identifier()).unwrap_or(-1);
-            if let Some(host) = view.browser().and_then(|b| b.host()) {
-                host.close_browser(1);
-            }
-            self.retired_ext_popups.push((id, overlay, view));
-        }
-    }
-
-    /// Destroy overlay/view for a popup browser that has now closed.
-    fn destroy_closed_ext_popup(&mut self, browser_id: i32) {
-        if self.ext_popup.as_ref().and_then(|view| view.browser()).map(|b| b.identifier()) == Some(browser_id) {
-            if let Some(overlay) = self.ext_popup_overlay.take() {
-                overlay.set_visible(0);
-                overlay.destroy();
-            }
-            self.ext_popup.take();
-            self.ext_popup_dir = None;
-            self.window.remove_accelerator(4);
-            self.ext_popup_y = None;
-            self.ext_photo.set(None);
-            self.ext_bounds_key.set(-1);
-            self.ext_anchor_right.set(None);
-            self.ext_opened_at.set(None);
-            self.ext_shown.set(false);
-        }
-        let mut keep = Vec::new();
-        for (id, overlay, view) in std::mem::take(&mut self.retired_ext_popups) {
-            if id == browser_id || id == -1 {
-                overlay.destroy();
-                drop(view);
-            } else {
-                keep.push((id, overlay, view));
-            }
-        }
-        self.retired_ext_popups = keep;
-    }
-
-    fn open_ext_popup(&mut self, dir: &str, x: Option<i32>, y: Option<i32>) -> Option<()> {
-        if self.page_fullscreen.get().is_some() { return None; }
-        // A popup whose browser already went away must not eat the next click
-        // as a toggle: clean it up and open a fresh one instead.
-        let alive = self.ext_popup.as_ref().is_some_and(|view| view.browser().is_some());
-        if self.ext_popup_dir.as_deref() == Some(dir) && alive {
-            self.close_ext_popup();
-            return Some(());
-        }
-        if self.disabled_extensions.iter().any(|d| d == dir)
-            || self.unapproved_extensions.iter().any(|d| d == dir)
-            || !self.loaded_extensions.contains(dir) {
-            return None;
-        }
-        // Pressing its button moves focus, which can close the popup before the
-        // click arrives: that click meant close, not open again.
-        if self.ext_unfocused.take().is_some_and(|(last, at)| last == dir && at.elapsed().as_millis() < 400) { return Some(()); }
-        if self.ext_popup.is_some() { self.close_ext_popup(); }
-        let meta = extensions::read_extension_meta(dir);
-        let popup = meta.popup?;
-        let url = format!("chrome-extension://{}/{}", meta.id, popup);
-        self.close_ext_popup();
-        let _ = self.set_popover(None);
-        // Transparent-background view (like the popover) so extension pages
-        // with rounded/transparent edges composite over the page instead of
-        // painting an opaque square behind them.
-        let view = chrome_view(&url, ExtensionPopupClient::new());
-        view.set_visible(0);
-        let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, 1)?;
-        self.ext_popup_x = x.unwrap_or(self.window.size().width - 120);
-        self.ext_anchor_right.set(x.map(|cx| self.window.size().width - cx));
-        self.ext_opened_at.set(Some(std::time::Instant::now()));
-        self.ext_had_focus.set(false);
-        self.ext_shown.set(false);
-        self.ext_gen.set(self.ext_gen.get() + 1);
-        self.ext_popup_y = y;
-        self.ext_popup_height = EXT_POPUP_HEIGHT;
-        self.ext_popup_width = EXT_POPUP_WIDTH;
-        self.ext_popup = Some(view);
-        self.ext_popup_overlay = Some(overlay);
-        self.ext_popup_dir = Some(dir.to_owned());
-        // Underneath the page until SettleExt raises it.
-        self.layout_views();
-        if let (Some(view), Some(overlay)) = (&self.ext_popup, &self.ext_popup_overlay) {
-            view.set_visible(1);
-            overlay.set_visible(1);
-        }
-        self.raise_tabs();
-        if let Some(v) = &self.ext_popup { v.request_focus(); }
-        // The popup page must receive keys (typing, Escape handling
-        // in-page) while it is open. Positive set only — see ChromeFocus.
-        if let Some(view) = &self.ext_popup {
-            if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
-        }
-        // Escape closes the popup even while its page owns the keyboard.
-        self.window.set_accelerator(4, 0x1B, 0, 0, 0, 1);
-        Some(())
-    }
-
-    /// Install the active tab's site as a web app. The plan comes from the
-    /// manifest Chromium itself fetched from the page's `<link rel=manifest>`
-    /// (page_traits), falling back to page metadata. Icon download, desktop
-    /// entry and icon files run on a worker thread; the record, session and
-    /// app launch happen back on the UI thread (Pending::WebAppInstalled).
-    fn install_web_app(&mut self) -> Option<()> {
-        if self.web_app_status.as_ref().is_some_and(|(state, _)| state == "installing") { return Some(()); }
-        let tab = self.tabs.get(self.active)?.clone();
-        let browser = tab.browser()?;
-        let url = CefString::from(&browser.main_frame()?.url()).to_string();
-        if web_url(&url).is_none() {
-            self.web_app_status = Some(("error".into(), "Only web pages can be installed as apps.".into()));
-            return None;
-        }
-        // "Open app window" (the UI matches installed apps by scope, as here):
-        // open the installed app instead of installing a second one.
-        if let Some(app) = self.web_apps.iter().find(|a| web_app::in_scope(&app_scope(a), &url)).cloned() {
-            let scope = app_scope(&app);
-            self.web_app_status = Some(if self.launch_web_app(&app.slug, &app.url, &scope, &app.name) {
-                ("installed".into(), app.name)
-            } else {
-                ("error".into(), format!("Couldn’t open {}. Open it from your app launcher.", app.name))
-            });
-            return Some(());
-        }
-        let (manifest_raw, mut meta) = page_traits::install_info(&browser).unwrap_or_default();
-        if meta.title.trim().is_empty() {
-            meta.title = TITLES.with_borrow(|titles| titles.get(&browser.identifier()).cloned()).unwrap_or_default();
-        }
-        let manifest = manifest_raw.as_ref().and_then(|(murl, data)| web_app::parse_manifest(murl, &url, data));
-        let Some(mut plan) = web_app::plan(&url, manifest.as_ref(), &meta) else { return None };
-        // Reinstalling an app recorded under an older slug keeps that slug
-        // (and with it the signed-in profile and pinned launcher).
-        // A different app that happens to share the slug gets its own.
-        if let Some(existing) = self.web_apps.iter().find(|a| a.url == plan.start_url) {
-            plan.slug = existing.slug.clone();
-        } else if self.web_apps.iter().any(|a| a.slug == plan.slug && app_scope(a) != plan.scope) {
-            plan.slug = web_app::distinct_slug(&plan.slug, &plan.start_url);
-        }
-        if REMOVING_APPS.lock().is_ok_and(|r| r.contains(&plan.slug)) {
-            self.web_app_status = Some(("error".into(), format!("{} is still being removed. Try again in a moment.", plan.name)));
-            return None;
-        }
-        if !self.web_apps.iter().any(|a| a.slug == plan.slug) && self.web_apps.len() >= 64 {
-            self.web_app_status = Some(("error".into(), "You have 64 apps installed. Remove one to install another.".into()));
-            return None;
-        }
-        // Desktop-entry executable: the AppImage path when running from one
-        // (current_exe would be the volatile mount copy).
-        let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
-            .or_else(|| std::env::current_exe().ok())?;
-        let favicon = favicon_for(browser.identifier());
-        let Some(data_home) = user_data_home() else {
-            self.web_app_status = Some(("error".into(), "No home directory to install apps into.".into()));
-            return None;
-        };
-        self.web_app_status = Some(("installing".into(), plan.name.clone()));
-        std::thread::spawn(move || {
-            // A panic here must still report back, or "installing" never clears.
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                write_web_app_files(&data_home, &exe, &plan, favicon.as_deref())
-            })).unwrap_or_else(|_| Err("the installer stopped unexpectedly".into()));
-            let (ok, note, error) = match outcome { Ok(note) => (true, note, None), Err(e) => (false, None, Some(e)) };
-            let payload = json!({
-                "ok": ok, "error": error.unwrap_or_default(), "note": note.unwrap_or_default(),
-                "slug": plan.slug, "name": plan.name, "url": plan.start_url, "scope": plan.scope,
-                "exe": exe.to_string_lossy(),
-                "shortcuts": plan.shortcuts.iter().map(|(n, u)| json!({"name": n, "url": u})).collect::<Vec<_>>(),
-            }).to_string();
-            post_task(ThreadId::UI, Some(&mut WebAppInstalled::new(payload)));
-        });
-        Some(())
-    }
-
-    /// Launch (or, if it is already running, focus) an app window: the
-    /// app's own profile turns a second launch into an activation.
-    fn launch_web_app(&self, slug: &str, url: &str, scope: &str, name: &str) -> bool {
-        // The AppImage itself when running from one (not its mount copy).
-        let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
-            .or_else(|| std::env::current_exe().ok()) else { return false };
-        let mut cmd = std::process::Command::new(exe);
-        cmd.arg("--ozone-platform=x11")
-            .arg(format!("--browsella-app-id={slug}"))
-            .arg(format!("--browsella-app-url={url}"))
-            .arg(format!("--browsella-app-scope={scope}"))
-            .arg(format!("--browsella-app-name={name}"));
-        if self.style == RuntimeStyle::CHROME { cmd.arg("--browsella-style=chrome"); }
-        if !self.frameless { cmd.arg("--browsella-decorated"); }
-        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        spawn_detached(&mut cmd)
-    }
-
-    /// Worker result for install_web_app (UI thread).
-    fn finish_web_app_install(&mut self, payload: &str) {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) else { return };
-        let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_owned();
-        let (slug, name, url, scope) = (text("slug"), text("name"), text("url"), text("scope"));
-        if v.get("ok").and_then(|x| x.as_bool()) != Some(true) || !web_app::valid_slug(&slug) {
-            self.web_app_status = Some(("error".into(), format!("Couldn’t install {name}: {}", text("error"))));
-            return;
-        }
-        let shortcuts: Vec<session::WebAppShortcut> = v.get("shortcuts").and_then(|s| s.as_array()).into_iter().flatten()
-            .filter_map(|s| Some(session::WebAppShortcut { name: s.get("name")?.as_str()?.to_owned(), url: s.get("url")?.as_str()?.to_owned() }))
-            .collect();
-        if let Some(existing) = self.web_apps.iter_mut().find(|a| a.slug == slug) {
-            existing.name = name.clone();
-            existing.url = url.clone();
-            existing.shortcuts = shortcuts;
-            existing.scope = scope.clone();
-        } else {
-            self.web_apps.push(session::WebApp { slug: slug.clone(), name: name.clone(), url: url.clone(), shortcuts, scope: scope.clone() });
-        }
-        self.save_session(false);
-        // Launch (or, if it is already running, focus) the app window: the
-        // app's own profile turns a second launch into an activation.
-        let note = text("note");
-        self.web_app_status = Some(if self.launch_web_app(&slug, &url, &scope, &name) {
-            if note.is_empty() { ("installed".into(), name) } else { ("warning".into(), format!("{name} is installed. {note}")) }
-        } else {
-            ("error".into(), format!("{name} was installed but its window couldn’t be opened. Open it from your app launcher."))
-        });
-    }
-
-    /// Remove an installed web app: stop its running window, delete its
-    /// desktop entry, icons, and per-app profile storage, drop the record.
-    fn remove_web_app(&mut self, slug: &str) -> Option<()> {
-        if !web_app::valid_slug(slug) { return None; }
-        let record = self.web_apps.iter().find(|a| a.slug == slug)?.clone();
-        let pids = web_app_pids(slug, &record.url);
-        if let Ok(mut removing) = REMOVING_APPS.lock() { removing.push(slug.to_owned()); }
-        let slug_owned = slug.to_owned();
-        // Off the UI thread: the app must have exited before its profile is
-        // deleted, or the dying process writes it back as an orphan.
-        std::thread::spawn(move || {
-            stop_processes(&pids, std::time::Duration::from_secs(5));
-            if let Some(data_home) = user_data_home() {
-                remove_web_app_files(&data_home, &slug_owned);
-                refresh_desktop_databases(&data_home);
-            }
-            let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-            if let Some(root) = config_home {
-                let _ = std::fs::remove_dir_all(root.join("browsella-apps").join(&slug_owned));
-            }
-            if let Ok(mut removing) = REMOVING_APPS.lock() { removing.retain(|s| *s != slug_owned); }
-        });
-        self.web_apps.retain(|a| a.slug != slug);
-        self.save_session(false);
-        Some(())
-    }
-
-    /// Open (or switch) the popover view, or hide it when `kind` is `None`.
-    /// The main chrome view renders no popovers in native mode; it only sends
-    /// the kind and mirrors the pressed state we echo back.
-    fn set_popover(&mut self, kind: Option<String>) -> Option<()> {
-        // Nothing opens over a fullscreen video.
-        if kind.is_some() && self.page_fullscreen.get().is_some() { return None; }
-        if kind.as_ref().is_some_and(|name| !POPOVER_KINDS.contains(&name.as_str()) && tab_menu_anchor(name).is_none()
-            && asks::kind().as_ref() != Some(name)) { return None; }
-        let was_ask = self.popover_kind.as_ref().is_some_and(|name| name.starts_with("ask:"));
-        if asks::kind() != kind { asks::cancel(); }
-        if self.popover_kind.as_deref() != kind.as_deref() {
-            self.capture_popover_ghost();
-            self.popover_gen.set(self.popover_gen.get() + 1);
-            self.popover_sample_pending.set(false);
-            self.popover_shown.set(false);
-            self.popover_ready.set(false);
-            self.popover_quiet.set(false);
-        }
-        if kind.is_some() { self.close_ext_popup(); }
-        match &kind {
-            None => {
-                // Closing a focused popover (Escape, a menu item) hands focus back to the chrome.
-                if was_ask { self.refocus(); }
-                else if self.popover.as_ref().is_some_and(|view| View::from(view).has_focus() != 0) {
-                    self.chrome.request_focus();
-                }
-                if let Some(frame) = self.popover_frame() {
-                    let _ = frame.execute_java_script(Some(&"location.hash = '';".into()), None, 0);
-                }
-                // The surface retracts the overlay via PopoverGone when its
-                // card unmounts; this delayed hide is only a backstop.
-                if self.popover.is_some() {
-                    post_delayed_task(ThreadId::UI, Some(&mut HidePopover::new()), 170);
-                }
-            }
-            Some(name) => {
-                if self.popover.is_none() {
-                    let url = format!("{POPOVER}#{name}");
-                    let router = BrowserSideRouter::new(MessageRouterConfig::default());
-                    router.add_handler(Arc::new(Queries), false);
-                    let view = chrome_view(&url, PopoverClient::new(router));
-                    view.set_visible(0);
-                    // While showing the omnibox suggestions the popover view
-                    // must never take keyboard focus: showing a focusable
-                    // BrowserView steals it from the omnibox and the first
-                    // keystrokes land in the popover view instead.
-                    View::from(&view).set_focusable(if name == "suggestions" { 0 } else { 1 });
-                    // Suggestions must never activate (can_activate=0): an
-                    // activatable overlay steals host focus when shown,
-                    // stopping omnibox typing after the first character.
-                    // Other popovers keep activation for their inputs.
-                    let activatable = name != "suggestions";
-                    let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM,
-                        if activatable { 1 } else { 0 })?;
-                    let (width, height) = self.popover_size;
-                    overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height }));
-                    overlay.set_visible(0);
-                    self.popover_rect.set(-1); self.popover_activatable = activatable;
-                    self.popover = Some(view);
-                    self.popover_overlay = Some(overlay);
-                } else if self.popover_kind.as_deref() != Some(name.as_str()) {
-                    // Hide until the new card's size arrives and its corners
-                    // have been sampled from the page pixels beneath.
-                    if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
-                    self.popover_up.set(false);
-                    // Activation must match the new kind (see creation): a
-                    // reused activatable overlay steals omnibox host focus
-                    // when switching to suggestions, so destroy+re-add the
-                    // overlay controller with the right can_activate flag.
-                    let needed = name != "suggestions";
-                    if needed != self.popover_activatable {
-                        if let Some(view) = self.popover.clone() {
-                            let window = self.window.clone();
-                            if let Some(old) = self.popover_overlay.take() { old.destroy(); }
-                            if let Some(overlay) = window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, if needed { 1 } else { 0 }) {
-                                let (width, height) = self.popover_size;
-                                overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height }));
-                                overlay.set_visible(0);
-                                self.popover_overlay = Some(overlay);
-                                self.popover_rect.set(-1); self.popover_activatable = needed;
-                            } else {
-                                // No overlay to host it: close the browser too (it
-                                // leaked, and the next open made a second one) and
-                                // leave the kind unset so that open starts clean.
-                                if let Some(host) = view.browser().and_then(|b| b.host()) { host.close_browser(1); }
-                                self.popover = None;
-                                self.popover_kind = None;
-                                if let Some(frame) = self.chrome.browser().and_then(|b| b.main_frame()) {
-                                    let _ = frame.execute_java_script(Some(&"dispatchEvent(new CustomEvent('browsella-popover-kind', {detail: null}));".into()), Some(&CHROME.into()), 0);
-                                }
-                                return None;
-                            }
-                        }
-                    }
-                    if let Some(frame) = self.popover_frame() {
-                        // A hash set while the surface's first load is still
-                        // running is lost (it kept showing the old kind):
-                        // load the new kind's URL instead.
-                        if self.popover.as_ref().and_then(|v| v.browser()).is_some_and(|b| b.is_loading() != 0) {
-                            frame.load_url(Some(&format!("{POPOVER}#{name}").as_str().into()));
-                        } else {
-                            let script = format!("location.hash = {};", serde_json::to_string(&format!("#{name}")).ok()?);
-                            let _ = frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-                        }
-                    }
-                }
-                if let Some(view) = &self.popover {
-                    View::from(view).set_focusable(if name == "suggestions" { 0 } else { 1 });
-                }
-            }
-        }
-        let changed = self.popover_kind.as_deref() != kind.as_deref();
-        self.popover_kind = kind.clone();
-        // Omnibox placement is kept across kinds: the UI dedupes popoverPlace, and readers are suggestions-gated.
-        if changed {
-            // Keep the header buttons' pressed state in sync with the view.
-            if let Some(frame) = self.chrome.browser().and_then(|browser| browser.main_frame()) {
-                let detail = serde_json::to_string(&kind).ok()?;
-                let script = format!("dispatchEvent(new CustomEvent('browsella-popover-kind', {{detail: {detail}}}));");
-                let _ = frame.execute_java_script(Some(&script.as_str().into()), Some(&CHROME.into()), 0);
-            }
-        }
-        self.layout_views();
-        if kind.is_some() && changed && !self.popover_sample_pending.get() && !self.popover_shown.get() {
-            // A size report may already have arrived while kind was None
-            // (surface mount race): kick the sample cycle now that a kind
-            // is set, or the card would stay hidden at initial bounds.
-            if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
-            self.popover_sample_pending.set(true);
-            post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
-        }
-        // Suggestions: the popover view is non-focusable (see set_focusable
-        // above), but showing its activatable overlay still steals host
-        // focus in practice; PopoverSize re-asserts chrome host focus for
-        // suggestions after showing it (see there).
-        Some(())
     }
 
 
@@ -3489,15 +2042,6 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         Some(())
     }
 
-    /// Report install results to the popover view too: in native mode the
-    /// Extensions card (and its form) live there, not in the header view.
-    fn popover_event(&self, name: &str) {
-        let Some(frame) = self.popover_frame() else { return };
-        let Ok(encoded) = serde_json::to_string(&format!("browsella-{name}")) else { return };
-        let script = format!("dispatchEvent(new Event({encoded}));");
-        let _ = frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-    }
-
     fn apply_accelerators(&self) {
         for (command, _) in ACCEL_TABLE {
             self.window.remove_accelerator(command);
@@ -3509,65 +2053,6 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         for (command, key, shift) in ZOOM_ACCELS { self.window.set_accelerator(command, key, shift as i32, 1, 0, 1); }
         // Ctrl+1..8: that tab; Ctrl+9: the last tab (as in Chrome).
         for n in 0..9 { self.window.set_accelerator(40 + n, 0x31 + n, 0, 1, 0, 1); }
-    }
-
-    /// True when an ext popup is open but keyboard focus has moved to a
-    /// view outside it (a tab page, the chrome, or the popover surface).
-    /// CEF Views has no window mouse-down callback, so page clicks (which
-    /// never reach the chrome view's pointerdown handler) are detected by
-    /// the resulting focus change on the next bridge poll (<=250ms).
-    fn ext_outside_focused(&self) -> bool {
-        let Some(ext) = &self.ext_popup else { return false };
-        if !self.ext_shown.get() { return false; }
-        if View::from(ext).has_focus() != 0 { self.ext_had_focus.set(true); return false; }
-        if self.ext_opened_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) { return false; }
-        // Focus never reached the popup (e.g. the opening click also activated
-        // the window): the toolbar still holding focus is not an outside click,
-        // only a page click is. Closing here made Bitwarden flash and vanish.
-        if !self.ext_had_focus.get() { return self.tab_focused(); }
-        let Some(focused) = self.window.focused_view() else { return false };
-        let mut ext_view = View::from(ext);
-        focused.is_same(Some(&mut ext_view)) == 0
-    }
-
-    /// Page video fullscreen follows the page: the window enters fullscreen
-    /// with it and leaves it again on exit (unless it was fullscreen before).
-    fn set_page_fullscreen(&mut self, id: i32, on: bool) {
-        match (on, self.page_fullscreen.get()) {
-            (true, None) => {
-                self.close_ext_popup();
-                let _ = self.set_popover(None);
-                self.page_fullscreen.set(Some((id, self.window.is_fullscreen() != 0)));
-                FULLSCREEN_REACHED.set(false);
-                self.window.set_fullscreen(1);
-                self.window.set_accelerator(4, 0x1B, 0, 0, 0, 1);
-            }
-            (false, Some((current, was_full))) if current == id => {
-                self.page_fullscreen.set(None);
-                if !was_full { self.window.set_fullscreen(0); }
-                self.window.remove_accelerator(4);
-            }
-            _ => return,
-        }
-        self.layout_views();
-    }
-
-    /// Leaving the fullscreen tab (switch/close) ends its page fullscreen.
-    fn end_page_fullscreen_if_inactive(&self) {
-        let Some((id, was_full)) = self.page_fullscreen.get() else { return };
-        let active = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
-        if active == Some(id) { return; }
-        self.page_fullscreen.set(None);
-        if !was_full { self.window.set_fullscreen(0); }
-        self.window.remove_accelerator(4);
-        if let Some(host) = self.tabs.iter().filter_map(|t| t.browser()).find(|b| b.identifier() == id).and_then(|b| b.host()) {
-            host.exit_fullscreen(1);
-        }
-    }
-
-    fn tab_focused(&self) -> bool {
-        let Some(focused) = self.window.focused_view() else { return false };
-        self.tabs.iter().any(|t| { let mut v = View::from(t); focused.is_same(Some(&mut v)) != 0 })
     }
 
     fn dispatch(&mut self, command: Command) -> Option<String> {
@@ -3596,6 +2081,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         let active = self.tabs.get(self.active)?.browser()?;
         asks::ACTIVE_TAB.store(active.identifier(), Ordering::Relaxed);
         if asks::tab().is_some_and(|tab| tab != active.identifier()) { let _ = self.set_popover(None); }
+        if matches!(command, Command::Stop | Command::Back | Command::Forward | Command::Reload) { url_arrived(active.identifier()); }
         if matches!(command, Command::Navigate { .. } | Command::Stop | Command::Back | Command::Forward | Command::Reload)
             && self.startup_link.as_ref().and_then(|(tab, _)| tab.browser()).is_some_and(|b| b.identifier() == active.identifier()) {
             self.startup_link = None;
@@ -3723,6 +2209,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                     self.remember_tab(active.identifier());
                 } else {
                     let url = web_url(trimmed).or_else(|| local_file_url(trimmed, false))?;
+                    typed_url(active.identifier(), url.as_str());
                     active.main_frame()?.load_url(Some(&url.as_str().into()));
                     // Web pages clear to opaque white (CEF default), matching
                     // a normal page background during loads/resizes.
@@ -3975,7 +2462,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
             Command::DuplicateTab { id } => {
                 let index = find(id)?;
                 if self.tabs.len() >= 128 { return None; }
-                let url = CefString::from(&self.tabs[index].browser()?.main_frame()?.url()).to_string();
+                let url = tab_url(&self.tabs[index].browser()?)?;
                 let target = if web_url(&url).is_some() { url.as_str() } else { START };
                 let insert_at = (index + 1).min(self.tabs.len()).max(self.pinned_count());
                 let tab = view(target, ContentClient::new(), RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
@@ -4251,6 +2738,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 self.save_session(true);
                 if enabled && !self.private && APP_IDENTITY.get().is_none() { updater::spawn(); }
             }
+            Command::Lists => return Some(self.lists()),
             Command::GetPasswords => {
                 return Some(json!({"passwords": self.passwords}).to_string());
             }
@@ -4406,429 +2894,18 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
                 self.show_active();
             }
         }
-        let active = self.tabs.get(self.active)?.browser()?;
-        let tabs: Vec<_> = self.tabs.iter().filter_map(|view| {
-            let browser = view.browser()?;
-            let url = CefString::from(&browser.main_frame()?.url()).to_string();
-            let title = TITLES.with_borrow(|titles| titles.get(&browser.identifier()).cloned());
-            let failed = LOAD_FAILED.with_borrow(|failed| failed.contains(&browser.identifier()));
-            let muted = browser.host().is_some_and(|host| host.is_audio_muted() != 0);
-            Some(json!({"id": browser.identifier(), "url": url, "title": title, "failed": failed, "crashed": content_requests::crashed(browser.identifier()),
-                "pinned": self.pinned.contains(&browser.identifier()), "muted": muted, "frozen": tab_freezer::is_frozen(browser.identifier()),
-                "loading": browser.is_loading() != 0, "favicon": favicon_for(browser.identifier()),
-                "failedUrl": content_requests::failed_url(browser.identifier())}))
-        }).collect();
-        self.save_session(false);
-        let scale = (window_shape::scale_for(self.window.window_handle(), self.window.size().width) * 1000.0).round() as u32;
-        if START_SCALE.swap(scale, Ordering::Relaxed) != scale { self.reload_start_tabs(); }
-        let zoom = 100.0 * 1.2_f64.powf(active.host()?.zoom_level());
-        // Ctrl+wheel zoom changes the level natively: keep the start
-        // background's counter-zoom in step (state polls see every change).
-        thread_local! { static START_ZOOM: std::cell::Cell<(i32, i64)> = const { std::cell::Cell::new((-1, 100)) }; }
-        if let Some(frame) = active.main_frame().filter(|f| CefString::from(&f.url()).to_string().starts_with(START)) {
-            let key = (active.identifier(), zoom.round() as i64);
-            if START_ZOOM.with(|c| c.replace(key)) != key { apply_start_zoom(&frame, active.host()?.zoom_level()); }
-        }
-        let matches = MATCHES.with_borrow(|results| results.get(&active.identifier()).copied());
-        // Extension meta (manifest + locales + icon bytes) is cached across
-        // state builds — re-reading it per poll was the top idle cost.
-        if self.ext_meta_cache.len() != self.extensions.len()
-            || self.ext_meta_cache.iter().zip(self.extensions.iter()).any(|((d, _), cur)| d != cur) {
-            self.ext_meta_cache = self.extensions.iter()
-                .map(|dir| (dir.clone(), extensions::read_extension_meta(dir))).collect();
-        }
-        let extensions: Vec<_> = self.ext_meta_cache.iter().map(|(dir, meta)| {
-            let enabled = !self.disabled_extensions.contains(dir) && !self.unapproved_extensions.contains(dir);
-            let loaded = self.loaded_extensions.contains(dir);
-            json!({
-                "dir": dir, "id": &meta.id, "name": &meta.name, "version": &meta.version,
-                "icon": &meta.icon, "popup": &meta.popup, "options": &meta.options,
-                "permissions": &meta.permissions,
-                "pinned": self.pinned_extensions.contains(dir),
-                "enabled": enabled, "loaded": loaded,
-                "unapproved": self.unapproved_extensions.contains(dir),
-            })
-        }).collect();
-        let needs_restart = self.extensions.iter().any(|dir| {
-            let enabled = !self.disabled_extensions.contains(dir) && !self.unapproved_extensions.contains(dir);
-            let loaded = self.loaded_extensions.contains(dir);
-            enabled != loaded
-        });
-        let site_permissions = {
-            let origin = active.main_frame().and_then(|f| web_url(&CefString::from(&f.url()).to_string()))
-                .map(|u| u.origin().ascii_serialization()).unwrap_or_default();
-            json!({
-                "notifications": self.site_permissions.get(&format!("{origin}|notifications")),
-                "location": self.site_permissions.get(&format!("{origin}|location")),
-                "camera": self.site_permissions.get(&format!("{origin}|camera")),
-                "microphone": self.site_permissions.get(&format!("{origin}|microphone")),
-            })
-        };
-        let traits = page_traits::get(&active);
-        // Names only: passwords stay here until one is picked.
-        let logins = active.main_frame().and_then(|frame| login_origin(&frame)).map_or_else(Vec::new, |origin|
-            self.passwords.iter().filter(|p| p.origin == origin).map(|p| p.username.clone()).take(20).collect::<Vec<_>>());
-        Some(json!({"tabs": tabs, "zoomPercent": zoom.round(), "findMatches": matches,
-            "permission": content_requests::prompts(&active), "downloads": content_requests::downloads(),
-            "history": self.history, "bookmarks": self.bookmarks, "extensions": extensions,
-            "extensionInstall": extensions::current_install(),
-            "needsRestart": needs_restart,
-            "extensionsDir": self.extensions_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            "importSources": self.cached_import_sources().iter().map(|s| json!({"id": s.id, "label": s.label, "bookmarks": s.bookmarks, "history": s.history})).collect::<Vec<_>>(),
-            "importResult": self.import_result,
-            "canReopenClosed": !self.closed_tabs.is_empty(), "splitId": self.split_id, "isPrivate": self.private,
-            "blockingEnabled": network_blocker::enabled(),
-            "tabFreezeMinutes": tab_freezer::minutes(),
-            "omni": {"query": self.omni_query, "open": self.omni_open, "index": self.omni_index},
-            "blockedRequests": network_blocker::blocked_for(active.identifier()), "shortcuts": self.shortcuts,
-            "restoreTabs": self.restore_tabs,
-            "autoUpdate": self.auto_update,
-            "sitePermissions": site_permissions, "logins": logins,
-            "startShortcuts": self.start_shortcuts,
-            "extPopupOpen": self.ext_popup.is_some(), "ask": asks::card(),
-            "extPopupDir": if self.ext_popup.is_some() { self.ext_popup_dir.clone() } else { None },
-            "activeId": active.identifier(), "downloadsDir": self.downloads_dir.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            "canGoBack": active.can_go_back()!=0,
-            "canGoForward": active.can_go_forward()!=0,
-            "readable": !content_requests::owns_error(active.identifier())
-                && active.main_frame().is_some_and(|frame| web_url(&CefString::from(&frame.url()).to_string()).is_some()),
-            "readerOpenTab": reader_view::open_tab(),
-            "installable": traits.0, "article": traits.1,
-            "appName": self.app_name, "webApps": self.web_apps,
-            "appInstall": self.web_app_status.as_ref().map(|(state, text)| json!({"state": state, "text": text})),
-            "appIcon": self.app_name.as_ref().and_then(|_| favicon_for(active.identifier())
-                .or_else(|| HOST_FAVICONS.lock().ok().and_then(|m| {
-                    let url = CefString::from(&active.main_frame()?.url()).to_string();
-                    let host = Url::parse(&url).ok()?.host_str()?.to_owned();
-                    m.get(&host).cloned()
-                }))),
-            "customFrame": self.frameless, "maximized": self.window.is_maximized()!=0}).to_string())
+        self.state()
     }
 
-    /// Import bookmarks + history from another locally installed browser.
-    /// Chromium-family profiles contribute their `Bookmarks` JSON and
-    /// `History` sqlite; Firefox profiles their `places.sqlite`. Databases
-    /// are copied to a temp dir first (the originals may be locked by the
-    /// running browser) and read with the system sqlite3 CLI. Passwords and
-    /// cookies are never read.
-    fn merge_passwords(&mut self, incoming: Vec<session::StoredPassword>) -> usize {
-        let mut added = 0;
-        for entry in incoming {
-            if let Some(existing) = self.passwords.iter_mut().find(|p| p.origin == entry.origin && p.username == entry.username) {
-                if existing.password != entry.password {
-                    existing.password = entry.password;
-                    added += 1;
-                }
-            } else if self.passwords.len() < 2000 {
-                self.passwords.push(entry);
-                added += 1;
-            }
-        }
-        if added > 0 {
-            if let Some(path) = &self.passwords_path {
-                let _ = session::save_passwords(path, &self.passwords);
-            }
-        }
-        added
-    }
-
-    fn import_chromium_passwords(&mut self, dir: &std::path::Path, tmpdir: &std::path::Path, keys: &[[u8; 16]]) -> usize {
-        let Some(db) = copy_sqlite(&dir.join("Login Data"), tmpdir, "logins-db") else { return 0 };
-        let rows = sqlite_json(&db, "SELECT origin_url, username_value, hex(password_value) AS pw FROM logins WHERE username_value != '' AND password_value IS NOT NULL LIMIT 2000");
-        let mut incoming = Vec::new();
-        for row in rows {
-            let (Some(origin_raw), Some(username), Some(pw_hex)) = (
-                row.get("origin_url").and_then(|v| v.as_str()),
-                row.get("username_value").and_then(|v| v.as_str()),
-                row.get("pw").and_then(|v| v.as_str()),
-            ) else { continue };
-            let Some(origin) = normalize_origin(origin_raw) else { continue };
-            let Some(password) = chromium_decrypt_to_string(keys, pw_hex) else { continue };
-            if username.is_empty() || password.is_empty() { continue; }
-            incoming.push(session::StoredPassword {
-                origin,
-                username: username.chars().take(512).collect(),
-                password: password.chars().take(1024).collect(),
-            });
-        }
-        self.merge_passwords(incoming)
-    }
-
-    /// `same_site` uses Chromium's column values (-1 unspecified, 0 none, 1 lax, 2 strict).
-    fn set_imported_cookie(&self, manager: &CookieManager, host: &str, name: &str, value: &str, path: &str, secure: bool, httponly: bool, expires_basetime: i64, same_site: i64) -> bool {
-        let url = format!("{}://{}{}", if secure { "https" } else { "http" }, host.trim_start_matches('.'), if path.is_empty() { "/" } else { path });
-        let cookie = Cookie {
-            size: std::mem::size_of::<Cookie>(),
-            name: name.into(), value: value.into(), domain: imported_cookie_domain(host).into(), path: path.into(),
-            secure: secure as i32, httponly: httponly as i32,
-            creation: Basetime { val: 0 }, last_access: Basetime { val: 0 },
-            has_expires: (expires_basetime > 0) as i32, expires: Basetime { val: expires_basetime },
-            same_site: match same_site { 0 if secure => CookieSameSite::NO_RESTRICTION, 1 => CookieSameSite::LAX_MODE, 2 => CookieSameSite::STRICT_MODE, _ => CookieSameSite::UNSPECIFIED },
-            priority: CookiePriority::MEDIUM,
-        };
-        manager.set_cookie(Some(&url.as_str().into()), Some(&cookie), None) != 0
-    }
-
-    fn import_chromium_cookies(&mut self, dir: &std::path::Path, tmpdir: &std::path::Path, keys: &[[u8; 16]]) -> usize {
-        let src_db = [dir.join("Network/Cookies"), dir.join("Cookies")].into_iter().find(|p| p.is_file());
-        let Some(src_db) = src_db else { return 0 };
-        let Some(db) = copy_sqlite(&src_db, tmpdir, "cookies-db") else { return 0 };
-        let now_chrome = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0) + 11_644_473_600_000_000;
-        let rows = sqlite_json(&db, &format!("SELECT host_key, name, hex(encrypted_value) AS enc, value, path, expires_utc, is_secure, is_httponly, samesite FROM cookies WHERE expires_utc <= 0 OR expires_utc > {now_chrome} LIMIT 5000"));
-        let Some(manager) = cookie_manager_get_global_manager(None) else { return 0 };
-        let mut added = 0;
-        for row in rows {
-            let host = row.get("host_key").and_then(|v| v.as_str()).unwrap_or("");
-            let name = row.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if host.is_empty() || name.is_empty() { continue; }
-            let enc = row.get("enc").and_then(|v| v.as_str()).unwrap_or("");
-            let value = if !enc.is_empty() {
-                chromium_decrypt_cookie_value(keys, enc, host)
-            } else {
-                row.get("value").and_then(|v| v.as_str()).map(|s| s.to_owned())
-            };
-            let Some(value) = value else { continue };
-            let path = row.get("path").and_then(|v| v.as_str()).unwrap_or("/");
-            let secure = row.get("is_secure").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
-            let httponly = row.get("is_httponly").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
-            let expires = row.get("expires_utc").and_then(|v| v.as_i64()).unwrap_or(0);
-            let same_site = row.get("samesite").and_then(|v| v.as_i64()).unwrap_or(-1);
-            if self.set_imported_cookie(&manager, host, name, &value, path, secure, httponly, expires, same_site) { added += 1; }
-        }
-        if added > 0 { manager.flush_store(None); }
-        added
-    }
-
-    fn import_firefox_cookies(&mut self, dir: &std::path::Path, tmpdir: &std::path::Path) -> usize {
-        let Some(db) = copy_sqlite(&dir.join("cookies.sqlite"), tmpdir, "moz-cookies-db") else { return 0 };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let rows = sqlite_json(&db, &format!("SELECT name, value, host, path, expiry, isSecure, isHttpOnly, sameSite FROM moz_cookies WHERE expiry < 0 OR expiry > {now} LIMIT 5000"));
-        let Some(manager) = cookie_manager_get_global_manager(None) else { return 0 };
-        let mut added = 0;
-        for row in rows {
-            let (Some(name), Some(value), Some(host)) = (
-                row.get("name").and_then(|v| v.as_str()),
-                row.get("value").and_then(|v| v.as_str()),
-                row.get("host").and_then(|v| v.as_str()),
-            ) else { continue };
-            if name.is_empty() || host.is_empty() { continue; }
-            let path = row.get("path").and_then(|v| v.as_str()).unwrap_or("/");
-            let secure = row.get("isSecure").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
-            let httponly = row.get("isHttpOnly").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
-            let expiry = row.get("expiry").and_then(|v| v.as_i64()).unwrap_or(0);
-            let basetime = if expiry > 0 { (expiry + 11_644_473_600) * 1_000_000 } else { 0 };
-            // Firefox: 1 lax, 2 strict; 0 also means "not set", so leave it unspecified.
-            let same_site = row.get("sameSite").and_then(|v| v.as_i64()).filter(|v| *v == 1 || *v == 2).unwrap_or(-1);
-            if self.set_imported_cookie(&manager, host, name, value, path, secure, httponly, basetime, same_site) { added += 1; }
-        }
-        if added > 0 { manager.flush_store(None); }
-        added
-    }
-
-    fn import_firefox_passwords(&mut self, dir: &std::path::Path, tmpdir: &std::path::Path) -> usize {
-        let ffdir = tmpdir.join("ff");
-        if std::fs::create_dir_all(&ffdir).is_err() { return 0; }
-        for file in ["key4.db", "cert9.db", "pkcs11.txt", "logins.json"] {
-            let src = dir.join(file);
-            if src.is_file() { let _ = std::fs::copy(&src, ffdir.join(file)); }
-        }
-        if !ffdir.join("key4.db").is_file() || !ffdir.join("logins.json").is_file() { return 0; }
-        let script = r#"
-import ctypes, json, sys, base64
-src, logins_path = sys.argv[1], sys.argv[2]
-try:
-    nss = ctypes.CDLL("libnss3.so")
-except OSError:
-    sys.exit(4)
-class SECItem(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_uint), ("data", ctypes.POINTER(ctypes.c_ubyte)), ("len", ctypes.c_uint)]
-nss.NSS_Init.argtypes = [ctypes.c_char_p]
-nss.NSS_Init.restype = ctypes.c_int
-nss.PK11SDR_Decrypt.argtypes = [ctypes.POINTER(SECItem), ctypes.POINTER(SECItem), ctypes.c_void_p]
-nss.PK11SDR_Decrypt.restype = ctypes.c_int
-if nss.NSS_Init(src.encode()) != 0:
-    sys.exit(3)
-with open(logins_path) as f:
-    data = json.load(f)
-out = []
-for e in data.get("logins", []):
-    vals = []
-    ok = True
-    for field in ("encryptedUsername", "encryptedPassword"):
-        raw = base64.b64decode(e[field])
-        buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
-        item_in = SECItem(0, buf, len(raw))
-        item_out = SECItem()
-        if nss.PK11SDR_Decrypt(ctypes.byref(item_in), ctypes.byref(item_out), None) != 0:
-            ok = False
-            break
-        vals.append(ctypes.string_at(item_out.data, item_out.len).decode("utf-8", "replace"))
-    if ok:
-        out.append([e.get("hostname", ""), vals[0], vals[1]])
-sys.stdout.write(json.dumps(out))
-"#;
-        let Ok(output) = std::process::Command::new("python3")
-            .args(["-I", "-c", script, &ffdir.to_string_lossy(), &ffdir.join("logins.json").to_string_lossy()])
-            .output() else { return 0 };
-        if !output.status.success() { return 0; }
-        let Ok(rows) = serde_json::from_slice::<Vec<Vec<String>>>(&output.stdout) else { return 0 };
-        let mut incoming = Vec::new();
-        for row in rows {
-            if row.len() != 3 { continue; }
-            let Some(origin) = normalize_origin(&row[0]) else { continue };
-            if row[1].is_empty() || row[2].is_empty() { continue; }
-            incoming.push(session::StoredPassword {
-                origin,
-                username: row[1].chars().take(512).collect(),
-                password: row[2].chars().take(1024).collect(),
-            });
-        }
-        self.merge_passwords(incoming)
-    }
-
-    fn cached_import_sources(&mut self) -> Vec<ImportSource> {
-        let fresh = self.import_sources_cache.as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(30));
-        if !fresh {
-            self.import_sources_cache = Some((std::time::Instant::now(), import_sources()));
-        }
-        self.import_sources_cache.as_ref().unwrap().1.clone()
-    }
-
-    fn import_browser(&mut self, source_id: &str) -> Option<()> {
-        let src = self.cached_import_sources().into_iter().find(|s| s.id == source_id)?;
-        let label = src.label.clone();
-        let (mut added_bookmarks, mut added_history) = (0usize, 0usize);
-        let (mut added_cookies, mut added_passwords) = (0usize, 0usize);
-        let mut imported_bookmarks: Vec<(String, String)> = Vec::new();
-        if src.bookmarks && !src.firefox {
-            if let Ok(text) = std::fs::read_to_string(src.dir.join("Bookmarks")) {
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-                    fn walk(node: &serde_json::Value, out: &mut Vec<(String, String)>) {
-                        if node.get("type").and_then(|t| t.as_str()) == Some("url") {
-                            if let (Some(url), Some(name)) = (node.get("url").and_then(|u| u.as_str()), node.get("name").and_then(|n| n.as_str())) {
-                                out.push((url.to_string(), name.to_string()));
-                            }
-                        }
-                        if let Some(children) = node.get("children").and_then(|c| c.as_array()) {
-                            for child in children { walk(child, out); }
-                        }
-                    }
-                    if let Some(roots) = json.get("roots") {
-                        for key in ["bookmark_bar", "other", "synced"] {
-                            if let Some(node) = roots.get(key) { walk(node, &mut imported_bookmarks); }
-                        }
-                    }
-                }
-            }
-        }
-        if src.history || (src.firefox && src.bookmarks) {
-            let db_name = if src.firefox { "places.sqlite" } else { "History" };
-            let Some(tmpdir) = private_temp_dir("browsella-import") else { return None; };
-            let copy = |from: &std::path::Path, to: &str| {
-                let _ = std::fs::copy(from, tmpdir.join(to));
-            };
-            copy(&src.dir.join(db_name), "db");
-            for suffix in ["-wal", "-shm"] {
-                let wal = src.dir.join(format!("{db_name}{suffix}"));
-                if wal.is_file() { copy(&wal, &format!("db{suffix}")); }
-            }
-            let db_path = tmpdir.join("db");
-            let query_json = |sql: &str| -> Vec<serde_json::Value> {
-                let output = std::process::Command::new("sqlite3")
-                    .args(["-json", &db_path.to_string_lossy(), sql])
-                    .output();
-                match output.ok().and_then(|o| serde_json::from_slice::<Vec<serde_json::Value>>(&o.stdout).ok()) {
-                    Some(rows) => rows,
-                    None => Vec::new(),
-                }
-            };
-            if src.firefox && src.bookmarks {
-                for row in query_json("SELECT p.url AS url, ifnull(p.title,'') AS title FROM moz_bookmarks b JOIN moz_places p ON p.id = b.fk") {
-                    if let (Some(url), Some(title)) = (row.get("url").and_then(|v| v.as_str()), row.get("title").and_then(|v| v.as_str())) {
-                        imported_bookmarks.push((url.to_string(), title.to_string()));
-                    }
-                }
-            }
-            if src.history {
-                let sql = if src.firefox {
-                    "SELECT p.url AS url, ifnull(p.title,'') AS title, p.last_visit_date/1000000 AS t FROM moz_places p WHERE p.last_visit_date IS NOT NULL ORDER BY p.last_visit_date DESC LIMIT 500"
-                } else {
-                    "SELECT url, ifnull(title,'') AS title, last_visit_time AS t FROM urls WHERE last_visit_time > 0 ORDER BY last_visit_time DESC LIMIT 500"
-                };
-                let mut imported: Vec<Visit> = Vec::new();
-                for row in query_json(sql) {
-                    let (Some(url), Some(t)) = (row.get("url").and_then(|v| v.as_str()), row.get("t").and_then(|v| v.as_i64())) else { continue };
-                    if url.len() > 8192 || web_url(url).is_none() { continue; }
-                    let at = if src.firefox { t.max(0) as u64 } else { (t / 1_000_000).saturating_sub(11_644_473_600).max(0) as u64 };
-                    let title = row.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.chars().take(200).collect::<String>());
-                    imported.push(Visit { url: url.to_string(), title, count: 1, at });
-                }
-                let old_urls: std::collections::HashSet<&str> = self.history.iter().map(|v| v.url.as_str()).collect();
-                let imported_urls: Vec<String> = imported.iter().map(|v| v.url.clone()).collect();
-                let mut merged: Vec<Visit> = Vec::new();
-                for visit in imported {
-                    if let Some(existing) = self.history.iter().find(|v| v.url == visit.url) {
-                        merged.push(Visit { url: visit.url.clone(), title: visit.title.or_else(|| existing.title.clone()), count: existing.count, at: visit.at.max(existing.at) });
-                    } else {
-                        merged.push(visit);
-                    }
-                }
-                for existing in &self.history {
-                    if !merged.iter().any(|v| v.url == existing.url) { merged.push(existing.clone()); }
-                }
-                merged.sort_by(|a, b| b.at.cmp(&a.at));
-                merged.truncate(1000);
-                // Count only entries that actually survived the cap.
-                added_history = merged.iter().filter(|v| imported_urls.contains(&v.url) && !old_urls.contains(v.url.as_str())).count();
-                self.history = merged;
-                refresh_top_sites(&self.history);
-            }
-            let _ = std::fs::remove_dir_all(&tmpdir);
-        }
-        {
-            let Some(tmpdir) = private_temp_dir("browsella-import-secrets") else { return None; };
-            if src.firefox {
-                added_cookies += self.import_firefox_cookies(&src.dir, &tmpdir);
-                added_passwords += self.import_firefox_passwords(&src.dir, &tmpdir);
-            } else {
-                let keys = chromium_secret_keys();
-                added_cookies += self.import_chromium_cookies(&src.dir, &tmpdir, &keys);
-                added_passwords += self.import_chromium_passwords(&src.dir, &tmpdir, &keys);
-            }
-            let _ = std::fs::remove_dir_all(&tmpdir);
-        }
-        for (url, title) in imported_bookmarks {
-            if url.len() > 8192 || web_url(&url).is_none() { continue; }
-            if self.bookmarks.len() >= 5000 { break; }
-            if self.bookmarks.iter().any(|b| b.url == url) { continue; }
-            self.bookmarks.push(session::Bookmark { url, title: title.chars().take(200).collect() });
-            added_bookmarks += 1;
-        }
-        self.import_result = Some(format!(
-            "Imported {added_bookmarks} bookmark{}, {added_history} history entries, {added_cookies} cookies and {added_passwords} passwords from {label}.",
-            if added_bookmarks == 1 { "" } else { "s" }));
-        Some(())
-    }
-
-    /// Repaint start pages in place after a theme or appearance change.
-    fn reload_start_tabs(&self) {
-        for tab in &self.tabs {
-            if let Some(browser) = tab.browser() {
-                if browser.is_loading() == 0 && browser.main_frame()
-                    .is_some_and(|f| CefString::from(&f.url()).to_string().starts_with(START))
-                {
-                    browser.reload();
-                }
-            }
-        }
-    }
-
+    /// Writes on its own thread; `force` (closing, restarting) writes before it returns.
     fn save_session(&mut self, force: bool) {
         // can_close saved the final session while every tab was alive; a
         // later save (load end, delayed save) would drop closing tabs.
         if SESSION_FINAL.load(Ordering::Relaxed) { return; }
-        let Some(path) = &self.session_path else { return };
+        let Some(path) = self.session_path.clone() else { return };
+        if self.saving.as_ref().is_some_and(|write| force || write.is_finished()) {
+            self.unsaved = !self.saving.take().is_some_and(|write| write.join().unwrap_or(false));
+        }
         let maximized = self.window.is_maximized() != 0;
         let size = self.window.size();
         let (width, height) = if maximized {
@@ -4840,8 +2917,7 @@ sys.stdout.write(json.dumps(out))
         let mut saved_pinned_tabs: Vec<usize> = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(browser) = tab.browser() {
-                if let Some(frame) = browser.main_frame() {
-                    let url = CefString::from(&frame.url()).to_string();
+                if let Some(url) = tab_url(&browser) {
                     if web_url(&url).is_some() {
                         if i == self.active { saved_active_tab = saved_tab_urls.len(); }
                         if self.pinned.contains(&browser.identifier()) { saved_pinned_tabs.push(saved_tab_urls.len()); }
@@ -4876,20 +2952,19 @@ sys.stdout.write(json.dumps(out))
                 && saved.web_apps == self.web_apps && saved.zoom_by_origin == self.zoom_by_origin
                 && saved.site_permissions == self.site_permissions && saved.restore_tabs == self.restore_tabs && saved.auto_update == self.auto_update
                 && saved.saved_tab_urls == saved_tab_urls && saved.saved_active_tab == saved_active_tab
-                && saved.saved_pinned_tabs == saved_pinned_tabs {
+                && saved.saved_pinned_tabs == saved_pinned_tabs && !self.unsaved {
                 return;
             }
         }
         // Debounce writes (state polls during drags changed size each poll
         // and fsynced per poll): at most one write per 2s unless forced.
         if !force {
-            if let Some(at) = self.last_session_write.get() {
-                if at.elapsed() < std::time::Duration::from_secs(2) {
-                    if !self.session_save_scheduled.replace(true) {
-                        post_delayed_task(ThreadId::UI, Some(&mut SaveSessionDelayed::new()), 2000);
-                    }
-                    return;
+            let recent = self.last_session_write.get().is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2));
+            if recent || self.saving.is_some() {
+                if !self.session_save_scheduled.replace(true) {
+                    post_delayed_task(ThreadId::UI, Some(&mut SaveSessionDelayed::new()), 2000);
                 }
+                return;
             }
         }
         let next = Session { width, height, maximized,
@@ -4910,100 +2985,14 @@ sys.stdout.write(json.dumps(out))
             saved_tab_urls,
             saved_active_tab,
             saved_pinned_tabs };
-        if self.saved_session.as_ref() != Some(&next) {
-            match next.save(path) {
-                Ok(()) => {
-                    self.saved_session = Some(next);
-                    self.last_session_write.set(Some(std::time::Instant::now()));
-                    self.session_save_scheduled.set(false);
-                    self.tabs_dirty.set(false);
-                }
-                Err(error) => {
-                    // Keep the path: a full disk can clear. The stamp spaces the retries.
-                    eprintln!("Unable to save Browsella session: {error}");
-                    self.last_session_write.set(Some(std::time::Instant::now()));
-                    self.session_save_scheduled.set(false);
-                }
-            }
-        }
+        let write = { let next = next.clone(); move || next.save(&path).inspect_err(|error| eprintln!("Unable to save Browsella session: {error}")).is_ok() };
+        if force { self.unsaved = !write(); } else { self.saving = Some(std::thread::spawn(write)); self.unsaved = false; }
+        // After a failure (a full disk can clear) the stamp spaces the retries.
+        self.saved_session = Some(next);
+        self.last_session_write.set(Some(std::time::Instant::now()));
+        self.session_save_scheduled.set(false);
+        self.tabs_dirty.set(false);
     }
-}
-
-#[derive(Clone)]
-struct ImportSource {
-    id: String,
-    label: String,
-    dir: PathBuf,
-    firefox: bool,
-    bookmarks: bool,
-    history: bool,
-}
-
-/// Locally installed browsers whose bookmarks/history can be imported.
-/// Detected by profile directories under the config home that contain a
-/// `Bookmarks`/`History` file (Chromium family) or `places.sqlite`
-/// (Firefox). Recomputed per state build; paths are never sent to the UI.
-fn import_sources() -> Vec<ImportSource> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
-    let mut sources = Vec::new();
-    for (id, label, rel) in [
-        ("google-chrome", "Google Chrome", "google-chrome"),
-        ("google-chrome-beta", "Google Chrome Beta", "google-chrome-beta"),
-        ("chromium", "Chromium", "chromium"),
-        ("brave", "Brave", "BraveSoftware/Brave-Browser"),
-        ("edge", "Microsoft Edge", "microsoft-edge"),
-        ("vivaldi", "Vivaldi", "vivaldi"),
-        ("helium", "Helium", "net.imput.helium"),
-        ("opera", "Opera", "opera"),
-    ] {
-        let root = config.join(rel);
-        let Ok(entries) = std::fs::read_dir(&root) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() { continue; }
-            let bookmarks = path.join("Bookmarks").is_file();
-            let history = path.join("History").is_file();
-            if !bookmarks && !history { continue; }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            sources.push(ImportSource {
-                id: format!("{id}:{name}"),
-                label: format!("{label} — {name}"),
-                dir: path, firefox: false, bookmarks, history,
-            });
-        }
-    }
-    let firefox_root = home.join(".mozilla/firefox");
-    if let Ok(entries) = std::fs::read_dir(&firefox_root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() && path.join("places.sqlite").is_file() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                sources.push(ImportSource {
-                    id: format!("firefox:{name}"),
-                    label: format!("Firefox — {name}"),
-                    dir: path, firefox: true, bookmarks: true, history: true,
-                });
-            }
-        }
-    }
-    sources.sort_by(|a, b| a.label.cmp(&b.label));
-    sources
-}
-
-fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?;
-        } else if ty.is_file() {
-            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
 }
 
 fn extension_manifest_ok(path: &std::path::Path) -> bool {
@@ -5041,31 +3030,6 @@ fn discover_extensions(ext_root: &std::path::Path, list: &mut Vec<String>) {
     }
 }
 
-/// Stable per-site slug for a web app's profile dir / desktop entry /
-/// icon name. Derived from the URL only, so install and launch agree.
-fn web_app_slug(url: &str) -> String {
-    let Ok(u) = Url::parse(url) else { return "app".into() };
-    let mut slug = String::new();
-    let push = |slug: &mut String, s: &str| {
-        for c in s.chars() {
-            if c.is_ascii_alphanumeric() {
-                slug.push(c.to_ascii_lowercase());
-            } else if !slug.is_empty() && !slug.ends_with('-') {
-                slug.push('-');
-            }
-        }
-    };
-    if let Some(host) = u.host_str() { push(&mut slug, host); }
-    if let Some(segments) = u.path_segments() {
-        for seg in segments.take(2) {
-            if !slug.is_empty() { slug.push('-'); }
-            push(&mut slug, seg);
-        }
-    }
-    let slug: String = slug.trim_matches('-').chars().take(64).collect::<String>().trim_end_matches('-').to_owned();
-    if slug.is_empty() { "app".into() } else { slug }
-}
-
 /// Spawn detached and reap on exit: a dropped Child handle would leave a
 /// zombie under this long-lived process, and a zombie pid makes Chromium's
 /// profile singleton lock look alive to the next launch.
@@ -5090,259 +3054,6 @@ pub(crate) fn spawn_detached(cmd: &mut std::process::Command) -> bool {
         }
         Err(_) => false,
     }
-}
-
-/// Refresh the desktop-entry / icon / KDE ksycoca databases so a newly
-/// installed (or removed) web app shows up in the app grid and launchers
-/// without a re-login. All best-effort, detached.
-fn refresh_desktop_databases(data_home: &PathBuf) {
-    let apps_dir = data_home.join("applications");
-    let mut cmd = std::process::Command::new("update-desktop-database");
-    cmd.arg(&apps_dir).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    spawn_detached(&mut cmd);
-    for tool in ["kbuildsycoca6", "kbuildsycoca5"] {
-        let mut cmd = std::process::Command::new(tool);
-        cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        if spawn_detached(&mut cmd) { break; }
-    }
-    let mut cmd = std::process::Command::new("gtk-update-icon-cache");
-    cmd.args(["-f", "-t"]).arg(data_home.join("icons/hicolor"))
-        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    spawn_detached(&mut cmd);
-}
-
-const BROWSER_ENTRY: &str = "browsella.desktop";
-const WEB_SCHEMES: [&str; 2] = ["x-scheme-handler/http", "x-scheme-handler/https"];
-
-fn desktop_command(tool: &str, args: &[&str]) -> Option<String> {
-    let executable = if tool == "browsella-kde" {
-        std::env::current_exe().ok()?.parent()?.join(tool)
-    } else { PathBuf::from(tool) };
-    let out = std::process::Command::new(executable).args(args).env("LC_MESSAGES", "C")
-        .stdin(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-fn browser_entry(exe: &std::path::Path) -> Option<String> {
-    let path = exe.to_str()?;
-    if !exe.is_absolute() || path.chars().any(char::is_control) { return None; }
-    // xdg-utils first_word passes surrounding quotes literally to command -v.
-    // Leave simple paths unquoted, but still escape every reserved character
-    // in paths that require desktop-entry quoting.
-    let exec = if path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(&b)) {
-        path.to_owned()
-    } else {
-        let quoted = path.replace('\\', r"\\\\").replace('"', r#"\\""#)
-        .replace('$', r"\\$").replace('`', r"\\`").replace('%', "%%");
-        format!("\"{quoted}\"")
-    };
-    // Same identity as the packaged entry (packaging/appimage/browsella.desktop):
-    // the window's WM_CLASS / app-id is "browsella", so StartupWMClass and
-    // the file name agree and docks show one icon for pinned and running.
-    Some(format!("[Desktop Entry]\nType=Application\nName=Browsella\nGenericName=Web Browser\nComment=Browse the web\nExec={exec} --ozone-platform=x11 %U\nIcon=browsella\nTerminal=false\nStartupNotify=true\nStartupWMClass=browsella\nCategories=Network;WebBrowser;\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nActions=NewWindow;PrivateWindow;\nX-Browsella-Generated=true\n\n[Desktop Action NewWindow]\nName=New Window\nExec={exec} --ozone-platform=x11 --new-window\n\n[Desktop Action PrivateWindow]\nName=Private Window\nExec={exec} --ozone-platform=x11 --incognito\n"))
-}
-
-/// Put Browsella's icon in the user's hicolor theme when no theme has it,
-/// so the generated entry's Icon=browsella resolves for a non-integrated
-/// AppImage. Sources: the AppImage's usr/share/icons, else the UI logo.
-fn ensure_browser_icon(data_home: &std::path::Path) {
-    let dirs = std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let mut roots: Vec<PathBuf> = vec![data_home.to_path_buf()];
-    roots.extend(std::env::split_paths(&dirs).filter(|p| p.is_absolute()));
-    let has = roots.iter().any(|root| ["256x256/apps/browsella.png", "scalable/apps/browsella.svg", "128x128/apps/browsella.png"]
-        .iter().any(|rel| root.join("icons/hicolor").join(rel).is_file()));
-    if has { return; }
-    let appdir = std::env::var_os("APPDIR").map(PathBuf::from).filter(|p| p.is_absolute());
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
-    let sources = [
-        (appdir.as_ref().map(|a| a.join("usr/share/icons/hicolor/256x256/apps/browsella.png")), "256x256/apps/browsella.png"),
-        (appdir.as_ref().map(|a| a.join("usr/share/icons/hicolor/scalable/apps/browsella.svg")), "scalable/apps/browsella.svg"),
-        (exe_dir.as_ref().map(|d| d.join("ui/media/logo.png")), "256x256/apps/browsella.png"),
-    ];
-    for (src, rel) in sources {
-        let Some(src) = src.filter(|p| p.is_file()) else { continue };
-        let dest = data_home.join("icons/hicolor").join(rel);
-        if dest.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::copy(&src, &dest).is_ok() { break; }
-    }
-}
-
-fn ensure_browser_entry() -> Option<()> {
-    let apps = user_data_home()?.join("applications");
-    let path = apps.join(BROWSER_ENTRY);
-    let dirs = std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let exe = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file())
-        .or_else(|| std::env::current_exe().ok())?;
-    let entry = browser_entry(&exe)?;
-    // An entry we generated earlier is refreshed (the AppImage may have
-    // moved or been renamed); anyone else's entry is left alone.
-    let ours = std::fs::read_to_string(&path).ok().map(|text| text.contains("\nX-Browsella-Generated=true\n"));
-    match ours {
-        Some(false) => return Some(()),
-        Some(true) if std::fs::read_to_string(&path).ok().as_deref() == Some(entry.as_str()) => return Some(()),
-        Some(true) => {}
-        None if std::env::split_paths(&dirs).any(|p| p.is_absolute() && p.join("applications").join(BROWSER_ENTRY).is_file()) => return Some(()),
-        None => {}
-    }
-    std::fs::create_dir_all(&apps).ok()?;
-    let tmp = apps.join(".browsella.desktop.tmp");
-    std::fs::write(&tmp, entry.as_bytes()).ok()?;
-    std::fs::rename(&tmp, &path).ok()?;
-    if let Some(data_home) = user_data_home() { ensure_browser_icon(&data_home); }
-    desktop_command("update-desktop-database", &[apps.to_str()?]);
-    Some(())
-}
-
-fn is_plasma() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':')
-        .any(|s| s.eq_ignore_ascii_case("KDE") || s.eq_ignore_ascii_case("Plasma"))
-        || std::env::var_os("KDE_FULL_SESSION").is_some()
-}
-
-// Plasma's Default Applications panel uses KApplicationTrader for these
-// schemes. Ask it directly, since generic XDG utilities can disagree with
-// the service cache used by the launcher.
-/// Browsers store host-only cookies without a leading dot. Giving those a Domain
-/// attribute turned them into domain cookies, and `__Host-` cookies (which must
-/// have no Domain) were rejected: GitHub then refused every form post.
-/// The start background is laid out in px to line up with the chrome's copy of
-/// the photo; it counter-zooms by the page zoom so it still fills the page.
-fn apply_start_zoom(frame: &Frame, level: f64) {
-    let factor = 1.2f64.powf(level);
-    if !factor.is_finite() || factor <= 0.0 { return; }
-    let script = format!("document.documentElement.style.setProperty('--page-zoom','{factor:.4}')");
-    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-}
-
-fn imported_cookie_domain(host: &str) -> &str {
-    if host.starts_with('.') { host } else { "" }
-}
-
-fn desktop_default(set: bool, plasma: bool, run: impl Fn(&str, &[&str]) -> Option<String>) -> &'static str {
-    if !plasma { return browser_default(set, run); }
-    if set {
-        // Pick up new desktop files before looking up the service by ID.
-        run("kbuildsycoca6", &[]);
-        if run("browsella-kde", &["--set"]).is_none() {
-            // Plasma 5 or an older Qt/KF runtime.
-            browser_default(true, &run);
-        } else {
-            // xdg-settings check also consults the HTML association.
-            run("xdg-mime", &["default", BROWSER_ENTRY, "text/html"]);
-        }
-        let key = ["--file", "kdeglobals", "--group", "General", "--key", "BrowserApplication"];
-        // Compatibility for apps still using the legacy KDE preference.
-        if run("kwriteconfig6", &[&key[..], &["--notify", BROWSER_ENTRY]].concat()).is_none() {
-            run("kwriteconfig5", &[&key[..], &[BROWSER_ENTRY]].concat());
-        }
-        if run("kbuildsycoca6", &["--noincremental"]).is_none() {
-            run("kbuildsycoca5", &["--noincremental"]);
-        }
-    }
-    if let Some(handlers) = run("browsella-kde", &["--get"]) {
-        if handlers.lines().eq([BROWSER_ENTRY, BROWSER_ENTRY]) { return "default"; }
-        return if set { "unverified" } else { "other" };
-    }
-    browser_default(false, run)
-}
-
-// Run off the CEF UI thread. Check both schemes, even on desktops where
-// xdg-settings reports success without changing the actual link handlers.
-fn browser_default(set: bool, run: impl Fn(&str, &[&str]) -> Option<String>) -> &'static str {
-    let query = |scheme: &str| {
-        run("xdg-mime", &["query", "default", scheme]).filter(|s| !s.is_empty())
-            .or_else(|| run("gio", &["mime", scheme])?.lines().next()?.split_once(": ").map(|(_, id)| id.trim().to_owned()))
-    };
-    if set {
-        run("xdg-settings", &["set", "default-web-browser", BROWSER_ENTRY]);
-        for scheme in WEB_SCHEMES {
-            if query(scheme).as_deref() == Some(BROWSER_ENTRY) { continue; }
-            run("xdg-mime", &["default", BROWSER_ENTRY, scheme]);
-            if query(scheme).as_deref() != Some(BROWSER_ENTRY) {
-                run("gio", &["mime", scheme, BROWSER_ENTRY]);
-            }
-        }
-    }
-    let handlers = WEB_SCHEMES.map(query);
-    let default = if handlers.iter().all(Option::is_none) {
-        run("xdg-settings", &["get", "default-web-browser"]).map(|s| s == BROWSER_ENTRY)
-    } else {
-        Some(handlers.iter().all(|h| h.as_deref() == Some(BROWSER_ENTRY)))
-    };
-    match default {
-        Some(true) => "default",
-        Some(false) if !set => "other",
-        _ => "unverified",
-    }
-}
-
-fn user_data_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-}
-
-/// Best-effort raster->PNG conversion via python3/PIL when present
-/// (desktop icon themes need PNG; JPEG favicons are common).
-fn raster_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    use std::io::Write;
-    if bytes.starts_with(b"\x89PNG") { return Some(bytes.to_vec()); }
-    let mut child = std::process::Command::new("python3")
-        .args(["-c", "import sys;from PIL import Image;import io;im=Image.open(io.BytesIO(sys.stdin.buffer.read()));im.convert('RGBA').save(sys.stdout.buffer,'PNG')"])
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
-        .spawn().ok()?;
-    child.stdin.as_mut()?.write_all(bytes).ok()?;
-    let out = child.wait_with_output().ok()?;
-    (out.status.success() && out.stdout.starts_with(b"\x89PNG")).then_some(out.stdout)
-}
-
-/// Download a web-app icon: bounded size and time, http(s) only, redirects
-/// capped. Runs on the install worker thread, never the UI thread.
-fn fetch_icon_bytes(url: &str) -> Option<Vec<u8>> {
-    if !url.starts_with("https://") && !url.starts_with("http://") { return None; }
-    let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "6", "--max-filesize", "4000000", "--max-redirs", "4", "--proto", "=http,https", "--", url])
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
-        .output().ok()?;
-    (out.status.success() && !out.stdout.is_empty() && out.stdout.len() <= 4_000_000).then_some(out.stdout)
-}
-
-fn looks_like_svg(bytes: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
-    let head = head.trim_start_matches('\u{feff}').trim_start();
-    (head.starts_with("<svg") || head.starts_with("<?xml")) && String::from_utf8_lossy(bytes).contains("<svg")
-}
-
-/// Every hicolor location an app icon can occupy.
-fn web_app_icon_paths(data_home: &std::path::Path, class: &str) -> Vec<PathBuf> {
-    let hicolor = data_home.join("icons/hicolor");
-    let mut paths: Vec<PathBuf> = web_app::ICON_SIZES.iter()
-        .map(|s| hicolor.join(format!("{s}x{s}/apps/{class}.png"))).collect();
-    paths.push(hicolor.join(format!("scalable/apps/{class}.svg")));
-    paths
-}
-
-/// An installed app's scope; records from before scopes were stored use
-/// the manifest default (the start URL's folder).
-fn app_scope(app: &session::WebApp) -> String {
-    if !app.scope.is_empty() { return app.scope.clone(); }
-    Url::parse(&app.url).map(|u| web_app::default_scope(&u).to_string()).unwrap_or_default()
-}
-
-/// Browser processes of a running web app (subprocesses carry --type=
-/// and exit with it). Matches the app id, or the URL for pre-id entries.
-fn web_app_pids(slug: &str, url: &str) -> Vec<i32> {
-    let id_arg = format!("--browsella-app-id={slug}");
-    let url_arg = format!("--browsella-app-url={url}");
-    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
-    dir.flatten().filter_map(|entry| entry.file_name().to_string_lossy().parse::<i32>().ok())
-        .filter(|pid| *pid as u32 != std::process::id())
-        .filter(|pid| {
-            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
-            let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
-            let has = |needle: &str| args.iter().any(|a| *a == needle.as_bytes());
-            !args.iter().any(|a| a.starts_with(b"--type=")) && (has(&id_arg) || has(&url_arg))
-        }).collect()
 }
 
 /// Stop this process's Chromium helpers (descendants with `--type=`) before
@@ -5390,233 +3101,12 @@ fn stop_processes(pids: &[i32], grace: std::time::Duration) {
     }
 }
 
-fn remove_web_app_files(data_home: &std::path::Path, slug: &str) {
-    let class = web_app::class_for(slug);
-    let _ = std::fs::remove_file(data_home.join(format!("applications/{class}.desktop")));
-    for path in web_app_icon_paths(data_home, &class) { let _ = std::fs::remove_file(path); }
-}
-
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("bad path")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = path.with_extension("browsella-tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Icon + desktop entry for an installed app (worker thread). The icon is
-/// the best candidate that downloads and decodes: SVG goes to scalable/,
-/// a raster to the hicolor size it actually has (never a 16 px favicon
-/// filed as 512 px). The page favicon is next, a letter tile last.
-/// Ok(Some(note)) when the site's own icon could not be used, saying why.
-fn write_web_app_files(data_home: &std::path::Path, exe: &std::path::Path, plan: &web_app::Plan, favicon: Option<&str>) -> Result<Option<String>, String> {
-    let class = web_app::class_for(&plan.slug);
-    for path in web_app_icon_paths(data_home, &class) { let _ = std::fs::remove_file(path); }
-    let hicolor = data_home.join("icons/hicolor");
-    let mut placed = false;
-    let (mut not_downloaded, mut not_converted) = (0, 0);
-    for url in plan.icons.iter().take(6) {
-        let Some(bytes) = fetch_icon_bytes(url) else { not_downloaded += 1; continue };
-        if looks_like_svg(&bytes) {
-            write_atomic(&hicolor.join(format!("scalable/apps/{class}.svg")), &bytes)?;
-            placed = true;
-            break;
-        }
-        let Some(png) = raster_to_png(&bytes) else { not_converted += 1; continue };
-        let Some((w, h)) = web_app::png_size(&png) else { continue };
-        let edge = web_app::icon_dir_size(w.min(h));
-        write_atomic(&hicolor.join(format!("{edge}x{edge}/apps/{class}.png")), &png)?;
-        placed = true;
-        break;
-    }
-    let mut note = None;
-    if !placed {
-        let favicon_png = favicon.and_then(|d| d.strip_prefix("data:"))
-            .and_then(|rest| rest.split_once(','))
-            .and_then(|(_, b64)| extensions::base64_decode(b64))
-            .and_then(|bytes| raster_to_png(&bytes));
-        let fallback = if let Some((png, (w, h))) = favicon_png.and_then(|p| { let size = web_app::png_size(&p)?; Some((p, size)) }) {
-            let edge = web_app::icon_dir_size(w.min(h));
-            write_atomic(&hicolor.join(format!("{edge}x{edge}/apps/{class}.png")), &png)?;
-            "the page's small tab icon"
-        } else {
-            let tile = web_app::letter_tile_svg(&plan.name, plan.theme_color.as_deref());
-            write_atomic(&hicolor.join(format!("scalable/apps/{class}.svg")), tile.as_bytes())?;
-            "a letter icon"
-        };
-        let why = if not_converted > 0 {
-            "its icon isn't a PNG or SVG, and converting it needs python3 with Pillow"
-        } else if not_downloaded > 0 {
-            "its icon couldn't be downloaded"
-        } else {
-            "the site doesn't list an app icon"
-        };
-        eprintln!("browsella: web app {}: using {fallback}: {why}", plan.slug);
-        note = Some(format!("It uses {fallback} because {why}."));
-    }
-    let entry = web_app::desktop_entry(&exe.to_string_lossy(), plan);
-    write_atomic(&data_home.join(format!("applications/{class}.desktop")), entry.as_bytes())?;
-    refresh_desktop_databases(&data_home.to_path_buf());
-    Ok(note)
-}
-
-fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    let bytes = s.as_bytes();
-    if bytes.len() % 2 != 0 { return None; }
-    let val = |b: u8| -> Option<u8> {
-        match b {
-            b'0'..=b'9' => Some(b - b'0'),
-            b'a'..=b'f' => Some(b - b'a' + 10),
-            b'A'..=b'F' => Some(b - b'A' + 10),
-            _ => None,
-        }
-    };
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        out.push((val(pair[0])? << 4) | val(pair[1])?);
-    }
-    Some(out)
-}
-
-/// Chromium-family os_crypt key on Linux: PBKDF2-HMAC-SHA1(password,
-/// "saltysalt", 1) -> AES-128 key; the password comes from the desktop
-/// keyring (libsecret/kwallet) or the "peanuts" fallback.
-fn chromium_os_crypt_key(password: &str) -> [u8; 16] {
-    use sha1::Digest;
-    fn hmac_sha1(key: &[u8], parts: &[&[u8]]) -> [u8; 20] {
-        let mut k = [0u8; 64];
-        if key.len() > 64 {
-            k[..20].copy_from_slice(&sha1::Sha1::digest(key));
-        } else {
-            k[..key.len()].copy_from_slice(key);
-        }
-        let mut inner = sha1::Sha1::new();
-        inner.update(k.iter().map(|b| b ^ 0x36).collect::<Vec<u8>>());
-        for part in parts { inner.update(part); }
-        let inner_hash = inner.finalize();
-        let mut outer = sha1::Sha1::new();
-        outer.update(k.iter().map(|b| b ^ 0x5c).collect::<Vec<u8>>());
-        outer.update(inner_hash);
-        outer.finalize().into()
-    }
-    // PBKDF2-HMAC-SHA1, 1 iteration, dklen 16: one block suffices.
-    let block = hmac_sha1(password.as_bytes(), &[b"saltysalt", &1u32.to_be_bytes()]);
-    let mut key = [0u8; 16];
-    key.copy_from_slice(&block[..16]);
-    key
-}
-
-fn chromium_decrypt_blob(key: &[u8; 16], blob: &[u8]) -> Option<Vec<u8>> {
-    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
-    let data = if blob.starts_with(b"v10") || blob.starts_with(b"v11") { &blob[3..] } else { blob };
-    if data.is_empty() || data.len() % 16 != 0 { return None; }
-    let mut buf = data.to_vec();
-    let plain = cbc::Decryptor::<aes::Aes128>::new(key.into(), &[b' '; 16].into())
-        .decrypt_padded_mut::<Pkcs7>(&mut buf).ok()?;
-    Some(plain.to_vec())
-}
-
-fn chromium_decrypt_bytes(keys: &[[u8; 16]], hex_blob: &str) -> Option<Vec<u8>> {
-    let blob = hex_decode(hex_blob)?;
-    if blob.starts_with(b"v10") || blob.starts_with(b"v11") {
-        for key in keys {
-            if let Some(bytes) = chromium_decrypt_blob(key, &blob) {
-                return Some(bytes);
-            }
-        }
-        None
-    } else {
-        Some(blob)
-    }
-}
-
-fn chromium_decrypt_to_string(keys: &[[u8; 16]], hex_blob: &str) -> Option<String> {
-    let bytes = chromium_decrypt_bytes(keys, hex_blob)?;
-    String::from_utf8(bytes).ok().filter(|s| !s.is_empty() && !s.contains('\0'))
-}
-
-/// Cookie values carry a SHA256(host_key) integrity prefix before the
-/// value (modern Chromium); legacy rows are the raw value.
-fn chromium_decrypt_cookie_value(keys: &[[u8; 16]], hex_blob: &str, host: &str) -> Option<String> {
-    use sha2::Digest;
-    let blob = hex_decode(hex_blob)?;
-    let prefixed = blob.starts_with(b"v10") || blob.starts_with(b"v11");
-    if !prefixed {
-        return String::from_utf8(blob).ok().filter(|s| !s.is_empty() && !s.contains('\0'));
-    }
-    let expect = sha2::Sha256::digest(host.as_bytes());
-    for key in keys {
-        if let Some(bytes) = chromium_decrypt_blob(key, &blob) {
-            let value_bytes: &[u8] = if bytes.len() > 32 && bytes[..32] == expect[..] {
-                &bytes[32..]
-            } else {
-                &bytes[..]
-            };
-            if let Ok(s) = String::from_utf8(value_bytes.to_vec()) {
-                if !s.contains('\0') { return Some(s); }
-            }
-        }
-    }
-    None
-}
-
-/// Candidate os_crypt keys: Secret Service (per-browser application names),
-/// KWallet Safe Storage folders, then the "peanuts" fallback.
-fn chromium_secret_keys() -> Vec<[u8; 16]> {
-    let mut passwords: Vec<String> = Vec::new();
-    for app in ["chrome", "chromium", "brave", "Brave", "google-chrome"] {
-        if let Ok(out) = std::process::Command::new("secret-tool")
-            .args(["lookup", "application", app])
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                if !s.is_empty() && !passwords.contains(&s) { passwords.push(s); }
-            }
-        }
-    }
-    // KWallet layout used by Chromium-family builds: folder "<App> Keys",
-    // entry "<App> Safe Storage" (kwallet-query may prompt to unlock).
-    for app in ["Chrome", "Chromium", "Brave"] {
-        let folder = format!("{app} Keys");
-        let entry = format!("{app} Safe Storage");
-        if let Ok(out) = std::process::Command::new("kwallet-query")
-            .args(["-r", &entry, "-f", &folder, "kdewallet"])
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).output()
-        {
-            if out.status.success() {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                let s = raw.trim().strip_prefix("Password:").map(|s| s.trim()).unwrap_or(raw.trim()).to_owned();
-                if !s.is_empty() && !passwords.contains(&s) { passwords.push(s); }
-            }
-        }
-    }
-    if !passwords.iter().any(|p| p == "peanuts") { passwords.push("peanuts".to_owned()); }
-    passwords.iter().map(|p| chromium_os_crypt_key(p)).collect()
-}
-
-fn sqlite_json(db: &std::path::Path, sql: &str) -> Vec<serde_json::Value> {
-    let Ok(output) = std::process::Command::new("sqlite3").args(["-json", &db.to_string_lossy(), sql]).output() else { return Vec::new() };
-    serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).unwrap_or_default()
-}
-
-/// Copy a (possibly WAL-mode) sqlite db + sidecars into tmpdir as `to`.
-fn copy_sqlite(src_file: &std::path::Path, tmpdir: &std::path::Path, to: &str) -> Option<PathBuf> {
-    if !src_file.is_file() { return None; }
-    let _ = std::fs::copy(src_file, tmpdir.join(to)).ok()?;
-    if let Some(name) = src_file.file_name().and_then(|n| n.to_str()) {
-        for suffix in ["-wal", "-shm"] {
-            let side = src_file.with_file_name(format!("{name}{suffix}"));
-            if side.is_file() { let _ = std::fs::copy(&side, tmpdir.join(format!("{to}{suffix}"))); }
-        }
-    }
-    Some(tmpdir.join(to))
-}
-
-fn normalize_origin(raw: &str) -> Option<String> {
-    let url = Url::parse(raw).ok().or_else(|| Url::parse(&format!("https://{raw}")).ok())?;
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() { return None; }
-    Some(url.origin().ascii_serialization())
 }
 
 fn web_url(input: &str) -> Option<Url> {
@@ -5718,15 +3208,12 @@ wrap_task! {
             SHELL.with_borrow_mut(|slot| {
                 if let Some(shell) = slot.as_mut() {
                     shell.session_save_scheduled.set(false);
-                    shell.save_session(true);
+                    shell.last_session_write.set(None); // the wait is over
+                    shell.save_session(false);
                 }
             });
         }
     }
-}
-
-fn popup_width(preferred: i32, window: i32) -> i32 {
-    preferred.clamp(25, 800).min((window - 16).max(1))
 }
 
 fn take_startup_link<T>(pending: &mut Option<T>, presented: bool, current: &str, fallback: bool) -> Option<T> {
@@ -5997,7 +3484,7 @@ wrap_window_delegate! {
                 },
                 import_result: None,
                 loaded_extensions: self.loaded_extensions.clone(),
-                ext_meta_cache: Vec::new(),
+                ext_meta_cache: Vec::new(), told: std::cell::Cell::new(0), saving: None, unsaved: false,
                 import_sources_cache: None,
                 // Keep the initial session fsync off the first presentation path.
                 // Explicit saves on shutdown still flush immediately.
@@ -6036,7 +3523,8 @@ wrap_window_delegate! {
                     shell.add_tab(START, style, toolbar);
                     shell.startup_link = Some((shell.tabs[0].clone(), url.clone()));
                 } else {
-                    shell.add_tab(url, style, toolbar);
+                    if restores && index != active && index < restored.map_or(0, |s| s.saved_tab_urls.len()) { shell.add_sleeping_tab(url, style, toolbar); }
+                    else { shell.add_tab(url, style, toolbar); }
                 }
             }
             for &i in restored_pins {

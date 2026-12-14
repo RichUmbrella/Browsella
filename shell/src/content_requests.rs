@@ -204,7 +204,10 @@ wrap_request_handler! {
         fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
                             request: Option<&mut Request>, gesture: i32, redirect: i32) -> i32 {
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
-            if let Some(browser) = browser { dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier())); }
+            if let Some(browser) = browser {
+                if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }
+                dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier()));
+            }
             // Installed app windows: a link the user follows out of the
             // app's scope opens in a normal Browsella tab instead.
             if let (Some(app), Some(request)) = (super::APP_IDENTITY.get(), request) {
@@ -647,6 +650,7 @@ wrap_download_handler! {
         fn on_download_updated(&self, _b: Option<&mut Browser>, item: Option<&mut DownloadItem>,
                                callback: Option<&mut DownloadItemCallback>) {
             if let Some(item) = item {
+                super::changed();
                 DOWNLOADS.with_borrow_mut(|items| {
                     if let Some(record) = items.get_mut(&item.id()) {
                         if record.start.is_some() { return; }
@@ -809,6 +813,7 @@ wrap_load_handler! {
                         _transition_type: TransitionType) {
             if frame.as_ref().is_some_and(|f| f.is_main() != 0) {
                 if let Some(browser) = browser {
+                    super::url_arrived(browser.identifier());
                     super::clear_load_failed(browser.identifier());
                     clear_crashed(browser.identifier());
                     let start = frame.as_ref().is_some_and(|f| CefString::from(&f.url()).to_string().starts_with(super::START));
@@ -896,6 +901,7 @@ wrap_load_handler! {
             }
             let text = error_text.map(|t| t.to_string()).unwrap_or_default();
             record_error(id, failed.clone(), code, text);
+            super::url_arrived(id);
             super::popup_went_to(id, &failed); // CEF reports no address change for an error page
             if let (Some(frame), Some(html)) = (frame, error_html(id)) {
                 let encoded = serde_json::to_string(&html).unwrap_or_else(|_| "\"\"".to_string());

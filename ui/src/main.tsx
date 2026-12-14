@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
-import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, FolderOpen, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, VolumeX, Minus, Square, Copy, X, Pin } from 'lucide-react';
+import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
 import type { Ask, BrowserBridge, PopoverKind, Tab } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
@@ -19,12 +19,15 @@ import type { BackgroundSettings } from './backgrounds';
 import { AppearancePanel, BackgroundPanel, GlassPanel, ThemePanel } from './appearance-settings';
 import { createCefBridge } from './cef';
 import { AskCard } from './ask';
+import { DownloadActions, dlStateLabel } from './download-row';
+import { LibraryPage } from './library-pages';
+import { Sidebar } from './sidebar';
+import { TabStrip, isStartUrl, tabLabel } from './tab-strip';
 import 'glisse/styles.css';
 import './style.css';
 
 type Layout = 'compact' | 'separate' | 'sidebar';
 const layouts: Layout[] = ['compact', 'separate', 'sidebar'];
-const isStartUrl = (url: string) => url === 'about:blank' || url.replace(/\/+$/, '') === 'browsella://start';
 const SETTINGS_NAV = [
   'Default Browser', 'Appearance', 'Liquid Glass', 'Backgrounds', 'Themes', 'Start Page', 'Search', 'Import',
   'Tabs & Sidebar', 'Privacy & Security', 'Zoom', 'Downloads', 'Extensions', 'Web Apps',
@@ -78,14 +81,6 @@ function DefaultBrowserSetting() {
   </section>;
 }
 
-function tabLabel(tab: Tab) {
-  if (isStartUrl(tab.url)) return 'Start Page';
-  if (tab.url === 'https://fieldnotes.example/the-tidal-forest') return 'The tidal forest';
-  if (tab.title) return tab.title;
-  try { return new URL(tab.url).hostname || tab.url; }
-  catch { return tab.url; }
-}
-
 function Tool({label, icon, onClick, disabled, pressed, expanded, hint, controlsId, popupKind}: {
   label: string; icon: ReactNode; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void; disabled?: boolean; pressed?: boolean; expanded?: boolean;
   hint?: string; controlsId?: string; popupKind?: 'menu' | 'dialog';
@@ -93,11 +88,6 @@ function Tool({label, icon, onClick, disabled, pressed, expanded, hint, controls
   return <Button type="button" size="sm" aria-label={label} title={hint ? `${label} (${hint})` : label} icon={icon}
     disabled={disabled} aria-pressed={pressed} aria-expanded={expanded}
     aria-haspopup={popupKind} aria-controls={controlsId} onClick={onClick} />;
-}
-
-function dlStateLabel(state: string, percent: number) {
-  if (state === 'downloading' && percent >= 0) return `${percent}%`;
-  return state.charAt(0).toUpperCase() + state.slice(1);
 }
 
 /** Keep a popover mounted briefly after it closes so the overlay can retract
@@ -194,13 +184,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // like Settings does; the toolbar popovers stay as quick glances with a
   // "Show all" link into these pages.
   const [fullPage, setFullPage] = useState<null | 'history' | 'downloads' | 'bookmarks' | 'extensions'>(null);
-  const [pageQuery, setPageQuery] = useState('');
   const [importSource, setImportSource] = useState('');
   const [importing, setImporting] = useState(false);
   useEffect(() => { if (browser.importResult) setImporting(false); }, [browser.importResult]);
-  const [selectedHistory, setSelectedHistory] = useState<string[]>([]);
-  const [editingBookmark, setEditingBookmark] = useState<string | null>(null);
-  const [bookmarkDraft, setBookmarkDraft] = useState('');
   const tallPage = settings || fullPage !== null;
   // A popover view carries only one card; the shell passes it in the URL hash.
   const [showHistory, setShowHistory] = useState(() => isSurface && location.hash === '#history');
@@ -806,7 +792,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     addEventListener('blur', release);
     return () => removeEventListener('blur', release);
   }, [native, isSurface]);
-  const shownUrl = isStartUrl(active.url) ? '' : active.failedUrl ?? active.url;
+  const shownUrl = active.pendingUrl ?? (isStartUrl(active.url) ? '' : active.failedUrl ?? active.url);
   const shownUrlRef = useRef(shownUrl);
   shownUrlRef.current = shownUrl;
   // Whether the field already had focus when the pointer went down: a click
@@ -1068,8 +1054,6 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     action();
   }
 
-  const dragTab = useRef<number | null>(null);
-  const [dropTab, setDropTab] = useState<number | null>(null);
   const orderedTabs = [...browser.tabs].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   const appMode = !!browser.appName;
   const appTitle = browser.appName ?? undefined;
@@ -1084,80 +1068,15 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     } catch { return false; }
   });
 
-  function tabInitial(tab: Tab) {
-    if (isStartUrl(tab.url)) return <Home aria-hidden="true" />;
-    try { return new URL(tab.url).hostname.replace(/^www\./, '').charAt(0).toUpperCase() || null; } catch { return tabLabel(tab).charAt(0).toUpperCase(); }
+  function openTabMenu(tab: Tab, rect: DOMRect, inSidebar: boolean) {
+    if (tabMenuId === tab.id) { setTabMenuId(null); setTabMenuPos(null); return; }
+    setTabMenuPos({x: inSidebar ? rect.right + 6 * UI_SCALE : Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - 206 * UI_SCALE))), y: inSidebar ? rect.top : rect.bottom + 6 * UI_SCALE});
+    setTabMenuId(tab.id);
+    setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
   }
-  function tabs(inSidebar = false) {
-    return <nav className={inSidebar ? 'vertical tabs' : 'tabs'} aria-label="Tabs"
-      // The strip hides its scrollbar, so a vertical wheel scrolls it sideways.
-      onWheel={inSidebar ? undefined : event => { if (!event.ctrlKey && !event.deltaX) event.currentTarget.scrollLeft += event.deltaY; }}
-      onKeyDown={event => {
-      // Arrow keys move between tabs (Up/Down in the sidebar, Left/Right in the strip).
-      const step = ({ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1} as Record<string, number>)[event.key];
-      if (!step || (inSidebar ? event.key.startsWith('ArrowL') || event.key.startsWith('ArrowR') : event.key === 'ArrowUp' || event.key === 'ArrowDown')) return;
-      const items = [...event.currentTarget.querySelectorAll<HTMLElement>('.tab > button:first-child')];
-      const index = items.indexOf(document.activeElement as HTMLElement);
-      if (index < 0) return;
-      event.preventDefault();
-      items[(index + step + items.length) % items.length]?.focus();
-    }}>
-      {orderedTabs.map(tab =>
-        <Glass className="tab" key={tab.id} data-selected={tab.id === active.id} data-pinned={tab.pinned ? 'true' : 'false'}
-          data-split={tab.id === browser.splitId ? 'true' : 'false'} data-frozen={tab.frozen ? 'true' : undefined}
-          data-drop={dropTab === tab.id ? 'true' : undefined}
-          draggable={native && browser.tabs.length > 1}
-          onDragStart={event => { dragTab.current = tab.id; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/x-browsella-tab', String(tab.id)); }}
-          onDragEnd={() => { dragTab.current = null; setDropTab(null); }}
-          onDragOver={event => {
-            // Reorder only within the same group (pinned tabs stay first).
-            const from = browser.tabs.find(t => t.id === dragTab.current);
-            if (!from || from.id === tab.id || !!from.pinned !== !!tab.pinned) return;
-            event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTab(tab.id);
-          }}
-          onDragLeave={() => setDropTab(value => value === tab.id ? null : value)}
-          onDrop={event => {
-            event.preventDefault(); setDropTab(null);
-            const id = dragTab.current; dragTab.current = null;
-            const to = browser.tabs.findIndex(t => t.id === tab.id);
-            if (id != null && id !== tab.id && to >= 0) bridge.dispatch({type: 'moveTab', id, to});
-          }}
-          onAuxClick={event => {
-            if (event.button !== 1) return;
-            event.preventDefault();
-            if (tab.id === active.id) navigate(() => bridge.dispatch({type: 'close', id: tab.id})); else bridge.dispatch({type: 'close', id: tab.id});
-          }}
-          onContextMenu={event => {
-            event.preventDefault();
-            if (tabMenuId === tab.id) { setTabMenuId(null); setTabMenuPos(null); return; }
-            const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-            setTabMenuPos({x: inSidebar ? rect.right + 6 * UI_SCALE : Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - 206 * UI_SCALE))), y: inSidebar ? rect.top : rect.bottom + 6 * UI_SCALE});
-            setTabMenuId(tab.id);
-            setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
-          }}>
-          <button aria-current={tab.id === active.id ? 'page' : undefined} data-tab-id={tab.id} title={`${tabLabel(tab)} — ${tab.url}${tab.crashed ? ' — stopped working' : tab.failedUrl ? ' — failed to load' : ''}${tab.frozen ? ' — frozen to save resources' : ''}`}
-            onClick={() => { setTabMenuId(null); navigate(() => bridge.dispatch({type: 'activate', id: tab.id})); }}>
-            {tab.loading ? <span className="tab-spinner" aria-hidden="true" />
-              : tab.failedUrl || tab.crashed ? <span className="tab-failed" aria-hidden="true">!</span>
-              : tab.favicon ? <img className="tab-favicon" src={tab.favicon} alt="" /> : <span className="tab-slot tab-letter" aria-hidden="true">{tabInitial(tab)}</span>}<span className="tab-label">{tabLabel(tab)}</span>
-          </button>
-          {tab.muted && <button type="button" className="tab-pin muted" aria-label={`Unmute ${tabLabel(tab)}`}
-            title={`Unmute ${tabLabel(tab)}`} onClick={() => bridge.dispatch({type: 'setMuted', id: tab.id, muted: false})}>
-            <VolumeX aria-hidden="true" />
-          </button>}
-          {tab.pinned && <button type="button" className="tab-pin pinned" aria-label={`Unpin ${tabLabel(tab)}`}
-            title={`Unpin ${tabLabel(tab)}`}
-            onClick={() => pinTab(tab)}>
-            <Pin aria-hidden="true" />
-          </button>}
-          <button type="button" className="tab-close" aria-label={`Close ${tabLabel(tab)}`}
-            title={`Close ${tabLabel(tab)}`} onClick={() => { setTabMenuId(null); if (tab.id === active.id) navigate(() => bridge.dispatch({type: 'close', id: tab.id})); else bridge.dispatch({type: 'close', id: tab.id}); }}>
-            <X aria-hidden="true" />
-          </button>
-        </Glass>
-      )}
-    </nav>;
-  }
+  const tabs = (inSidebar = false) => <TabStrip inSidebar={inSidebar} tabs={orderedTabs} allTabs={browser.tabs} activeId={active.id}
+    splitId={browser.splitId} native={native} bridge={bridge} navigate={navigate} pinTab={pinTab}
+    onMenu={(tab, rect) => openTabMenu(tab, rect, inSidebar)} closeMenu={() => setTabMenuId(null)} />;
 
   function setSettingsOpen(open: boolean) {
     setSettings(open);
@@ -1212,9 +1131,6 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     setSettings(false);
     setShowHistory(false); setShowDownloads(false); setShowBookmarks(false);
     setShowExtensions(false); setShowMore(false);
-    setPageQuery('');
-    setSelectedHistory([]);
-    setEditingBookmark(null);
     setFullPage(page);
   }
   function closeTabMenu(returnFocus = false) {
@@ -1584,166 +1500,6 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         </ul> : <p className="page-empty">No extensions installed yet. Browse the Chrome Web Store above, or paste an unpacked extension path.</p>}
         <p className="settings-note ext-storage-note">Extensions are stored in <code>{browser.extensionsDir ?? 'profile/extensions'}</code> and loaded on launch.</p>
       </section>
-  }
-
-  function fullPageContent() {
-    if (fullPage === 'extensions') return extensionsSection(false);
-    if (fullPage === 'history') {
-      const query = pageQuery.trim().toLowerCase();
-      const visits = (browser.history ?? []).filter(visit =>
-        !query || visit.url.toLowerCase().includes(query) || (visit.title ?? '').toLowerCase().includes(query));
-      const dayLabel = (at?: number) => {
-        if (!at) return 'Older';
-        const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-        const date = new Date(at * 1000);
-        if (sameDay(date, new Date())) return 'Today';
-        if (sameDay(date, new Date(Date.now() - 86400000))) return 'Yesterday';
-        return date.toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'});
-      };
-      const groups: {label: string; items: typeof visits}[] = [];
-      for (const visit of visits) {
-        const label = dayLabel(visit.at);
-        const group = groups.find(g => g.label === label);
-        if (group) group.items.push(visit); else groups.push({label, items: [visit]});
-      }
-      const toggleSelected = (url: string, checked: boolean) =>
-        setSelectedHistory(selected => checked ? [...selected, url] : selected.filter(u => u !== url));
-      return <>
-        <div className="page-toolbar">
-          <input className="page-search" aria-label="Search history" placeholder="Search history"
-            value={pageQuery} onChange={event => { setPageQuery(event.target.value); setSelectedHistory([]); }}
-            onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setPageQuery(''); setSelectedHistory([]); event.currentTarget.blur(); } }} />
-          <Button size="sm" disabled={!browser.history?.length}
-            {...confirmAction('history-clear-all', 'Clear all', () => bridge.dispatch({type: 'clearHistory'}))} />
-        </div>
-        {visits.length === 0 ? <p className="page-empty">{browser.history?.length ? 'No matches.' : 'No browsing history yet.'}</p>
-          : groups.map(group => <div key={group.label}>
-            <h2 className="page-group-title">{group.label}</h2>
-            {group.items.map(visit => <div key={visit.url} className="page-row" data-selected={selectedHistory.includes(visit.url) || undefined}>
-              <input type="checkbox" aria-label={`Select ${visit.title || visit.url}`} checked={selectedHistory.includes(visit.url)}
-                onChange={event => toggleSelected(visit.url, event.target.checked)} />
-              <button type="button" className="page-row-main" title={visit.url}
-                onClick={() => { setFullPage(null); navigate(() => bridge.dispatch({type: 'navigate', input: visit.url})); }}>
-                <span className="page-row-title">{visit.title || visit.url}</span>
-                <span className="page-row-url rtl">{visit.url}</span>
-              </button>
-              <span className="page-count" title={(visit.count ?? 1) > 1 ? `Visited ${visit.count} times` : undefined}>{(visit.count ?? 1) > 1 ? `${visit.count}×` : ''}</span>
-              <button type="button" className={armedDelete === `hist:${visit.url}` ? 'dl-copy armed' : 'dl-copy'}
-                aria-label={armedDelete === `hist:${visit.url}` ? `Click again to delete ${visit.title || visit.url}` : `Delete ${visit.title || visit.url} from history`}
-                title={armedDelete === `hist:${visit.url}` ? 'Click again to delete' : 'Delete'}
-                onClick={() => armDelete(`hist:${visit.url}`, () => bridge.dispatch({type: 'deleteHistory', urls: [visit.url]}))}><X aria-hidden="true" /></button>
-            </div>)}
-          </div>)}
-        {selectedHistory.length > 0 && <div className="page-footer-bar" role="status">
-          <span>{selectedHistory.length} selected</span>
-          <Button size="sm" {...confirmAction('history-delete-selected', 'Delete selected', () => {
-            bridge.dispatch({type: 'deleteHistory', urls: selectedHistory});
-            setSelectedHistory([]);
-          }, `Delete ${selectedHistory.length}?`)} />
-          <Button size="sm" onClick={() => setSelectedHistory([])}>Cancel</Button>
-        </div>}
-      </>;
-    }
-    if (fullPage === 'downloads') {
-      return <>
-        <div className="page-toolbar">
-          <span className="page-toolbar-note">{browser.downloads?.length ? `${browser.downloads.length} download${browser.downloads.length === 1 ? '' : 's'}` : ''}</span>
-          <Button size="sm" disabled={!browser.downloads?.length}
-            {...confirmAction('downloads-clear-all', 'Clear all', () => bridge.dispatch({type: 'clearDownloads'}))} />
-        </div>
-        {!browser.downloads?.length ? <p className="page-empty downloads-empty"><Download size={28} className="page-empty-icon" aria-hidden="true" />No downloads yet — files you download will appear here.</p>
-          : browser.downloads.map(item => <div key={item.id} className="page-row">
-            <span className="page-row-main" title={item.url ?? item.name}>
-              <span className="page-row-title">{item.name}</span>
-              <span className={`dl-progress${item.state === 'downloading' ? '' : ' hidden-slot'}`} role="progressbar"
-                aria-hidden={item.state !== 'downloading' ? true : undefined}
-                aria-valuenow={item.state === 'downloading' && item.percent >= 0 ? item.percent : undefined} aria-valuemin={0} aria-valuemax={100}>
-                <span className={`dl-progress-fill${item.state === 'downloading' && item.percent < 0 ? ' indeterminate' : ''}`}
-                  style={{width: item.state === 'downloading' && item.percent >= 0 ? `${item.percent}%` : '40%'}} />
-              </span>
-              <span className="page-row-url dl-url-line">
-                <span className={`dl-state${item.state === 'failed' ? ' dl-state-failed' : ''}${item.state === 'cancelled' ? ' dl-state-cancelled' : ''}`}>{dlStateLabel(item.state, item.percent)}</span>
-                <span className="dl-url-suffix">{item.url ? ` · ${item.url}` : ''}</span>
-              </span>
-            </span>
-            <span className="page-row-actions">
-              {(item.state === 'downloading' || item.state === 'pending' || item.state === 'paused') && <Button size="sm"
-                onClick={() => bridge.dispatch({type: 'resolveDownload', id: item.id, allow: false})}>Cancel</Button>}
-              {item.state === 'downloading' && <Button size="sm"
-                onClick={() => bridge.dispatch({type: 'pauseDownload', id: item.id})}>Pause</Button>}
-              {item.state === 'paused' && <Button size="sm"
-                onClick={() => bridge.dispatch({type: 'resumeDownload', id: item.id})}>Resume</Button>}
-              {(item.state === 'cancelled' || item.state === 'failed') && item.url && <Button size="sm"
-                onClick={() => bridge.dispatch({type: 'retryDownload', url: item.url!})}>Retry</Button>}
-              {item.state === 'complete' && item.hasPath && <>
-                <Button size="sm" onClick={() => bridge.dispatch({type: 'openDownload', id: item.id})}>
-                  {item.isPdf ? 'Open PDF' : 'Open'}
-                </Button>
-                <button type="button" className="dl-copy" aria-label={`Show ${item.name} in folder`} title="Show in folder"
-                  onClick={() => bridge.dispatch({type: 'revealDownload', id: item.id})}><FolderOpen aria-hidden="true" /></button>
-              </>}
-              {item.url && <button type="button" className="dl-copy" aria-label={`Copy link for ${item.name}`} title="Copy link"
-                onClick={() => void copyText(item.url!)}><Copy aria-hidden="true" /></button>}
-            </span>
-          </div>)}
-      </>;
-    }
-    // bookmarks
-    const query = pageQuery.trim().toLowerCase();
-    const bookmarks = (browser.bookmarks ?? []).filter(item =>
-      !query || item.url.toLowerCase().includes(query) || item.title.toLowerCase().includes(query));
-    return <>
-      <div className="page-toolbar">
-        <input className="page-search" aria-label="Search bookmarks" placeholder="Search bookmarks"
-          value={pageQuery} onChange={event => setPageQuery(event.target.value)}
-          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setPageQuery(''); event.currentTarget.blur(); } }} />
-        {!isStartUrl(active.url) && <Button size="sm" onClick={toggleBookmarkActive}>
-          {isBookmarked ? 'Remove bookmark' : 'Bookmark page'}</Button>}
-      </div>
-      {bookmarks.length === 0 ? <p className="page-empty">{browser.bookmarks?.length ? 'No matches.' : 'No bookmarks yet — click the star in the address bar or press Ctrl+D.'}</p>
-        : bookmarks.map(item => <div key={item.url} className="page-row">
-          {editingBookmark === item.url ? <>
-            <span className="bookmark-edit-main">
-              <input className="bookmark-edit-input" aria-label="Bookmark title" value={bookmarkDraft}
-                onChange={event => setBookmarkDraft(event.target.value)} maxLength={200}
-                onKeyDown={event => {
-                  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditingBookmark(null); }
-                  else if (event.key === 'Enter') {
-                    event.preventDefault(); event.stopPropagation();
-                    const title = bookmarkDraft.trim();
-                    if (title) { bridge.dispatch({type: 'removeBookmark', url: item.url}); bridge.dispatch({type: 'toggleBookmark', url: item.url, title}); }
-                    setEditingBookmark(null);
-                  }
-                }} />
-              <span className="page-row-url">{item.url}</span>
-            </span>
-            <span className="page-row-actions bookmark-edit-actions">
-            <Button size="sm" onClick={() => {
-              const title = bookmarkDraft.trim();
-              if (title) {
-                bridge.dispatch({type: 'removeBookmark', url: item.url});
-                bridge.dispatch({type: 'toggleBookmark', url: item.url, title});
-              }
-              setEditingBookmark(null);
-            }}>Save</Button>
-            <Button size="sm" onClick={() => setEditingBookmark(null)}>Cancel</Button>
-            </span>
-          </> : <>
-            <button type="button" className="page-row-main" title={item.title ? `${item.title} — ${item.url}` : item.url}
-              onClick={() => { setFullPage(null); navigate(() => bridge.dispatch({type: 'navigate', input: item.url})); }}>
-              <span className="page-row-title">{item.title || item.url}</span>
-              {item.title && <span className="page-row-url">{item.url}</span>}
-            </button>
-            <span className="page-row-actions bookmark-actions">
-              <Button size="sm" onClick={() => { setEditingBookmark(item.url); setBookmarkDraft(item.title); }}>Edit</Button>
-              <button type="button" className={armedDelete === `bm:${item.url}` ? 'dl-copy armed' : 'dl-copy'}
-                aria-label={armedDelete === `bm:${item.url}` ? `Click again to remove ${item.title}` : `Remove bookmark ${item.title}`}
-                title={armedDelete === `bm:${item.url}` ? 'Click again to remove' : 'Remove bookmark'}
-                onClick={() => armDelete(`bm:${item.url}`, () => bridge.dispatch({type: 'removeBookmark', url: item.url}))}><X aria-hidden="true" /></button>
-            </span>
-          </>}
-        </div>)}
-    </>;
   }
 
   // The scroll a nav click causes must not re-pick the section (near the end
@@ -2145,24 +1901,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
 
   return <div className={native ? 'browser native' : 'browser'} data-reduced={reduced} data-layout={layout} data-zen={zen} data-wallpaper={photoGlass ? 'true' : undefined} data-sidebar={sidebarMounted && !zen ? 'true' : undefined}>
     {zen && <button type="button" className="zen-exit" aria-label="Exit Zen mode" onClick={() => { setZen(false); localStorage.setItem('zen', 'false'); }}>Exit Zen</button>}
-    {sidebarMounted && !zen && !appMode && <aside className={`sidebar${sidebarOpening ? ' opening' : ''}${sidebarClosing ? ' closing' : ''}`} aria-label="Sidebar"
-      onAnimationEnd={event => {
-        if (event.target !== event.currentTarget) return;
-        // Defer unmount by one frame so the final animation frame presents
-        // first (synchronous unmount in the handler flashed at the end).
-        if (sidebarClosing) requestAnimationFrame(() => {
-          if (!document.querySelector('.sidebar.closing')) return;
-          setSidebarMounted(false); setSidebarClosing(false);
-        });
-      }}>
-      {photoGlass && wallStrip(true)}
-      <div className="sidebar-head">
-        <span className="sidebar-label" aria-hidden="true">Tabs</span>
-        <span className="sidebar-count" aria-hidden="true">{orderedTabs.length}</span>
-        <button type="button" className="sidebar-add sidebar-newtab" aria-label="New tab" title="New tab" onClick={newTab}><Plus aria-hidden="true" /></button>
-      </div>
-      {tabs(true)}
-    </aside>}
+    {sidebarMounted && !zen && !appMode && <Sidebar opening={sidebarOpening} closing={sidebarClosing} count={orderedTabs.length} newTab={newTab}
+      onClosed={() => { setSidebarMounted(false); setSidebarClosing(false); }} backdrop={photoGlass && wallStrip(true)}>{tabs(true)}</Sidebar>}
     <div className="main-col">
     <header className="chrome">
       {photoGlass && wallStrip()}
@@ -2242,7 +1982,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             <Input ref={address} className="address-field" type="text" size={appearance.ui.omniboxHeight <= 33 ? 'md' : 'lg'} clearable={false}
               value={editText}
               onValueChange={value => { addressTyped.current = true; setEditText(value); setOmniQuery(value); setOmniOpen(true); setOmniIndex(-1); captureOmniRect(); }}
-              icon={isStartUrl(active.url) ? <Search aria-hidden="true" />
+              // No site badge for an address whose page has not arrived.
+              icon={isStartUrl(active.url) || active.pendingUrl ? <Search aria-hidden="true" />
                 : <button type="button" className={`site-shield${active.url.startsWith('http://') ? ' http' : ''}`} aria-label="Site information"
                     aria-expanded={showSiteInfo} aria-controls="popover-siteinfo"
                     title={`${active.url} · ${browser.blockedRequests ?? 0} ${(browser.blockedRequests ?? 0) === 1 ? 'request' : 'requests'} blocked`}
@@ -2781,23 +2522,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <ul>{browser.downloads?.map(item => <li key={item.id}>
           <span title={item.url ? `${item.name} — ${item.url}` : item.name}>{item.name}</span>
           <span className={`dl-state${item.state === 'failed' ? ' dl-state-failed' : ''}`}>{dlStateLabel(item.state, item.percent)}</span>
-          {(item.state === 'downloading' || item.state === 'pending' || item.state === 'paused') && <Button size="sm"
-            onClick={() => bridge.dispatch({type: 'resolveDownload', id: item.id, allow: false})}>Cancel</Button>}
-          {item.state === 'downloading' && <Button size="sm"
-            onClick={() => bridge.dispatch({type: 'pauseDownload', id: item.id})}>Pause</Button>}
-          {item.state === 'paused' && <Button size="sm"
-            onClick={() => bridge.dispatch({type: 'resumeDownload', id: item.id})}>Resume</Button>}
-          {(item.state === 'cancelled' || item.state === 'failed') && item.url && <Button size="sm"
-            onClick={() => bridge.dispatch({type: 'retryDownload', url: item.url!})}>Retry</Button>}
-          {item.state === 'complete' && item.hasPath && <>
-            <Button size="sm" onClick={() => bridge.dispatch({type: 'openDownload', id: item.id})}>
-              {item.isPdf ? 'Open PDF' : 'Open'}
-            </Button>
-            <button type="button" className="dl-copy" aria-label={`Show ${item.name} in folder`} title="Show in folder"
-              onClick={() => bridge.dispatch({type: 'revealDownload', id: item.id})}><FolderOpen aria-hidden="true" /></button>
-          </>}
-          {item.url && <button type="button" className="dl-copy" aria-label={`Copy link for ${item.name}`} title="Copy link"
-            onClick={() => void copyText(item.url!)}><Copy aria-hidden="true" /></button>}
+          <DownloadActions item={item} bridge={bridge} copy={copyText} />
         </li>)}</ul>
       </Glass>}
     </header>
@@ -2821,7 +2546,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             }}>Chrome Web Store</Button>
           </div>}
         </div>
-        {fullPageContent()}
+        {fullPage === 'extensions' ? extensionsSection(false) : <LibraryPage key={fullPage} page={fullPage} browser={browser} bridge={bridge}
+          open={url => { setFullPage(null); navigate(() => bridge.dispatch({type: 'navigate', input: url})); }} copy={copyText}
+          confirmAction={confirmAction} armedDelete={armedDelete} armDelete={armDelete}
+          isBookmarked={isBookmarked} onToggleBookmark={isStartUrl(active.url) ? undefined : toggleBookmarkActive} />}
       </main> : settings ? <main className="settings-page v2" aria-label="Settings">
           <div className="settings-header">
             <div className="settings-title">
