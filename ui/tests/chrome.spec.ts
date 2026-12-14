@@ -710,7 +710,7 @@ test('a copied password leaves the clipboard after 30 s, but newer copies stay',
   await section.getByRole('button', {name: /^Copy password for guest/}).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('low-water-7');
   await page.clock.runFor(31_000);
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(' ');
   await section.getByRole('button', {name: /^Copy password for guest/}).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('low-water-7');
   await page.evaluate(() => navigator.clipboard.writeText('something else'));

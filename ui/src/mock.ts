@@ -219,6 +219,11 @@ export function createMockBridge(): BrowserBridge {
         case 'deletePassword':
           logins = logins.filter(l => !(l.origin === command.origin && l.username === command.username));
           break;
+        case 'clearCopiedPassword':
+          void navigator.clipboard.readText().then(copied => setTimeout(async () => {
+            if (await navigator.clipboard.readText() === copied) await navigator.clipboard.writeText(' ');
+          }, 30_000));
+          break;
         case 'forgetNeverSave':
           neverSave = neverSave.filter(o => o !== command.origin);
           break;

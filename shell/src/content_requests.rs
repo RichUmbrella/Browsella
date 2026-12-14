@@ -1074,6 +1074,7 @@ wrap_load_handler! {
                     super::defer(super::Pending::PageBase(browser.identifier(), start));
                     super::clear_favicon(browser.identifier());
                     clear_error(browser.identifier());
+                    dismiss(browser.identifier()); // the page that asked is gone, even when the next is on the same site
                     if super::reader_view::open_tab() == Some(browser.identifier()) {
                         super::reader_view::close();
                     }

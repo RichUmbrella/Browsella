@@ -199,6 +199,8 @@ export type BrowserCommand =
   | { type: 'closeExtensionPopup' | 'cancelExtensionInstall' | 'dismissExtensionInstall' | 'restart' }
   | { type: 'removeWebApp'; slug: string }
   | { type: 'getPasswords' }
+  /** A password was just copied: it leaves the clipboard after 30 s, unless something else was copied since. */
+  | { type: 'clearCopiedPassword' }
   | { type: 'reopenVault'; fresh: boolean }
   | { type: 'fillLogin'; origin: string; username: string }
   | { type: 'setSitePermission'; kind: SitePermissionKind; decision: 'allow' | 'deny' | null }

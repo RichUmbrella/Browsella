@@ -774,13 +774,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     document.execCommand('copy');
     ta.remove();
   }
-  /** A copied password leaves the clipboard after 30 s, unless something else was copied since. */
   async function copySecret(text: string) {
     await copyText(text);
-    setTimeout(async () => {
-      try { if (await navigator.clipboard.readText() === text) await navigator.clipboard.writeText(''); }
-      catch { /* shortcut: can't read the clipboard here, so it's left alone rather than risk wiping something newer */ }
-    }, 30_000);
+    bridge.dispatch({type: 'clearCopiedPassword'});
   }
   function toggleSidebar() {
     setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false);

@@ -8,6 +8,7 @@ mod popover;
 mod tabs;
 mod groups;
 mod vault;
+mod clipboard;
 mod pip;
 mod tab_preview;
 mod perf;
@@ -1715,6 +1716,8 @@ enum Command {
     /// A login typed in Settings: `site` as typed (a host or address).
     AddPassword { site: String, username: String, password: String },
     ForgetNeverSave { origin: String },
+    /// A password was just copied: take it off the clipboard later.
+    ClearCopiedPassword,
     /// The large parts of the state (see `lists_rev`).
     Lists,
     SetSitePermission { kind: String, decision: Option<String> },
@@ -2107,8 +2110,17 @@ fn view(url: &str, mut client: Client, style: RuntimeStyle, toolbar: ChromeToolb
     }
 }
 
+/// Runs a script in the toolbar's page.
+fn run_in_toolbar(script: &str) {
+    let frame = SHELL.with_borrow(|slot| slot.as_ref()?.chrome.browser()?.main_frame());
+    if let Some(frame) = frame { frame.execute_java_script(Some(&script.into()), Some(&CHROME.into()), 0); }
+}
+
 fn chrome_view(url: &str, mut client: Client) -> BrowserView {
-    let settings = BrowserSettings { background_color: 0, ..Default::default() };
+    // Our toolbar alone may write to the clipboard without focus or a click: it clears copied passwords later.
+    // Extension pop-ups come through here too and must not.
+    let clipboard = if url == CHROME { cef::State::ENABLED } else { cef::State::DEFAULT };
+    let settings = BrowserSettings { background_color: 0, javascript_access_clipboard: clipboard, ..Default::default() };
     let view = browser_view_create(Some(&mut client), Some(&url.into()), Some(&settings),
         None, None, Some(&mut ViewStyle::new(RuntimeStyle::ALLOY, ChromeToolbarType::NONE)))
         .expect("create chrome browser view");
@@ -3363,6 +3375,7 @@ impl Shell {
                 vault::reopen(self.session_path.as_ref()?.parent()?.to_path_buf(), fresh);
                 return Some(self.password_list());
             }
+            Command::ClearCopiedPassword => clipboard::clear_later(),
             Command::GetPasswords => return Some(self.password_list()),
             Command::RevealPassword { origin, username } => return self.reveal_password(&origin, &username),
             Command::TabPreview { id } => return Some(serde_json::json!({"image": tab_preview::picture(id)}).to_string()),
