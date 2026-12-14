@@ -71,6 +71,16 @@ impl Shell {
         }
     }
 
+    /// Nothing drawn yet where the card goes (a tab restored straight into a login): Chromium's dark window, not the white blank page.
+    pub(super) fn composite_unpainted(&self) -> bool {
+        let key = self.popover_rect.get();
+        let blank = browser_host_get_browser_by_identifier(asks::ACTIVE_TAB.load(Ordering::Relaxed)).and_then(|browser| browser.main_frame())
+            .is_some_and(|frame| CefString::from(&frame.url()).to_string().is_empty());
+        if key < 0 || !blank { return false; } // a loaded page has its own colours
+        let (x, y, w, h) = unpack_rect(key);
+        self.corner_colors_at([(x, y), (x + w, y), (x, y + h), (x + w, y + h)]).iter().any(|colour| colour != "#ffffff")
+    }
+
     /// True while a corner square of the new card still reads exactly the
     /// old card's pixels: the composite has not presented the hide yet.
     pub(super) fn composite_shows_ghost(&self) -> bool {

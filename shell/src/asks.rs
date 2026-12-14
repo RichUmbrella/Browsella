@@ -168,8 +168,7 @@ wrap_task! {
         fn execute(&self) {
             // Like Chromium: a page can't make another site's login appear over it.
             if !self.proxy && !super::content_requests::going_to(self.browser.identifier(), &self.origin) { self.login.cancel(); return; }
-            // http:// stays in the name, so the card can say the connection isn't secure.
-            let site = if self.proxy { self.host.clone() } else if self.origin.starts_with("http://") { self.origin.trim_end_matches('/').to_owned() } else { site(&self.origin) };
+            let site = if self.proxy { self.host.clone() } else { login_site(&self.origin) };
             ask(&self.browser, json!({"type": "signIn", "site": site, "realm": self.realm, "proxy": self.proxy}), Reply::SignIn(self.login.clone()));
         }
     }
@@ -286,6 +285,12 @@ fn site(url: &str) -> String {
     }).unwrap_or_else(|| "This page".into())
 }
 
+/// The site of a login, without the page's path (CEF sends the whole address). http:// stays in the
+/// name, so the card can say the connection isn't secure.
+fn login_site(url: &str) -> String {
+    if url.starts_with("http://") { format!("http://{}", site(url)) } else { site(url) }
+}
+
 wrap_jsdialog_handler! {
     pub struct PageDialogs;
     impl JsdialogHandler {
@@ -341,6 +346,8 @@ mod tests {
         assert_eq!(super::anchor("ask:7"), None);
         assert_eq!(super::anchor("tabmenu:7:1:2"), None);
         assert_eq!(super::site("https://example.com:8443/a?b"), "example.com:8443");
+        assert_eq!(super::login_site("http://example.com:81/bank.com?x"), "http://example.com:81");
+        assert_eq!(super::login_site("https://u@example.com/bank.com"), "example.com");
         assert_eq!(super::site("chrome-extension://abcdef/popup.html"), "This extension");
     }
 }

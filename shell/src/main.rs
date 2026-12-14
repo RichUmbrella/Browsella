@@ -1860,7 +1860,7 @@ wrap_task! {
                     // the hide (seen >80 ms on a GPU desktop); its pixels
                     // sampled as corners were the squares around fast-
                     // reopened popovers. Wait until it is really gone.
-                    if self.attempt < 12 && shell.composite_shows_ghost() {
+                    if self.attempt < 12 && shell.composite_shows_ghost() || self.attempt < 40 && shell.composite_unpainted() {
                         shell.popover_sample_pending.set(true);
                         post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.generation, self.attempt + 1)), 25);
                         return;
@@ -2421,7 +2421,15 @@ impl Shell {
     fn refocus(&self) {
         // Cards hold the keyboard themselves, except suggestions: the address bar keeps it.
         let card = self.popover_shown.get() && !self.popover_quiet.get() && !self.popover_kind.as_deref().is_some_and(passive_popover);
-        if self.ext_popup.is_some() || card || self.window.is_active() == 0 { return; }
+        if self.ext_popup.is_some() || self.window.is_active() == 0 { return; }
+        if card {
+            // A tab shown again under a dialog took the keyboard from it.
+            if let Some(view) = self.popover.as_ref().filter(|_| !self.chrome_focus && self.popover_kind.as_ref().is_some_and(|kind| kind.starts_with("ask:"))) {
+                view.request_focus();
+                if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
+            }
+            return;
+        }
         // A sign-in pop-up keeps it.
         let popup = POPUP_ADDRESSES.with(|cell| cell.try_borrow().ok()?.iter().find(|e| e.page.is_some() && View::from(&e.popup).has_focus() != 0).map(|e| e.popup.clone()));
         if let Some(popup) = popup {
@@ -2705,6 +2713,7 @@ impl Shell {
             }
             Command::Stop => {
                 active.stop_load();
+                if asks::signing_in() && asks::page() == Some(active.identifier()) { let _ = self.set_popover(None); }
             }
             Command::ResolvePermission { id, allow } => self.askers().iter().find_map(|page| content_requests::resolve_permission(page, &id, allow)).map(|()| {
                 // The page gets the keyboard back (`GivePermission`): a relayout must not return it to the toolbar.
@@ -2912,7 +2921,7 @@ impl Shell {
                 // The toolbar also sends this for the tab on screen, to give the page the keyboard (closing Find).
                 let same = find(id)? == self.active;
                 self.active = find(id)?; self.tabs_dirty.set(true); self.remember_tab(id); self.show_active();
-                if same && !self.chrome_focus && self.window.is_active() != 0 && HEADER_HEIGHT.load(Ordering::Relaxed) < self.window.size().height { self.give_keyboard(false); }
+                if same && !self.chrome_focus && self.window.is_active() != 0 && HEADER_HEIGHT.load(Ordering::Relaxed) < self.window.size().height { self.refocus(); }
             }
             Command::Close { id } => {
                 leave::close_tab(&self.tabs[find(id)?].browser()?);
@@ -4206,7 +4215,10 @@ wrap_window_delegate! {
                     shell.startup_link = Some((shell.tabs[0].clone(), url.clone()));
                 } else {
                     if restores && index != active && index < restored.map_or(0, |s| s.saved_tab_urls.len()) { shell.add_sleeping_tab(url, style, toolbar); }
-                    else { shell.add_tab(url, style, toolbar); }
+                    else {
+                        shell.add_tab(url, style, toolbar);
+                        if let Some(browser) = shell.tabs.last().filter(|_| restores).and_then(|tab| tab.browser()) { opening_url(browser.identifier(), url); }
+                    }
                 }
             }
             for &i in restored_pins {

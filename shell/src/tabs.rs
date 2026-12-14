@@ -27,6 +27,10 @@ fn same_page(a: &str, b: &str) -> bool {
 /// The user sent this tab to `url`; the address bar shows it at once.
 pub(super) fn typed_url(id: i32, url: &str) { await_url(id, Await::Typed, url); }
 
+/// The restored tab on screen already loads `url`: kept until its page arrives, or quitting
+/// while it waits (for a login, say) would lose the tab.
+pub(super) fn opening_url(id: i32, url: &str) { await_url(id, Await::Waking, url); }
+
 /// A page arrived, or the load was given up.
 pub(crate) fn url_arrived(id: i32) {
     AWAITED.with_borrow_mut(|all| { if all.get(&id).is_some_and(|(kind, ..)| *kind != Await::Asleep) { all.remove(&id); } });
