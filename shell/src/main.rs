@@ -205,6 +205,11 @@ fn popup_address(url: &str, room: f64) -> String {
     format!("{prefix}…{}", &site[start..])
 }
 
+/// The tab that opened pop-up card `id`.
+pub(crate) fn popup_opener(id: i32) -> Option<i32> {
+    POPUP_ADDRESSES.with(|cell| cell.try_borrow().ok()?.iter().find(|e| e.popup.browser().is_some_and(|b| b.identifier() == id)).map(|e| e.opener))
+}
+
 /// True for a browser in a pop-up window rather than a tab.
 fn is_popup(id: i32) -> bool {
     POPUP_ADDRESSES.with_borrow(|all| all.iter().any(|entry| entry.popup.browser().is_some_and(|b| b.identifier() == id)))

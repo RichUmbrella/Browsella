@@ -43,7 +43,12 @@ wrap_task! {
 
 fn give(reply: Reply, answer: Option<Answer>) { post_task(ThreadId::UI, Some(&mut Give::new(reply, answer))); }
 
-fn on_screen(browser: &Browser) -> bool { browser.identifier() == ACTIVE_TAB.load(Ordering::Relaxed) }
+/// The tab on screen when `browser` is it, or one of the pop-up cards it opened.
+fn owner(browser: &Browser) -> Option<i32> {
+    let id = browser.identifier();
+    let tab = if id == ACTIVE_TAB.load(Ordering::Relaxed) { id } else { super::popup_opener(id)? };
+    (tab == ACTIVE_TAB.load(Ordering::Relaxed)).then_some(tab)
+}
 
 fn show(tab: i32, mut card: Value, at: Option<(i32, i32)>, reply: Reply) {
     cancel();
@@ -105,9 +110,9 @@ wrap_jsdialog_handler! {
                        message_text: Option<&CefString>, default_prompt_text: Option<&CefString>,
                        callback: Option<&mut JsdialogCallback>, _suppress_message: Option<&mut i32>) -> i32 {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
-            if !on_screen(browser) { return 0; }
+            let Some(tab) = owner(browser) else { return 0 };
             let kind = if dialog_type == JsdialogType::ALERT { "alert" } else if dialog_type == JsdialogType::CONFIRM { "confirm" } else { "prompt" };
-            show(browser.identifier(), json!({"type": kind, "site": site(&clip(origin_url)), "text": clip(message_text), "value": clip(default_prompt_text)}),
+            show(tab, json!({"type": kind, "site": site(&clip(origin_url)), "text": clip(message_text), "value": clip(default_prompt_text)}),
                 None, Reply::Dialog(callback.clone()));
             1
         }
@@ -116,12 +121,12 @@ wrap_jsdialog_handler! {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
             // The window is already closing: `leave` asked before it started.
             if super::CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 { callback.cont(1, None); return 1; }
-            if !on_screen(browser) { return 0; }
-            show(browser.identifier(), json!({"type": if is_reload != 0 { "reload" } else { "leave" }}), None, Reply::Dialog(callback.clone()));
+            let Some(tab) = owner(browser) else { return 0 };
+            show(tab, json!({"type": if is_reload != 0 { "reload" } else { "leave" }}), None, Reply::Dialog(callback.clone()));
             1
         }
         fn on_reset_dialog_state(&self, browser: Option<&mut Browser>) {
-            if let Some(browser) = browser { defer(Pending::AskGone(browser.identifier())); }
+            if let Some(tab) = browser.and_then(|b| owner(b)) { defer(Pending::AskGone(tab)); }
         }
     }
 }
@@ -130,14 +135,14 @@ wrap_jsdialog_handler! {
 pub fn menu(browser: Option<&mut Browser>, params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>,
             callback: Option<&mut RunContextMenuCallback>) -> i32 {
     let (Some(browser), Some(params), Some(model), Some(callback)) = (browser, params, model, callback) else { return 0 };
-    if !on_screen(browser) { return 0; }
+    let Some(tab) = owner(browser) else { return 0 };
     let Some(view) = browser_view_get_for_browser(Some(browser)) else { return 0 };
     let Some((x, y)) = super::in_window(&View::from(&view), params.xcoord(), params.ycoord()) else { return 0 };
     let items: Vec<Value> = (0..model.count()).map(|at| {
         if model.type_at(at) == MenuItemType::SEPARATOR { return Value::Null; }
         json!({"id": model.command_id_at(at), "label": CefString::from(&model.label_at(at)).to_string(), "enabled": model.is_enabled_at(at) != 0})
     }).collect();
-    show(browser.identifier(), json!({"type": "menu", "items": items}), Some((x, y)), Reply::Menu(callback.clone()));
+    show(tab, json!({"type": "menu", "items": items}), Some((x, y)), Reply::Menu(callback.clone()));
     1
 }
 
