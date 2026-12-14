@@ -522,13 +522,13 @@ test('first-launch setup: steps, choices stick, skippable, not shown again', asy
   await page.goto('/?setup');
   const setup = page.getByRole('main', {name: 'Setup'});
   await expect(setup.getByRole('heading', {name: 'Look'})).toBeFocused();
-  await setup.getByRole('button', {name: 'Next'}).click();
+  await setup.getByRole('button', {name: 'Continue'}).click();
   await expect(setup.getByRole('heading', {name: 'Search'})).toBeFocused();
   await setup.getByRole('button', {name: /^Search engine:/}).click();
   await page.getByRole('listbox', {name: 'Search engine'}).getByRole('option', {name: 'DuckDuckGo'}).click();
-  await setup.getByRole('button', {name: 'Next'}).click();
+  await setup.getByRole('button', {name: 'Continue'}).click();
   await expect(setup.getByRole('heading', {name: 'Privacy'})).toBeVisible();
-  await setup.getByRole('button', {name: 'Start-up'}).click();
+  await setup.getByRole('button', {name: /Start-up$/}).click();
   await expect(setup.getByRole('heading', {name: 'Start-up'})).toBeFocused();
   await setup.getByRole('button', {name: 'Start browsing'}).click();
   await expect(setup).toHaveCount(0);
