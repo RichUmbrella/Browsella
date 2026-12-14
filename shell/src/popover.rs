@@ -265,7 +265,7 @@ impl Shell {
     /// the kind and mirrors the pressed state we echo back.
     pub(super) fn set_popover(&mut self, kind: Option<String>) -> Option<()> {
         // Nothing opens over a fullscreen video.
-        if kind.is_some() && self.page_fullscreen.get().is_some() { return None; }
+        if kind.is_some() && self.page_fullscreen.get().is_some() && !(asks::fullscreen_notice() && asks::kind() == kind) { return None; }
         if kind.as_ref().is_some_and(|name| !POPOVER_KINDS.contains(&name.as_str()) && tab_menu_anchor(name).is_none()
             && asks::kind().as_ref() != Some(name)) { return None; }
         // Never had the keyboard (the fill offer): the page may be typed in right now.

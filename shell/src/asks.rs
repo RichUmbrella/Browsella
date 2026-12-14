@@ -23,7 +23,14 @@ pub fn on_screen(id: i32) -> bool { id != -1 && [&ACTIVE_TAB, &SPLIT_TAB, &EXT_P
 enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, super::leave::Closing), SavePassword(super::session::StoredPassword),
     /// Offer to fill a sign-in page: (tab, origin, usernames saved for it).
     FillPassword(i32, String, Vec<String>),
-    Hung(UnresponsiveProcessCallback), Stuck(Browser) }
+    Hung(UnresponsiveProcessCallback), Stuck(Browser),
+    /// Open this address in another program.
+    External(String),
+    /// "Press Esc to leave full screen": nothing to answer.
+    Fullscreen }
+
+/// Cards that leave the keyboard in the page and give way to any other.
+fn passive(reply: &Reply) -> bool { matches!(reply, Reply::FillPassword(..) | Reply::Fullscreen) }
 
 #[derive(Clone, Default)]
 pub struct Answer { pub text: String, pub item: i32 }
@@ -62,6 +69,9 @@ wrap_task! {
                 },
                 // Closed by navigation, typing or another card: the page may offer again.
                 (Reply::FillPassword(..), None) => {}
+                // `external_scheme` made sure it starts with a plain scheme, so it can't be read as an option.
+                (Reply::External(url), Some(_)) => { super::spawn_detached(std::process::Command::new("xdg-open").arg(url)); }
+                (Reply::External(_), None) | (Reply::Fullscreen, _) => {}
             }
         }
     }
@@ -88,7 +98,7 @@ fn show(tab: i32, page: i32, mut card: Value, at: Option<(i32, i32)>, reply: Rep
 
 /// True while another page waits for an answer here: a second question would cancel the first, typed text and all.
 fn taken(browser: &Browser) -> bool {
-    ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| ask.page != browser.identifier() && !matches!(ask.reply, Reply::Menu(_) | Reply::FillPassword(..))))
+    ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| ask.page != browser.identifier() && !passive(&ask.reply) && !matches!(ask.reply, Reply::Menu(_))))
 }
 
 /// The page behind the last card, when that isn't the active tab: it gets the keyboard back.
@@ -121,7 +131,7 @@ pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| 
 /// `stored`: where a save goes (`vault::Store::label`), so the card doesn't promise more.
 pub fn save_password(tab: i32, site: &str, login: super::session::StoredPassword, stored: &str) {
     // Only the fill offer gives way to it.
-    if ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !matches!(ask.reply, Reply::FillPassword(..)))) || !on_screen(tab) { return; }
+    if open() || !on_screen(tab) { return; }
     show(tab, tab, json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored}), None, Reply::SavePassword(login));
 }
 /// "Sign in to this site?" on a sign-in page with saved logins. Usernames only; the password stays in the vault until a click.
@@ -149,7 +159,23 @@ pub fn stuck(browser: &Browser) {
     if let Some(tab) = owner(browser) { show(tab, browser.identifier(), json!({"type": "hung"}), None, Reply::Stuck(browser.clone())); }
 }
 /// A card the page waits for, or that waits for the user. The fill offer does neither.
-pub fn open() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !matches!(ask.reply, Reply::FillPassword(..)))) }
+pub fn open() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !passive(&ask.reply))) }
+/// The open card leaves the keyboard in the page.
+pub fn quiet() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| passive(&ask.reply))) }
+pub fn fullscreen_notice() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Fullscreen))) }
+
+/// Says which site filled the screen, and how to leave.
+pub fn fullscreen(tab: i32, site: &str) {
+    if open() || !on_screen(tab) { return; }
+    show(tab, tab, json!({"type": "fullscreen", "site": site}), None, Reply::Fullscreen);
+}
+
+/// "Open in Mail?" for a link another program handles. One question at a time: a page can't stack them.
+pub fn external(browser: &Browser, site: &str, url: String) {
+    if open() { return; }
+    let (Some(tab), Some(scheme)) = (owner(browser), super::content_requests::external_scheme(&url).map(str::to_ascii_lowercase)) else { return };
+    show(tab, browser.identifier(), json!({"type": "external", "site": site, "scheme": scheme}), None, Reply::External(url));
+}
 
 /// The same from Chromium, which reports it only for pages without a DevTools observer (pop-up cards).
 pub fn hung(browser: Option<&mut Browser>, callback: Option<&mut UnresponsiveProcessCallback>) -> i32 {

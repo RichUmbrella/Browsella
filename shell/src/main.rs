@@ -143,6 +143,9 @@ pub(crate) enum Pending {
     CloseTab(i32),
     /// Show "Leave this page?" for a tab.
     AskLeave(i32, leave::Closing),
+    /// A clicked link another program handles.
+    External(i32, String),
+    FullscreenNotice(i32),
     /// Every page agreed to the window closing, or one was just let go.
     CloseWindow(leave::Closing),
     /// A tab shows another address: the saved tabs are out of date.
@@ -353,6 +356,12 @@ fn place_popup_cards(window: &Window, raise: bool) {
         !all.is_empty()
     }));
     if placed { refresh_popup_addresses(|_| true); }
+}
+
+wrap_task! {
+    // Posted once the window has filled the screen: the card is placed on the page.
+    struct NoticeFullscreen { id: i32 }
+    impl Task { fn execute(&self) { defer(Pending::FullscreenNotice(self.id)); } }
 }
 
 wrap_task! {
@@ -579,7 +588,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 if shell.tab_focused() { shell.chrome_focus = false; }
                 if shell.set_popover(Some(kind)).is_none() { asks::cancel(); }
                 // The fill offer leaves the keyboard in the page: someone may be typing there already.
-                else if asks::filling().is_some() { shell.popover_quiet.set(true); }
+                else if asks::quiet() { shell.popover_quiet.set(true); }
             }
         }
         Pending::HalfFocused(id) => {
@@ -674,6 +683,19 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             if let Some(index) = shell.tab_index(id) {
                 let _ = shell.close_tab(index);
             }
+        }
+        Pending::External(id, url) => {
+            let Some(browser) = browser_host_get_browser_by_identifier(id) else { return };
+            let site = browser.main_frame().and_then(|frame| web_url(&CefString::from(&frame.url()).to_string()))
+                .and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default();
+            shell.leave_page_fullscreen();
+            asks::external(&browser, &site, url);
+        }
+        Pending::FullscreenNotice(id) => {
+            if shell.page_fullscreen.get().is_none_or(|(tab, _)| tab != id) { return; }
+            let site = shell.tab_index(id).and_then(|i| shell.tabs[i].browser()).and_then(|b| b.main_frame())
+                .and_then(|frame| web_url(&CefString::from(&frame.url()).to_string())).and_then(|url| url.host_str().map(str::to_owned));
+            if let Some(site) = site { asks::fullscreen(id, &site); }
         }
         Pending::AskLeave(leave::DOWNLOADS, closing) => {
             let Some(tab) = shell.tabs.get(shell.active).and_then(|tab| tab.browser()) else { return };
@@ -1327,6 +1349,7 @@ wrap_display_handler! {
             let (Some(browser), Some(frame), Some(url)) = (browser, frame, url) else { return };
             if frame.is_main() == 0 { return; }
             popup_went_to(browser.identifier(), &url.to_string());
+            content_requests::sound_for(browser);
             defer(Pending::TabsChanged); // in-page navigation has no load end
         }
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -3146,6 +3169,12 @@ impl Shell {
                 let origin = web_url(&url)?.origin().ascii_serialization();
                 let key = format!("{origin}|{kind}");
                 content_requests::set_chromium_permission(&active, &origin, &kind, decision.as_deref().map(|value| value == "allow"));
+                if kind == "sound" {
+                    for browser in self.tabs.iter().filter_map(|tab| tab.browser()) {
+                        let here = browser.main_frame().and_then(|frame| web_url(&CefString::from(&frame.url()).to_string()));
+                        if here.is_some_and(|url| url.origin().ascii_serialization() == origin) { content_requests::apply_sound(&browser, decision.as_deref() == Some("deny")); }
+                    }
+                }
                 match decision {
                     Some(value) => self.keep_permission(key, value),
                     None => { self.site_permissions.remove(&key); }

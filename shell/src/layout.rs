@@ -266,7 +266,7 @@ impl Shell {
                         .map(OverlayController::bounds).filter(|page| page.width > 0);
                     let (left, across) = page.map_or((0, win_w), |page| (page.x, page.width));
                     x = (left + (across - width) / 2).clamp(0, (win_w - width).max(0));
-                    y = (toolbar_bottom + 24).min((win_h - height).max(1));
+                    y = if asks::fullscreen_notice() { 24 } else { (toolbar_bottom + 24).min((win_h - height).max(1)) };
                 } else if let Some((px, py)) = self.popover_kind.as_deref().and_then(|kind| tab_menu_anchor(kind).or_else(|| asks::anchor(kind))) {
                     x = px.clamp(0, (win_w - width).max(0));
                     y = py.clamp(1, (win_h - height).max(1));

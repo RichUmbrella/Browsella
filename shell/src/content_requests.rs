@@ -43,6 +43,11 @@ pub fn permission_setting(kind: &str) -> Option<ContentSettingTypes> {
         "pointer" => ContentSettingTypes::POINTER_LOCK,
         "network" => ContentSettingTypes::LOCAL_NETWORK,
         "computer" => ContentSettingTypes::LOOPBACK_NETWORK,
+        // Set by hand, never asked for. `popup_allowed` and `apply_sound` enforce the last two in every kind of tab.
+        "cookies" => ContentSettingTypes::COOKIES,
+        "javascript" => ContentSettingTypes::JAVASCRIPT,
+        "popups" => ContentSettingTypes::POPUPS,
+        "sound" => ContentSettingTypes::SOUND,
         _ => return None,
     })
 }
@@ -67,6 +72,51 @@ fn remembered(origin: &str, kind: &str) -> Option<bool> {
         let answers: Vec<_> = kind.split(" and ").map(|kind| saved.get(&format!("{origin}|{kind}")).map(String::as_str)).collect();
         if answers.contains(&Some("deny")) { Some(false) } else { answers.iter().all(|a| *a == Some("allow")).then_some(true) }
     })
+}
+
+/// New windows and tabs a page opens: only on a click, unless the site may always (or never) open them.
+fn popup_allowed(opener: Option<&Browser>, gesture: bool, scripted: bool) -> bool {
+    match opener.and_then(browser_origin).and_then(|origin| remembered(&origin, "popups")) {
+        Some(true) => true,
+        Some(false) => gesture && !scripted,
+        None => gesture,
+    }
+}
+
+thread_local! {
+    /// Tabs muted by their site's setting, not by the user.
+    static SILENCED: RefCell<std::collections::BTreeSet<i32>> = const { RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// Mutes a tab while it shows a site whose sound is off.
+pub fn apply_sound(browser: &Browser, silent: bool) {
+    let (Some(host), id) = (browser.host(), browser.identifier()) else { return };
+    SILENCED.with_borrow_mut(|tabs| {
+        if silent && host.is_audio_muted() == 0 && tabs.insert(id) { host.set_audio_muted(1); }
+        else if !silent && tabs.remove(&id) { host.set_audio_muted(0); }
+    });
+}
+
+/// The same, from the saved setting for the page's site.
+pub fn sound_for(browser: &Browser) {
+    apply_sound(browser, browser_origin(browser).and_then(|origin| remembered(&origin, "sound")) == Some(false));
+}
+
+/// The scheme of an address another program opens (mailto:, tel:, zoommtg:), if it is safe to offer.
+pub fn external_scheme(url: &str) -> Option<&str> {
+    let (scheme, _) = url.split_once(':')?;
+    let plain = scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.len() <= 64
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    const OURS: [&str; 22] = ["http", "https", "ws", "wss", "about", "data", "blob", "file", "filesystem", "javascript", "vbscript", "view-source",
+        "browsella", "chrome", "chrome-extension", "chrome-untrusted", "devtools", "shell", "afp", "nfs", "disk", "disks"];
+    (plain && url.len() <= 8192 && !OURS.iter().any(|own| scheme.eq_ignore_ascii_case(own))).then_some(scheme)
+}
+
+/// A link for another program: never followed here, offered only after a click. True when `url` is one.
+fn offer_external(browser: Option<&Browser>, url: &str, gesture: bool) -> bool {
+    if external_scheme(url).is_none() { return false; }
+    if let Some(browser) = browser.filter(|_| gesture) { super::defer(super::Pending::External(browser.identifier(), url.to_owned())); }
+    true
 }
 
 /// Answers from memory, or puts the question to the user.
@@ -335,6 +385,8 @@ wrap_request_handler! {
 
         fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
                             request: Option<&mut Request>, gesture: i32, redirect: i32) -> i32 {
+            let url = request.as_ref().map(|request| CefString::from(&request.url()).to_string()).unwrap_or_default();
+            if offer_external(browser.as_deref(), &url, gesture != 0) { return 1; }
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
             if let Some(browser) = browser {
                 if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }
@@ -370,6 +422,7 @@ wrap_request_handler! {
                                target_url: Option<&CefString>, target_disposition: WindowOpenDisposition,
                                user_gesture: i32) -> i32 {
             if target_disposition == WindowOpenDisposition::CURRENT_TAB { return 0; }
+            if offer_external(browser.as_deref(), &target_url.map(|url| url.to_string()).unwrap_or_default(), user_gesture != 0) { return 1; }
             if let (Some(app), Some(url)) = (super::APP_IDENTITY.get(), target_url) {
                 let url = url.to_string();
                 if super::app_leaves_scope(&app.scope, "", &url, user_gesture != 0, false) && super::open_in_browser(&url) {
@@ -405,6 +458,8 @@ wrap_life_span_handler! {
                            _settings: Option<&mut BrowserSettings>,
                            _extra_info: Option<&mut Option<DictionaryValue>>,
                            _no_javascript_access: Option<&mut i32>) -> i32 {
+            if offer_external(_browser.as_deref(), &target_url.map(|url| url.to_string()).unwrap_or_default(), user_gesture != 0) { return 1; }
+            if !popup_allowed(_browser.as_deref(), user_gesture != 0, target_disposition == WindowOpenDisposition::NEW_POPUP) { return 1; }
             // App windows: a link opened in a new tab/window that leads out
             // of scope belongs in the browser. Scripted popups
             // (NEW_POPUP, e.g. sign-in windows) stay with the app.
@@ -1216,5 +1271,16 @@ wrap_task! {
     struct FrameCopy { frame: Frame }
     impl Task {
         fn execute(&self) { self.frame.copy(); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_other_programs_links_are_offered() {
+        for (url, scheme) in [("mailto:a@b.test", "mailto"), ("zoommtg://x/y", "zoommtg"), ("TEL:+1", "TEL")] { assert_eq!(external_scheme(url), Some(scheme)); }
+        for url in ["https://a.test/", "HTTP://a.test", "javascript:alert(1)", "file:///etc", "--help:x", "-x:y", "/a:b", "a b:c", "nothing", "data:,x"] { assert_eq!(external_scheme(url), None, "{url}"); }
     }
 }
