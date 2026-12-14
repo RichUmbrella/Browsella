@@ -20,7 +20,7 @@ means no code for it was found, not that it was tested and failed.
 | Page translation | Turned off on purpose (privacy); no replacement. |
 | Spell check | The page menu offers suggestions and Add to dictionary, but the engine's dictionary download is blocked with the other Google service hosts, so words are not checked yet. |
 | Account sync | None (by design: local-only browser). |
-| Multiple profiles | One profile, plus private windows and per-app profiles. |
+| Profile switcher | No profile menu. Separate profiles work as separate launchers (`--user-data-dir`): see [INSTALL.md](INSTALL.md#9-a-second-profile-optional). |
 | Cast / Chromecast | Not supported. |
 | Task manager, chrome:// pages | No equivalent of chrome://settings subpages or chrome://flags. The Performance page shows memory and CPU, and can end a tab's page process. |
 | Save page as / screenshot tool | No "Save page as…" or capture tool found. |

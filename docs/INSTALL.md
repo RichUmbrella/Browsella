@@ -129,6 +129,28 @@ Browsella writes the launcher (`browsella-app-<site>.desktop`) and icon
 itself. The app then appears in your menu and can be pinned like any
 other.
 
+## 9. A second profile (optional)
+
+A profile keeps its own tabs, bookmarks, history, passwords, extensions
+and sign-ins. Each one is a folder; start Browsella with `--user-data-dir`
+pointing at another folder and it opens as a separate window beside your
+usual one. For a "Work" profile with its own menu entry:
+
+```bash
+cat > ~/.local/share/applications/browsella-work.desktop <<EOF2
+[Desktop Entry]
+Type=Application
+Name=Browsella (Work)
+Exec=$HOME/Applications/Browsella-0.4.5-x86_64.AppImage --ozone-platform=x11 --user-data-dir=$HOME/.config/browsella-work %U
+Icon=browsella
+Categories=Network;WebBrowser;
+StartupWMClass=browsella
+EOF2
+```
+
+To remove the profile, delete the launcher and the folder
+(`~/.config/browsella-work`).
+
 ---
 
 ## Updating to a newer version
