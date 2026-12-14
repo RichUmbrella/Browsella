@@ -145,6 +145,7 @@ impl Shell {
             "readable": !content_requests::owns_error(active.identifier())
                 && active.main_frame().is_some_and(|frame| web_url(&CefString::from(&frame.url()).to_string()).is_some()),
             "readerOpenTab": reader_view::open_tab(),
+            "pictureInPicture": pip::playing(active.identifier()),
             "installable": traits.0, "article": traits.1,
             "appName": self.app_name, "webApps": self.web_apps,
             "appInstall": self.web_app_status.as_ref().map(|(state, text)| json!({"state": state, "text": text})),

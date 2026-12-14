@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
-import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
+import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Columns2, Download, EyeOff, History, Home, KeyRound, Keyboard, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
 import { GROUP_COLORS, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
@@ -2010,6 +2010,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
               trailing={<>
                 {!native && browser.readable && <Tool label="Reader" hint={combo('reader')} icon={<BookOpen />} pressed={reader} onClick={() => setReader(!reader)} />}
                 {/* Adaptive shortcuts: only when the page offers them (shell probes each load). */}
+                {native && browser.pictureInPicture && <Tool label="Picture in picture" icon={<PictureInPicture2 />}
+                  onClick={() => bridge.dispatch({type: 'pictureInPicture'})} />}
                 {native && browser.article && <Tool label="Reader view" hint={combo('reader')} icon={<BookOpen />}
                   pressed={browser.readerOpenTab === active.id} onClick={() => bridge.dispatch({type: 'openReader'})} />}
                 {native && !appMode && (browser.installable || appInstalled || browser.appInstall?.state === 'installing') &&

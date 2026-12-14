@@ -8,6 +8,7 @@ mod popover;
 mod tabs;
 mod groups;
 mod vault;
+mod pip;
 
 /// Unit tests make no direct call into libcef, so --as-needed would drop it and the cef crate's
 /// calls would not link. This reference keeps it.
@@ -1270,6 +1271,7 @@ enum Command {
     ImportFromBrowser { source: String },
     OpenPage { page: String },
     OpenReader,
+    PictureInPicture,
     SetBlocking { enabled: bool },
     SetTabFreezing { minutes: u32 },
     ResolvePermission { id: String, allow: bool },
@@ -2202,6 +2204,7 @@ impl Shell {
             }
             Command::SetTabFreezing { minutes } => { tab_freezer::set_minutes(minutes).ok()?; }
             Command::OpenReader => { let _ = self.set_popover(None); reader_view::open(&active)?; }
+            Command::PictureInPicture => pip::toggle(&active),
             Command::StopFind => {
                 active.host()?.stop_finding(1);
                 MATCHES.with_borrow_mut(|results| results.remove(&active.identifier()));

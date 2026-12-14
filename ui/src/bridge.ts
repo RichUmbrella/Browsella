@@ -110,6 +110,8 @@ export interface BrowserState {
   extPopupOpen?: boolean;
   extPopupDir?: string | null;
   readerOpenTab?: number | null;
+  /** The tab on screen plays a video (or has one in picture-in-picture). */
+  pictureInPicture?: boolean;
   /** Page links a web app manifest (adaptive Install app button). */
   installable?: boolean;
   /** Page looks like an article (adaptive Reader button). */
@@ -160,6 +162,7 @@ export type BrowserCommand =
   | { type: 'editPassword'; origin: string; username: string; newUsername?: string; password?: string }
   | { type: 'deletePassword'; origin: string; username: string }
   | { type: 'forgetNeverSave'; origin: string }
+  | { type: 'pictureInPicture' }
   | { type: 'setAutoUpdate'; enabled: boolean }
   | { type: 'navigate'; input: string }
   | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number }

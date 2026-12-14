@@ -480,6 +480,7 @@ x.globalCompositeOperation='destination-out';x.beginPath();x.arc({cx}*c.width,{c
         if self.presented.replace(true) { return; }
         let _ = post_delayed_task(ThreadId::UI, Some(&mut FreezeTick::new()), FREEZE_TICK_MS);
         let _ = post_delayed_task(ThreadId::UI, Some(&mut ZoomWatch::new()), 120);
+        let _ = post_delayed_task(ThreadId::UI, Some(&mut pip::PipWatch::new()), 1000);
         let _ = post_delayed_task(ThreadId::UI, Some(&mut Watch::new(true)), 250);
         // Opt-in (Settings > Updates); main windows only, not private or app windows.
         if self.auto_update && !self.private && APP_IDENTITY.get().is_none() { updater::spawn(); }

@@ -1031,6 +1031,7 @@ const CTX_FORWARD: i32 = CTX_OPEN_TAB + 9;
 const CTX_CUT: i32 = CTX_OPEN_TAB + 10;
 const CTX_COPY: i32 = CTX_OPEN_TAB + 11;
 const CTX_PASTE: i32 = CTX_OPEN_TAB + 12;
+const CTX_PIP: i32 = CTX_OPEN_TAB + 13;
 
 fn http_url(url: &str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
 
@@ -1055,6 +1056,10 @@ wrap_context_menu_handler! {
             if is_image {
                 item(CTX_SAVE_IMAGE, "Save image as…");
                 if http_url(&image) { item(CTX_COPY_IMAGE_LINK, "Copy image address"); }
+                model.add_separator();
+            }
+            if params.media_type() == ContextMenuMediaType::VIDEO {
+                item(CTX_PIP, "Picture in picture");
                 model.add_separator();
             }
             if params.is_editable() != 0 {
@@ -1104,6 +1109,7 @@ wrap_context_menu_handler! {
                 CTX_COPY => { if let Some(f) = frame { f.copy(); } }
                 CTX_PASTE => { if let Some(f) = frame { f.paste(); } }
                 CTX_RELOAD => { if let Some(b) = browser { b.reload(); } }
+                CTX_PIP => { if let Some(b) = browser { super::pip::toggle(b); } }
                 // A tab beside the page, not the window Chromium would open for it.
                 CTX_VIEW_SOURCE => if let Some(b) = browser {
                     let url = b.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
