@@ -86,9 +86,26 @@ fn keyring_id(profile: &Path) -> String {
     Sha256::digest(profile.as_os_str().as_encoded_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
+/// Long enough to answer an unlock prompt. A keyring that never answers (no prompter on the bus)
+/// must not leave secret-tool running after Browsella closes.
+const KEYRING_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// `child`'s output once it exits, or `None` (and the child stopped) after `KEYRING_WAIT`.
+fn finish(mut child: std::process::Child, wait: std::time::Duration) -> Option<std::process::Output> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(100)),
+            _ => { let _ = child.kill(); let _ = child.wait(); return None; }
+        }
+    }
+}
+
 fn keyring_lookup(id: &str) -> Option<Vec<u8>> {
-    let output = Command::new("secret-tool").args(["lookup", "application", "browsella", "vault", id])
-        .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let child = Command::new("secret-tool").args(["lookup", "application", "browsella", "vault", id])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let output = finish(child, KEYRING_WAIT)?;
     if !output.status.success() { return None; }
     let text = String::from_utf8(output.stdout).ok()?;
     let raw = hex_decode(text.trim())?;
@@ -100,7 +117,7 @@ fn keyring_store(id: &str, raw: &[u8]) -> bool {
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     let written = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(hex.as_bytes()).is_ok());
-    child.wait().is_ok_and(|status| status.success()) && written
+    finish(child, KEYRING_WAIT).is_some_and(|output| output.status.success()) && written
 }
 
 fn hex_decode(text: &str) -> Option<Vec<u8>> {
@@ -181,6 +198,14 @@ pub fn take_loaded() -> Option<(Contents, Store)> { LOADED.lock().ok()?.take() }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stops_a_keyring_helper_that_never_answers() {
+        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let started = std::time::Instant::now();
+        assert!(super::finish(child, std::time::Duration::from_millis(300)).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
     use super::*;
 
     fn login(origin: &str, user: &str, password: &str) -> StoredPassword {
