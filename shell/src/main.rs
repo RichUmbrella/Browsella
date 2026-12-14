@@ -7,6 +7,8 @@ mod layout;
 mod popover;
 mod tabs;
 mod groups;
+mod vault;
+mod passwords;
 mod state;
 mod privacy;
 mod updater;
@@ -1333,6 +1335,12 @@ enum Command {
     /// Passwords are fetched on demand (Settings) instead of riding every
     /// state reply — the list can be large.
     GetPasswords,
+    RevealPassword { origin: String, username: String },
+    EditPassword { origin: String, username: String,
+        #[serde(default, rename = "newUsername", skip_serializing_if = "Option::is_none")] new_username: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] password: Option<String> },
+    DeletePassword { origin: String, username: String },
+    ForgetNeverSave { origin: String },
     /// The large parts of the state (see `lists_rev`).
     Lists,
     SetSitePermission { kind: String, decision: Option<String> },
@@ -1944,7 +1952,12 @@ struct Shell {
     /// Last web-app install outcome for the UI: (installing|installed|error, text).
     web_app_status: Option<(String, String)>,
     passwords: Vec<session::StoredPassword>,
-    passwords_path: Option<PathBuf>,
+    /// Origins where the user said "Never for this site".
+    never_save: Vec<String>,
+    /// A sign-in waiting for the save card's answer: (tab, login, when).
+    pending_login: Option<(i32, session::StoredPassword, std::time::Instant)>,
+    /// Where saved passwords go; None until the vault has opened (or in private windows).
+    vault: Option<vault::Store>,
     zoom_by_origin: std::collections::BTreeMap<String, i32>,
     site_permissions: std::collections::BTreeMap<String, String>,
     restore_tabs: bool,
@@ -2799,9 +2812,14 @@ impl Shell {
                 if enabled && !self.private && APP_IDENTITY.get().is_none() { updater::spawn(); }
             }
             Command::Lists => return Some(self.lists()),
-            Command::GetPasswords => {
-                return Some(json!({"passwords": self.passwords}).to_string());
+            Command::GetPasswords => return Some(self.password_list()),
+            Command::RevealPassword { origin, username } => return self.reveal_password(&origin, &username),
+            Command::EditPassword { origin, username, new_username, password } => {
+                self.edit_password(&origin, &username, new_username, password)?;
+                return Some(self.password_list());
             }
+            Command::DeletePassword { origin, username } => { self.delete_password(&origin, &username)?; return Some(self.password_list()); }
+            Command::ForgetNeverSave { origin } => { self.forget_never(&origin); return Some(self.password_list()); }
             Command::FillLogin { origin, username } => {
                 let frame = active.main_frame()?;
                 if login_origin(&frame).as_deref() != Some(origin.as_str()) { return None; }
@@ -3499,8 +3517,9 @@ wrap_window_delegate! {
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute() && std::fs::create_dir_all(path).is_ok());
             content_requests::set_default_dir(downloads_dir.clone());
-            let passwords_path = if self.private { None } else { self.session_path.as_ref().map(|p| p.with_file_name("passwords.json")) };
-            let passwords = passwords_path.as_deref().map(session::load_passwords).unwrap_or_default();
+            // The keyring can ask to be unlocked: open the vault in the background.
+            if !self.private { if let Some(profile) = self.session_path.as_ref().and_then(|p| p.parent()) { vault::start(profile.to_path_buf()); } }
+            let passwords = Vec::new();
             let mut shell = Shell { window: window.clone(), chrome, chrome_overlay: None,
                 popover: None, popover_overlay: None, popover_kind: None, popover_size: (350, 320), popover_activatable: true,
                 popover_rect: std::cell::Cell::new(-1), popover_gen: std::cell::Cell::new(0),
@@ -3521,7 +3540,7 @@ wrap_window_delegate! {
                 app_name: self.app_name.clone(),
                 web_apps: restored.map_or_else(Vec::new, |session| session.web_apps.clone()),
                 web_app_status: None,
-                passwords, passwords_path,
+                passwords, never_save: Vec::new(), vault: None, pending_login: None,
                 zoom_by_origin: restored.map_or_else(std::collections::BTreeMap::new, |session| session.zoom_by_origin.clone()),
                 site_permissions: restored.map_or_else(std::collections::BTreeMap::new, |session| session.site_permissions.clone()),
                 restore_tabs: restored.is_some_and(|session| session.restore_tabs),

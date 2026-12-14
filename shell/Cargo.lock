@@ -190,6 +190,7 @@ name = "browsella"
 version = "0.2.14"
 dependencies = [
  "aes",
+ "aws-lc-rs",
  "browsella-blocker",
  "cbc",
  "cef",

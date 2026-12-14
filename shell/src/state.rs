@@ -69,6 +69,7 @@ impl Shell {
     }
 
     pub(super) fn state(&mut self) -> Option<String> {
+        self.vault_ready();
         let active = self.tabs.get(self.active)?.browser()?;
         let tabs: Vec<_> = self.tabs.iter().filter_map(|view| {
             let browser = view.browser()?;

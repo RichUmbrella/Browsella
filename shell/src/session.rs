@@ -213,9 +213,8 @@ pub struct WebAppShortcut {
     pub url: String,
 }
 
-/// One imported login. Stored in a dedicated 0600 `passwords.json` beside
-/// the session file (never in the session itself, which is rewritten on
-/// every dispatch). Values are the decrypted credentials as imported.
+/// One saved login. Kept encrypted in `passwords.vault` (see vault.rs); older
+/// versions wrote a plain 0600 `passwords.json`, which is read once and moved in.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct StoredPassword {
     pub origin: String,
@@ -230,22 +229,6 @@ pub fn load_passwords(path: &Path) -> Vec<StoredPassword> {
     entries.retain(|e| e.origin.len() <= 512 && e.username.len() <= 512 && e.password.len() <= 1024);
     entries.truncate(2000);
     entries
-}
-
-pub fn save_passwords(path: &Path, entries: &[StoredPassword]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-    let result = (|| {
-        serde_json::to_writer(&mut file, &entries)?;
-        file.flush()?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
 }
 
 /// Far above what a full session holds (1000 visits, 5000 bookmarks, 80 icons).

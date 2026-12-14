@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { useState } from 'react';
+import { Button, Input } from 'glisse';
+import { Copy, Eye, EyeOff } from 'lucide-react';
+import type { BrowserBridge, BrowserState } from './bridge';
+
+const STORE_NOTE: Record<NonNullable<BrowserState['passwordStore']>, string> = {
+  'keyring': 'Saved passwords are encrypted on this computer, with a key kept in your system keyring.',
+  'no-keyring': 'No system keyring was found, so passwords saved now are kept only until Browsella closes.',
+  'keyring-locked': 'Your keyring is locked or unavailable, so saved passwords can’t be opened now. New ones are kept until Browsella closes.',
+  'unavailable': 'Passwords are not saved in private windows.',
+};
+
+const host = (origin: string) => { try { return new URL(origin).host; } catch { return origin; } };
+
+type Login = NonNullable<BrowserState['passwords']>[number];
+
+/** Settings → Passwords: names are listed; a password is fetched only when the user asks to see or copy it. */
+export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState; bridge: BrowserBridge; copy: (text: string) => void}) {
+  const [shown, setShown] = useState<Record<string, string>>({});
+  const [editing, setEditing] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [draft, setDraft] = useState({username: '', password: ''});
+  const key = (login: Login) => `${login.origin}\n${login.username}`;
+  const reveal = async (login: Login) => bridge.revealPassword(login.origin, login.username);
+  const logins = browser.passwords ?? [];
+  return <section className="settings-section" aria-label="Passwords">
+    <h2>Passwords</h2>
+    <p className="settings-note">{STORE_NOTE[browser.passwordStore ?? 'unavailable']} After you sign in, Browsella offers to save the password; on a site with a saved login, the key in the address bar fills it in.</p>
+    {!logins.length && <p className="settings-note">No saved passwords yet.</p>}
+    {logins.length > 0 && <ul className="password-list">
+      {logins.map(login => {
+        const id = key(login);
+        if (editing === id) return <li key={id} className="password-row editing">
+          <form className="password-edit" onSubmit={event => {
+            event.preventDefault();
+            bridge.dispatch({type: 'editPassword', origin: login.origin, username: login.username,
+              newUsername: draft.username, ...(draft.password ? {password: draft.password} : {})});
+            setEditing(null); setShown(({[id]: _, ...rest}) => rest);
+          }}>
+            <span className="page-row-title">{host(login.origin)}</span>
+            <Input size="sm" aria-label="Username" value={draft.username} onValueChange={username => setDraft(d => ({...d, username}))} autoComplete="off" />
+            <Input size="sm" aria-label="Password" type="password" value={draft.password} onValueChange={password => setDraft(d => ({...d, password}))} autoComplete="new-password" />
+            <span className="password-actions">
+              <Button size="sm" type="button" onClick={() => setEditing(null)}>Cancel</Button>
+              <Button size="sm" type="submit" variant="filled" disabled={!draft.password}>Save</Button>
+            </span>
+          </form>
+        </li>;
+        const visible = shown[id];
+        return <li key={id} className="password-row">
+          <span className="password-main">
+            <span className="page-row-title" title={login.origin}>{host(login.origin)}</span>
+            <span className="page-row-url">{login.username || 'No username'}</span>
+          </span>
+          <span className={`password-value${visible === undefined ? ' masked' : ''}`} aria-label={visible === undefined ? 'Password hidden' : undefined}>
+            {visible ?? '••••••••'}
+          </span>
+          <span className="password-actions">
+            <button type="button" className="dl-copy" aria-label={`${visible === undefined ? 'Show' : 'Hide'} password for ${login.username || 'no username'} at ${host(login.origin)}`}
+              title={visible === undefined ? 'Show password' : 'Hide password'}
+              onClick={async () => {
+                if (visible !== undefined) { setShown(({[id]: _, ...rest}) => rest); return; }
+                const password = await reveal(login);
+                if (password !== null) setShown(s => ({...s, [id]: password}));
+              }}>{visible === undefined ? <Eye aria-hidden="true" /> : <EyeOff aria-hidden="true" />}</button>
+            <button type="button" className="dl-copy" aria-label={`Copy password for ${login.username || 'no username'} at ${host(login.origin)}`} title="Copy password"
+              onClick={async () => { const password = await reveal(login); if (password !== null) copy(password); }}><Copy aria-hidden="true" /></button>
+            <Button size="sm" onClick={async () => { setDraft({username: login.username, password: (await reveal(login)) ?? ''}); setEditing(id); setDeleting(null); }}>Edit</Button>
+            <Button size="sm" destructive={deleting === id}
+              onClick={() => { if (deleting === id) { bridge.dispatch({type: 'deletePassword', origin: login.origin, username: login.username}); setDeleting(null); } else setDeleting(id); }}
+              onBlur={() => setDeleting(value => value === id ? null : value)}>{deleting === id ? 'Delete?' : 'Delete'}</Button>
+          </span>
+        </li>;
+      })}
+    </ul>}
+    {(browser.neverSave?.length ?? 0) > 0 && <>
+      <h3 className="password-never-title">Never saved for</h3>
+      {browser.neverSave!.map(origin => <div key={origin} className="setting">
+        <span>{host(origin)}</span>
+        <Button size="sm" aria-label={`Offer to save passwords on ${host(origin)} again`} onClick={() => bridge.dispatch({type: 'forgetNeverSave', origin})}>Remove</Button>
+      </div>)}
+    </>}
+  </section>;
+}

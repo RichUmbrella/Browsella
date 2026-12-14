@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from 'react';
 import { Button, Glass, Input } from 'glisse';
+import { KeyRound } from 'lucide-react';
 import type { Ask, BrowserBridge } from './bridge';
 
 const PAGE_DIALOG = {alert: 'OK', confirm: 'OK', prompt: 'OK', leave: 'Leave', reload: 'Reload'} as const;
@@ -33,6 +34,25 @@ export function AskCard({ask, closing, bridge, focus}: {
       {ask.items.map((item, at) => item
         ? <button key={at} type="button" role="menuitem" disabled={!item.enabled} onClick={() => answer(true, item.id)}>{item.label}</button>
         : <hr key={at} />)}
+    </div>
+  </Glass>;
+  if (ask.type === 'savePassword') return <Glass className={`chrome-popover page-dialog save-password${card}`} variant="regular" role="dialog"
+    aria-labelledby="save-password-title" style={{position: 'fixed'}}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); answer(false); } }}>
+    <div ref={body}>
+      <form onSubmit={event => { event.preventDefault(); answer(true, 1); }}>
+        <strong id="save-password-title"><KeyRound aria-hidden="true" /> Save password for {ask.site}?</strong>
+        <div className="save-password-login">
+          <span>{ask.username || 'No username'}</span>
+          <span aria-label="Password hidden">••••••••</span>
+        </div>
+        <p className="settings-note">Saved encrypted on this computer. Find it in Settings → Passwords.</p>
+        <div className="actions">
+          <Button type="button" onClick={() => answer(true, 2)}>Never for this site</Button>
+          <Button type="button" onClick={() => answer(false)}>Not now</Button>
+          <Button type="submit" variant="filled">Save</Button>
+        </div>
+      </form>
     </div>
   </Glass>;
   const [title, message] = ask.type === 'leave' ? ['Leave this page?', 'Changes you made may not be saved.']

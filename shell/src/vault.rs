@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Saved passwords, encrypted at rest.
+//!
+//! `passwords.vault` = MAGIC, a 12-byte random nonce, then AES-256-GCM (aws-lc-rs) over the JSON
+//! of `Contents`, with MAGIC as associated data. The 32-byte random key lives in the desktop's
+//! Secret Service keyring (KWallet, GNOME Keyring), reached through `secret-tool`, never on disk.
+//! Without a keyring, passwords are kept for this session only: nothing is written in plain text.
+//! Protects against a copied disk, backup or profile folder. Does not protect against
+//! malware running as the user while the keyring is unlocked. Memory clearing is partial.
+use aws_lc_rs::{aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN}, rand::{SecureRandom, SystemRandom}};
+use serde::{Deserialize, Serialize};
+use std::{io::Write, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex};
+
+use super::session::StoredPassword;
+
+const MAGIC: &[u8] = b"BROWSELLA-VAULT-1\n";
+const FILE: &str = "passwords.vault";
+const LEGACY: &str = "passwords.json";
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
+pub struct Contents {
+    #[serde(default)]
+    pub logins: Vec<StoredPassword>,
+    /// Origins where the user chose "Never for this site".
+    #[serde(default)]
+    pub never: Vec<String>,
+}
+
+/// Where saves go.
+pub enum Store {
+    /// Encrypted in the profile, key in the keyring.
+    Sealed { path: PathBuf, key: LessSafeKey },
+    /// No keyring (or it refused): kept in memory until Browsella closes.
+    SessionOnly { reason: &'static str },
+}
+
+impl Store {
+    pub fn label(&self) -> &'static str {
+        match self { Store::Sealed { .. } => "keyring", Store::SessionOnly { reason } => reason }
+    }
+
+    pub fn save(&self, contents: &Contents) -> std::io::Result<()> {
+        let Store::Sealed { path, key } = self else { return Ok(()) };
+        write_atomic(path, &seal(key, contents)?)
+    }
+}
+
+fn seal(key: &LessSafeKey, contents: &Contents) -> std::io::Result<Vec<u8>> {
+    let mut nonce = [0u8; NONCE_LEN];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| std::io::Error::other("no randomness"))?;
+    let mut data = serde_json::to_vec(contents)?;
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(MAGIC), &mut data)
+        .map_err(|_| std::io::Error::other("encryption failed"))?;
+    Ok([MAGIC, &nonce, &data].concat())
+}
+
+fn open(key: &LessSafeKey, bytes: &[u8]) -> Option<Contents> {
+    let rest = bytes.strip_prefix(MAGIC)?;
+    if rest.len() < NONCE_LEN { return None; }
+    let (nonce, sealed) = rest.split_at(NONCE_LEN);
+    let mut data = sealed.to_vec();
+    let plain = key.open_in_place(Nonce::try_assume_unique_for_key(nonce).ok()?, Aad::from(MAGIC), &mut data).ok()?;
+    let contents = serde_json::from_slice(plain).ok();
+    plain.fill(0);
+    contents
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temporary); }
+    result
+}
+
+fn key_from(raw: &[u8]) -> Option<LessSafeKey> { Some(LessSafeKey::new(UnboundKey::new(&AES_256_GCM, raw).ok()?)) }
+
+/// The keyring entry's name for this profile (a hash: no folder names in the keyring).
+fn keyring_id(profile: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(profile.as_os_str().as_encoded_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
+}
+
+fn keyring_lookup(id: &str) -> Option<Vec<u8>> {
+    let output = Command::new("secret-tool").args(["lookup", "application", "browsella", "vault", id])
+        .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    if !output.status.success() { return None; }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let raw = hex_decode(text.trim())?;
+    (raw.len() == 32).then_some(raw)
+}
+
+fn keyring_store(id: &str, raw: &[u8]) -> bool {
+    let Ok(mut child) = Command::new("secret-tool").args(["store", "--label=Browsella saved passwords", "application", "browsella", "vault", id])
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let written = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(hex.as_bytes()).is_ok());
+    child.wait().is_ok_and(|status| status.success()) && written
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 { return None; }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// Opens (or creates) the profile's vault. Can wait on a keyring unlock prompt: run off the UI thread.
+pub fn load(profile: &Path) -> (Contents, Store) {
+    let path = profile.join(FILE);
+    let legacy = profile.join(LEGACY);
+    let id = keyring_id(profile);
+    let existing = std::fs::read(&path).ok();
+    let (mut contents, store) = match (existing, keyring_lookup(&id).and_then(|raw| key_from(&raw))) {
+        (Some(bytes), Some(key)) => match open(&key, &bytes) {
+            Some(contents) => (contents, Store::Sealed { path: path.clone(), key }),
+            None => {
+                // Damaged, or a key from elsewhere: keep the file, start again beside it.
+                let _ = std::fs::rename(&path, profile.join("passwords.vault.bad"));
+                (Contents::default(), Store::Sealed { path: path.clone(), key })
+            }
+        },
+        // The vault is there but its key isn't reachable (locked or no keyring): never overwrite it.
+        (Some(_), None) => (Contents::default(), Store::SessionOnly { reason: "keyring-locked" }),
+        (None, Some(key)) => (Contents::default(), Store::Sealed { path: path.clone(), key }),
+        (None, None) => {
+            let mut raw = [0u8; 32];
+            let made = SystemRandom::new().fill(&mut raw).is_ok() && keyring_store(&id, &raw)
+                // Read back: a keyring that drops entries must not lock away saved passwords.
+                && keyring_lookup(&id).is_some_and(|back| back == raw);
+            let store = match key_from(&raw).filter(|_| made) {
+                Some(key) => Store::Sealed { path: path.clone(), key },
+                None => Store::SessionOnly { reason: "no-keyring" },
+            };
+            raw.fill(0);
+            (Contents::default(), store)
+        }
+    };
+    // Plain-text logins from older versions: move them in, check, then delete the old file.
+    let old = super::session::load_passwords(&legacy);
+    if !old.is_empty() {
+        merge(&mut contents.logins, old);
+        if let Store::Sealed { key, .. } = &store {
+            let sealed = store.save(&contents).is_ok()
+                && std::fs::read(&path).ok().and_then(|bytes| open(key, &bytes)).is_some_and(|back| back == contents);
+            if sealed { let _ = std::fs::remove_file(&legacy); }
+        }
+    }
+    (contents, store)
+}
+
+/// Adds `incoming`, replacing the password of an existing origin + username. Returns how many changed.
+pub fn merge(logins: &mut Vec<StoredPassword>, incoming: Vec<StoredPassword>) -> usize {
+    let mut changed = 0;
+    for entry in incoming {
+        if let Some(existing) = logins.iter_mut().find(|p| p.origin == entry.origin && p.username == entry.username) {
+            if existing.password != entry.password { existing.password = entry.password; changed += 1; }
+        } else if logins.len() < 2000 {
+            logins.push(entry);
+            changed += 1;
+        }
+    }
+    changed
+}
+
+static LOADED: Mutex<Option<(Contents, Store)>> = Mutex::new(None);
+
+/// Starts opening the vault in the background; `take_loaded` hands it over when ready.
+pub fn start(profile: PathBuf) {
+    std::thread::spawn(move || {
+        let loaded = load(&profile);
+        if let Ok(mut slot) = LOADED.lock() { *slot = Some(loaded); }
+        super::changed();
+    });
+}
+
+pub fn take_loaded() -> Option<(Contents, Store)> { LOADED.lock().ok()?.take() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login(origin: &str, user: &str, password: &str) -> StoredPassword {
+        StoredPassword { origin: origin.into(), username: user.into(), password: password.into() }
+    }
+
+    #[test]
+    fn sealed_vault_round_trips_and_rejects_tampering() {
+        let key = key_from(&[7u8; 32]).unwrap();
+        let contents = Contents { logins: vec![login("https://a.test", "me", "hunter2")], never: vec!["https://b.test".into()] };
+        let mut bytes = seal(&key, &contents).unwrap();
+        assert!(!bytes.windows(7).any(|w| w == b"hunter2"), "password must not appear in the file");
+        assert_eq!(open(&key, &bytes), Some(contents));
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert_eq!(open(&key, &bytes), None);
+        assert_eq!(open(&key_from(&[8u8; 32]).unwrap(), &seal(&key, &Contents::default()).unwrap()), None);
+    }
+
+    #[test]
+    fn merge_updates_passwords_and_keeps_others() {
+        let mut logins = vec![login("https://a.test", "me", "old")];
+        assert_eq!(merge(&mut logins, vec![login("https://a.test", "me", "new"), login("https://a.test", "you", "x")]), 2);
+        assert_eq!(logins[0].password, "new");
+        assert_eq!(logins.len(), 2);
+        assert_eq!(merge(&mut logins, vec![login("https://a.test", "me", "new")]), 0);
+    }
+}

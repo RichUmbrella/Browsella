@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Offering to save a password after a sign-in, and keeping the saved ones.
+//!
+//! Nothing runs in the page: the browser process reads the sign-in request the page itself sends
+//! (a form post or a fetch with a form or JSON body), only from an https top page to its own
+//! origin. The password then waits in this process until the user answers the card.
+use super::*;
+use vault::{Contents, Store};
+
+wrap_task! {
+    // A sign-in seen on the IO thread, on its way to the UI thread.
+    pub struct LoginSeen { tab: i32, login: session::StoredPassword }
+    impl Task {
+        fn execute(&self) {
+            let show = SHELL.with_borrow_mut(|slot| {
+                let shell = slot.as_mut()?;
+                // No vault: a private window (or not open yet), never offered.
+                shell.vault.as_ref()?;
+                let login = &self.login;
+                if shell.never_save.contains(&login.origin) { return None; }
+                if shell.passwords.iter().any(|p| p.origin == login.origin && p.username == login.username && p.password == login.password) { return None; }
+                shell.pending_login = Some((self.tab, login.clone(), std::time::Instant::now()));
+                Some(())
+            });
+            // After the sign-in had a moment to land (and its page to load).
+            if show.is_some() { post_delayed_task(ThreadId::UI, Some(&mut OfferSave::new(self.tab)), 1200); }
+        }
+    }
+}
+
+wrap_task! {
+    struct OfferSave { tab: i32 }
+    impl Task {
+        fn execute(&self) {
+            let offer = SHELL.with_borrow(|slot| {
+                let (tab, login, _) = slot.as_ref()?.pending_login.as_ref()?;
+                (*tab == self.tab).then(|| (site_of(&login.origin), login.username.clone()))
+            });
+            if let Some((site, username)) = offer { asks::save_password(self.tab, &site, &username); }
+        }
+    }
+}
+
+fn site_of(origin: &str) -> String { url::Url::parse(origin).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| origin.into()) }
+
+/// The user's answer to the save card: 1 save, 2 never for this site, anything else not now.
+pub fn decided(tab: i32, item: Option<i32>) {
+    SHELL.with_borrow_mut(|slot| {
+        let Some(shell) = slot.as_mut() else { return };
+        let Some((pending_tab, login, at)) = shell.pending_login.take() else { return };
+        if pending_tab != tab || at.elapsed() > std::time::Duration::from_secs(600) { return; }
+        match item {
+            Some(1) => { vault::merge(&mut shell.passwords, vec![login]); }
+            Some(2) => { if !shell.never_save.contains(&login.origin) && shell.never_save.len() < 1000 { shell.never_save.push(login.origin); } }
+            _ => return,
+        }
+        shell.save_vault();
+    });
+    changed();
+}
+
+/// Reads a sign-in from a request the page sends. IO thread.
+pub fn capture(request: &Request, top: &str, initiator: &str, tab: i32) {
+    if CefString::from(&request.method()).to_string() != "POST" { return; }
+    // Only the top page's own requests, on https, so a frame or another site can't plant a login.
+    let Some(origin) = web_url(top).filter(|url| url.scheme() == "https").map(|url| url.origin().ascii_serialization()) else { return };
+    // The initiator can be the page's address or its bare origin.
+    if web_url(initiator).map(|url| url.origin().ascii_serialization()).as_deref() != Some(origin.as_str()) { return; }
+    let Some(body) = request.post_data().and_then(|data| post_bytes(&data)) else { return };
+    let Some((username, password)) = login_fields(&body) else { return };
+    post_task(ThreadId::UI, Some(&mut LoginSeen::new(tab, session::StoredPassword { origin, username, password })));
+}
+
+fn post_bytes(data: &PostData) -> Option<Vec<u8>> {
+    let count = data.element_count();
+    if count == 0 || count > 8 { return None; }
+    let mut elements: Vec<Option<PostDataElement>> = vec![None; count];
+    data.elements(Some(&mut elements));
+    let mut body = Vec::new();
+    for element in elements.into_iter().flatten() {
+        if element.get_type() != PostdataelementType::BYTES { return None; }
+        let size = element.bytes_count();
+        if body.len() + size > 64 * 1024 { return None; }
+        let mut chunk = vec![0u8; size];
+        element.bytes(size, chunk.as_mut_ptr().cast());
+        body.extend(chunk);
+    }
+    Some(body)
+}
+
+/// (username, password) from a form or JSON body. The password field is required; the username may be empty.
+fn login_fields(body: &[u8]) -> Option<(String, String)> {
+    let fields: Vec<(String, String)> = match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(serde_json::Value::Object(map)) => {
+            let mut fields = Vec::new();
+            // One level of nesting covers `{"user": {"email": …, "password": …}}`.
+            for (key, value) in map {
+                match value {
+                    serde_json::Value::String(text) => fields.push((key, text)),
+                    serde_json::Value::Object(inner) => fields.extend(inner.into_iter().filter_map(|(k, v)| Some((k, v.as_str()?.to_owned())))),
+                    _ => {}
+                }
+            }
+            fields
+        }
+        _ => url::form_urlencoded::parse(body).into_owned().collect(),
+    };
+    let lower = |key: &str| key.to_ascii_lowercase();
+    // A second password field (confirm, new) means sign-up or change: not offered.
+    let passwords: Vec<&(String, String)> = fields.iter().filter(|(key, _)| { let k = lower(key); (k.contains("pass") || k == "pwd") && !k.contains("passkey") }).collect();
+    let [(_, password)] = passwords[..] else { return None };
+    if password.is_empty() || password.len() > 1024 { return None; }
+    let username = fields.iter().find(|(key, value)| {
+        let k = lower(key);
+        !value.is_empty() && !k.contains("remember") && ["user", "email", "login", "account", "identifier", "name"].iter().any(|w| k.contains(w))
+    }).map(|(_, value)| value.chars().take(512).collect()).unwrap_or_default();
+    Some((username, password.clone()))
+}
+
+impl Shell {
+    pub(super) fn save_vault(&self) {
+        let Some(store) = &self.vault else { return };
+        let contents = Contents { logins: self.passwords.clone(), never: self.never_save.clone() };
+        if let Err(error) = store.save(&contents) { eprintln!("Unable to save passwords: {error}"); }
+    }
+
+    /// Takes the vault once the background open finishes, keeping anything saved meanwhile.
+    pub(super) fn vault_ready(&mut self) {
+        let Some((contents, store)) = vault::take_loaded() else { return };
+        let early = std::mem::replace(&mut self.passwords, contents.logins);
+        let added = vault::merge(&mut self.passwords, early);
+        for origin in contents.never { if !self.never_save.contains(&origin) { self.never_save.push(origin); } }
+        self.vault = Some(store);
+        if added > 0 { self.save_vault(); }
+    }
+
+    /// What Settings lists: names only. A password leaves this process only through `reveal`.
+    pub(super) fn password_list(&self) -> String {
+        json!({
+            "passwords": self.passwords.iter().map(|p| json!({"origin": p.origin, "username": p.username})).collect::<Vec<_>>(),
+            "neverSave": self.never_save,
+            "passwordStore": self.vault.as_ref().map_or("unavailable", Store::label),
+        }).to_string()
+    }
+
+    pub(super) fn reveal_password(&self, origin: &str, username: &str) -> Option<String> {
+        let login = self.passwords.iter().find(|p| p.origin == origin && p.username == username)?;
+        Some(json!({"revealed": {"origin": origin, "username": username, "password": login.password}}).to_string())
+    }
+
+    pub(super) fn edit_password(&mut self, origin: &str, username: &str, new_username: Option<String>, password: Option<String>) -> Option<()> {
+        if new_username.as_ref().is_some_and(|u| u.len() > 512) || password.as_ref().is_some_and(|p| p.is_empty() || p.len() > 1024) { return None; }
+        if let Some(name) = &new_username {
+            if name != username && self.passwords.iter().any(|p| p.origin == origin && &p.username == name) { return None; }
+        }
+        let login = self.passwords.iter_mut().find(|p| p.origin == origin && p.username == username)?;
+        if let Some(name) = new_username { login.username = name; }
+        if let Some(password) = password { login.password = password; }
+        self.save_vault();
+        Some(())
+    }
+
+    pub(super) fn delete_password(&mut self, origin: &str, username: &str) -> Option<()> {
+        let before = self.passwords.len();
+        self.passwords.retain(|p| !(p.origin == origin && p.username == username));
+        (self.passwords.len() != before).then(|| self.save_vault())
+    }
+
+    pub(super) fn forget_never(&mut self, origin: &str) {
+        self.never_save.retain(|o| o != origin);
+        self.save_vault();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::login_fields;
+
+    #[test]
+    fn finds_sign_ins_but_not_sign_ups() {
+        assert_eq!(login_fields(b"username=me%40a.test&password=s3cret&remember=on"), Some(("me@a.test".into(), "s3cret".into())));
+        assert_eq!(login_fields(br#"{"user":{"email":"me@a.test","password":"s3cret"}}"#), Some(("me@a.test".into(), "s3cret".into())));
+        assert_eq!(login_fields(b"pwd=x"), Some((String::new(), "x".into())));
+        assert_eq!(login_fields(b"email=a&password=x&password_confirm=x"), None);
+        assert_eq!(login_fields(b"q=search&page=2"), None);
+        assert_eq!(login_fields(b"password="), None);
+    }
+}

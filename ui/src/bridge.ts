@@ -4,6 +4,7 @@ export type SitePermissionKind = 'notifications' | 'location' | 'camera' | 'micr
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
   | { type: 'leave' } | { type: 'reload' }
+  | { type: 'savePassword'; site: string; username: string }
   | { type: 'menu'; items: readonly ({ id: number; label: string; enabled: boolean } | null)[] });
 
 export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo'
@@ -118,7 +119,11 @@ export interface BrowserState {
   webApps?: readonly {slug: string; name: string; url: string; scope?: string}[];
   /** Last web-app install outcome reported by the shell. */
   appInstall?: {state: 'installing' | 'installed' | 'warning' | 'error'; text: string} | null;
-  passwords?: readonly {origin: string; username: string; password: string}[];
+  /** Saved logins, names only (Settings asks for them); a password comes only from revealPassword. */
+  passwords?: readonly {origin: string; username: string}[];
+  neverSave?: readonly string[];
+  /** keyring: encrypted with a key in the system keyring; no-keyring / keyring-locked: this session only. */
+  passwordStore?: 'keyring' | 'no-keyring' | 'keyring-locked' | 'unavailable';
   /** Usernames saved for the active https site (never the passwords). */
   logins?: readonly string[];
   sitePermissions?: Partial<Record<SitePermissionKind, string | null>>;
@@ -152,6 +157,9 @@ export type BrowserCommand =
   | { type: 'setAskWhereToSave'; enabled: boolean }
   | { type: 'setBlockingAllowed'; allowed: boolean; site?: string }
   | { type: 'setCustomFilters'; text: string }
+  | { type: 'editPassword'; origin: string; username: string; newUsername?: string; password?: string }
+  | { type: 'deletePassword'; origin: string; username: string }
+  | { type: 'forgetNeverSave'; origin: string }
   | { type: 'setAutoUpdate'; enabled: boolean }
   | { type: 'navigate'; input: string }
   | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number }
@@ -198,4 +206,6 @@ export interface BrowserBridge {
   subscribe(notify: () => void): () => void;
   dispatch(command: BrowserCommand): void;
   articleSource(): Promise<string | null>;
+  /** One saved password, asked for when the user clicks Reveal or Copy. */
+  revealPassword(origin: string, username: string): Promise<string | null>;
 }

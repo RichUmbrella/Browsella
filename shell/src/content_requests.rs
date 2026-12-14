@@ -274,7 +274,8 @@ wrap_request_handler! {
         fn resource_request_handler(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
             _request: Option<&mut Request>, _navigation: i32, download: i32,
             initiator: Option<&CefString>, _disable_default: Option<&mut i32>) -> Option<ResourceRequestHandler> {
-            if download != 0 || !super::network_blocker::enabled() { return None; }
+            // Always a handler (it also reads sign-ins to offer saving); blocking is checked inside it.
+            if download != 0 { return None; }
             let origin = initiator.map(CefString::to_string)
                 .filter(|origin| !origin.is_empty() && origin != "null")
                 .or_else(|| frame.map(|frame| CefString::from(&frame.url()).to_string()))

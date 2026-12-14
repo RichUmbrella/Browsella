@@ -236,6 +236,7 @@ wrap_resource_request_handler! {
             request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
             let Some(request) = request else { return ReturnValue::CONTINUE; };
             let kind = request.resource_type();
+            if let Some(browser) = b.as_ref() { super::passwords::capture(request, &self.top, &self.initiator, browser.identifier()); }
             if matches!(kind, ResourceType::MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME) {
                 // Reset here, not in OnLoadStart: that arrives after the new page's first
                 // subresources may already be blocked. shortcut: back/forward-cache restores

@@ -342,3 +342,22 @@ test('download rows say progress, speed, time left and why a download failed', (
   expect(dlStateLabel({state: 'failed', percent: 0, reason: 'Disk is full'})).toBe('Failed — Disk is full');
   expect(dlStateLabel({state: 'complete', percent: 100, total: 2_500_000_000})).toBe('Complete · 2.5 GB');
 });
+
+test('Settings → Passwords lists names, reveals one password on request, edits and deletes', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  const section = page.getByRole('region', {name: 'Passwords'});
+  await expect(section.getByText('reader@fieldnotes.example')).toBeVisible();
+  await expect(section.getByText('tide-pool-42')).toHaveCount(0);
+  await section.getByRole('button', {name: /^Show password/}).click();
+  await expect(section.getByText('tide-pool-42')).toBeVisible();
+  await section.getByRole('button', {name: /^Hide password/}).click();
+  await expect(section.getByText('tide-pool-42')).toHaveCount(0);
+  await section.getByRole('button', {name: 'Edit'}).click();
+  await section.getByRole('textbox', {name: 'Username'}).fill('tidewatcher');
+  await section.getByRole('button', {name: 'Save'}).click();
+  await expect(section.getByText('tidewatcher')).toBeVisible();
+  await section.getByRole('button', {name: 'Delete'}).click();
+  await section.getByRole('button', {name: 'Delete?'}).click();
+  await expect(section.getByText('No saved passwords yet.')).toBeVisible();
+});

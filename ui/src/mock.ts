@@ -18,6 +18,9 @@ export function createMockBridge(): BrowserBridge {
     {id: 2, entries: [articleUrl], index: 0, pinned: false, muted: false, group: null as number | null},
   ];
   let groups: TabGroup[] = [];
+  // A made-up login so Settings → Passwords has something to show in local tests.
+  let logins = [{origin: 'https://fieldnotes.example', username: 'reader@fieldnotes.example', password: 'tide-pool-42'}];
+  let neverSave: string[] = [];
   // Like the shell: empty groups go, a group's tabs stay together after its first tab.
   const tidy = () => {
     groups = groups.filter(g => tabs.some(t => t.group === g.id));
@@ -33,6 +36,9 @@ export function createMockBridge(): BrowserBridge {
   const snapshot = (): BrowserState => ({
     tabs: tabs.map(tab => ({id: tab.id, url: tab.entries[tab.index], pinned: tab.pinned, muted: tab.muted, group: tab.group})),
     groups: groups.map(g => ({...g})),
+    passwords: logins.map(({origin, username}) => ({origin, username})),
+    neverSave: [...neverSave],
+    passwordStore: 'keyring',
     activeId,
     downloadsDir,
     bookmarks: [...bookmarks],
@@ -154,6 +160,19 @@ export function createMockBridge(): BrowserBridge {
           tidy();
           break;
         }
+        case 'editPassword': {
+          const login = logins.find(l => l.origin === command.origin && l.username === command.username);
+          if (!login) return;
+          if (command.newUsername !== undefined) login.username = command.newUsername;
+          if (command.password) login.password = command.password;
+          break;
+        }
+        case 'deletePassword':
+          logins = logins.filter(l => !(l.origin === command.origin && l.username === command.username));
+          break;
+        case 'forgetNeverSave':
+          neverSave = neverSave.filter(o => o !== command.origin);
+          break;
         case 'closeActive':
           if (!tab.pinned) { this.dispatch({type: 'close', id: tab.id}); return; }
           activeId = tabs.find(item => !item.pinned)?.id ?? activeId;
@@ -210,6 +229,9 @@ export function createMockBridge(): BrowserBridge {
     },
     async articleSource() {
       return currentUrl() === articleUrl ? article : null;
+    },
+    async revealPassword(origin, username) {
+      return logins.find(l => l.origin === origin && l.username === username)?.password ?? null;
     },
   };
 }

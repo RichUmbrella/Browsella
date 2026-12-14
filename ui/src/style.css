@@ -2109,3 +2109,22 @@ html:has(.settings-page) .chrome *,
 .custom-filters textarea:focus-visible{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent)}
 .custom-filters>button,.custom-filters>.lg-button{align-self:flex-end}
 .setting-list-title{display:block;font-size:12px;opacity:.75;margin:6px 0 2px}
+
+/* Settings → Passwords */
+.password-list{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:2px}
+.password-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;align-items:center;gap:12px;padding:6px 8px;border-radius:var(--r-control)}
+.password-row:hover,.password-row:focus-within{background:color-mix(in srgb, currentColor 6%, transparent)}
+.password-main{display:flex;flex-direction:column;min-width:0}
+.password-main>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.password-value{font:13px ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:text}
+.password-value.masked{letter-spacing:2px;opacity:.7;user-select:none}
+.password-actions{display:flex;align-items:center;gap:6px}
+.password-row .dl-copy{opacity:.75}
+.password-row .dl-copy:hover,.password-row .dl-copy:focus-visible{opacity:1}
+.password-edit{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:8px}
+.password-never-title{margin-top:16px}
+/* The save-password card */
+.save-password strong{display:flex;align-items:center;gap:8px}
+.save-password strong svg{width:18px;height:18px;flex:none}
+.save-password-login{display:flex;justify-content:space-between;gap:16px;margin:10px 0 4px;padding:8px 12px;border-radius:var(--r-control);background:color-mix(in srgb, currentColor 7%, transparent)}
+.save-password-login span:last-child{letter-spacing:2px;opacity:.7}

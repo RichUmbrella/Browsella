@@ -23,6 +23,7 @@ import { DownloadActions, dlStateLabel } from './download-row';
 import { LibraryPage } from './library-pages';
 import { Sidebar } from './sidebar';
 import { TabStrip, groupLabel, isStartUrl, tabLabel } from './tab-strip';
+import { PasswordsSection } from './passwords-settings';
 import 'glisse/styles.css';
 import './style.css';
 
@@ -30,7 +31,7 @@ type Layout = 'compact' | 'separate' | 'sidebar';
 const layouts: Layout[] = ['compact', 'separate', 'sidebar'];
 const SETTINGS_NAV = [
   'Default Browser', 'Appearance', 'Liquid Glass', 'Backgrounds', 'Themes', 'Start Page', 'Search', 'Import',
-  'Tabs & Sidebar', 'Privacy & Security', 'Zoom', 'Downloads', 'Extensions', 'Web Apps',
+  'Tabs & Sidebar', 'Passwords', 'Privacy & Security', 'Zoom', 'Downloads', 'Extensions', 'Web Apps',
   'History', 'Shortcuts', 'About',
 ] as const;
 
@@ -1619,19 +1620,6 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <p className="settings-note">Passwords are decrypted with the source browser's own keyring entry (or its Linux fallback) and stored in this profile only. On a site with a saved login, the key in the address bar fills it in.</p>
         </> : <p className="settings-note">No Chromium or Firefox profiles found on this system.</p>}
         {browser.importResult && <p className="settings-note import-result" role="status">{browser.importResult}</p>}
-        {(browser.passwords ?? []).length > 0 && <>
-          <h3 style={{marginTop: 18}}>Imported passwords</h3>
-          <ul className="start-shortcut-list">
-            {(browser.passwords ?? []).map((entry, i) => <li key={`${entry.origin}:${entry.username}:${i}`}>
-              <span className="start-shortcut-main">
-                <span className="page-row-title">{entry.origin}</span>
-                <span className="page-row-url">{entry.username}</span>
-              </span>
-              <Button size="sm" aria-label={`Copy password for ${entry.username} at ${entry.origin}`}
-                onClick={() => { void copyText(entry.password); }}>Copy password</Button>
-            </li>)}
-          </ul>
-        </>}
       </section>}
       <section className="settings-section" aria-label="Tabs & Sidebar">
         <h2>Tabs &amp; Sidebar</h2>
@@ -1686,6 +1674,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           }} /></span></div>
         <p className="settings-note">Hide the toolbar for a focused view. Exit with {combo('zen')}.</p>
       </section>
+      {<PasswordsSection browser={browser} bridge={bridge} copy={text => void copyText(text)} />}
       {native && <section className="settings-section" aria-label="Privacy & Security">
         <h2>Privacy &amp; Security</h2>
         <div className="setting"><span id="native-blocking">Block ads and trackers</span>

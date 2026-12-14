@@ -250,23 +250,8 @@ impl Shell {
     /// running browser) and read with the system sqlite3 CLI. Passwords and
     /// cookies are never read.
     pub(super) fn merge_passwords(&mut self, incoming: Vec<session::StoredPassword>) -> usize {
-        let mut added = 0;
-        for entry in incoming {
-            if let Some(existing) = self.passwords.iter_mut().find(|p| p.origin == entry.origin && p.username == entry.username) {
-                if existing.password != entry.password {
-                    existing.password = entry.password;
-                    added += 1;
-                }
-            } else if self.passwords.len() < 2000 {
-                self.passwords.push(entry);
-                added += 1;
-            }
-        }
-        if added > 0 {
-            if let Some(path) = &self.passwords_path {
-                let _ = session::save_passwords(path, &self.passwords);
-            }
-        }
+        let added = vault::merge(&mut self.passwords, incoming);
+        if added > 0 { self.save_vault(); }
         added
     }
 
