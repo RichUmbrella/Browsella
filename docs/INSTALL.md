@@ -5,11 +5,11 @@ up in the app menu and launcher search, has its own icon, can be pinned to
 the taskbar, and can open web links. Everything goes in your home folder,
 so no `sudo` is needed.
 
-The commands use 0.4.8. For another version, change the number.
+The commands use 0.4.9. For another version, change the number.
 
 | What | Where |
 |---|---|
-| The app itself | `~/Applications/Browsella-0.4.8-x86_64.AppImage` |
+| The app itself | `~/Applications/Browsella-0.4.9-x86_64.AppImage` |
 | Menu launcher | `~/.local/share/applications/browsella.desktop` |
 | Icons | `~/.local/share/icons/hicolor/` |
 | Your profile (bookmarks, history, logins) | `~/.config/browsella/` |
@@ -24,10 +24,10 @@ Requirements:
 
 ## 1. Download the AppImage and check it
 
-Open the [0.4.8 release](https://github.com/RichUmbrella/Browsella/releases/tag/v0.4.8)
+Open the [0.4.9 release](https://github.com/RichUmbrella/Browsella/releases/latest)
 and download two files to `~/Downloads`:
 
-- `Browsella-0.4.8-x86_64.AppImage`
+- `Browsella-0.4.9-x86_64.AppImage`
 - `SHA256SUMS`
 
 Check that the download is intact. This must print `OK`:
@@ -39,7 +39,7 @@ cd ~/Downloads && sha256sum -c SHA256SUMS
 ## 2. Put it in ~/Applications and make it runnable
 
 ```bash
-mkdir -p ~/Applications && mv ~/Downloads/Browsella-0.4.8-x86_64.AppImage ~/Applications/ && chmod +x ~/Applications/Browsella-0.4.8-x86_64.AppImage
+mkdir -p ~/Applications && mv ~/Downloads/Browsella-0.4.9-x86_64.AppImage ~/Applications/ && chmod +x ~/Applications/Browsella-0.4.9-x86_64.AppImage
 ```
 
 ## 3. Install the icons
@@ -48,7 +48,7 @@ This copies the icons out of the AppImage into your icon theme, so the
 menu, launcher and taskbar show Browsella's icon:
 
 ```bash
-tmp=$(mktemp -d) && cd "$tmp" && ~/Applications/Browsella-0.4.8-x86_64.AppImage --appimage-extract 'usr/share/icons/*' >/dev/null && mkdir -p ~/.local/share/icons && cp -r squashfs-root/usr/share/icons/hicolor ~/.local/share/icons/ && cd ~ && rm -rf "$tmp"
+tmp=$(mktemp -d) && cd "$tmp" && ~/Applications/Browsella-0.4.9-x86_64.AppImage --appimage-extract 'usr/share/icons/*' >/dev/null && mkdir -p ~/.local/share/icons && cp -r squashfs-root/usr/share/icons/hicolor ~/.local/share/icons/ && cd ~ && rm -rf "$tmp"
 ```
 
 ## 4. Create the menu launcher
@@ -64,7 +64,7 @@ Version=1.0
 Name=Browsella
 GenericName=Web Browser
 Comment=Browse the web
-Exec=$HOME/Applications/Browsella-0.4.8-x86_64.AppImage --ozone-platform=x11 %U
+Exec=$HOME/Applications/Browsella-0.4.9-x86_64.AppImage --ozone-platform=x11 %U
 Icon=browsella
 StartupWMClass=browsella
 StartupNotify=true
@@ -76,11 +76,11 @@ Actions=NewWindow;PrivateWindow;
 
 [Desktop Action NewWindow]
 Name=New Window
-Exec=$HOME/Applications/Browsella-0.4.8-x86_64.AppImage --ozone-platform=x11 --new-window
+Exec=$HOME/Applications/Browsella-0.4.9-x86_64.AppImage --ozone-platform=x11 --new-window
 
 [Desktop Action PrivateWindow]
 Name=Private Window
-Exec=$HOME/Applications/Browsella-0.4.8-x86_64.AppImage --ozone-platform=x11 --incognito
+Exec=$HOME/Applications/Browsella-0.4.9-x86_64.AppImage --ozone-platform=x11 --incognito
 EOF
 ```
 
@@ -141,7 +141,7 @@ cat > ~/.local/share/applications/browsella-work.desktop <<EOF2
 [Desktop Entry]
 Type=Application
 Name=Browsella (Work)
-Exec=$HOME/Applications/Browsella-0.4.8-x86_64.AppImage --ozone-platform=x11 --user-data-dir=$HOME/.config/browsella-work %U
+Exec=$HOME/Applications/Browsella-0.4.9-x86_64.AppImage --ozone-platform=x11 --user-data-dir=$HOME/.config/browsella-work %U
 Icon=browsella
 Categories=Network;WebBrowser;
 StartupWMClass=browsella
@@ -164,7 +164,7 @@ To update by hand:
 1. Do steps 1 and 2 with the new file.
 2. Point every Browsella launcher at it, including the web apps. Replace
    `OLD` and `NEW` with the version numbers, for example `0.2.14` and
-   `0.4.8`:
+   `0.4.9`:
 
    ```bash
    cd ~/.local/share/applications && sed -i 's|Browsella-OLD-x86_64.AppImage|Browsella-NEW-x86_64.AppImage|g' browsella*.desktop && update-desktop-database .
@@ -199,7 +199,7 @@ copy if a site stops playing.
 - **No window appears on Wayland:** keep `--ozone-platform=x11` in the
   launcher. Browsella needs XWayland.
 - **To see errors:** run it from a terminal:
-  `~/Applications/Browsella-0.4.8-x86_64.AppImage --ozone-platform=x11`
+  `~/Applications/Browsella-0.4.9-x86_64.AppImage --ozone-platform=x11`
 
 ## Uninstalling
 
@@ -278,21 +278,21 @@ a newer codec CEF when its publisher releases one.
    downloads the AppImage tools and checks them against pinned checksums.
 
    ```bash
-   scripts/fetch-appimage-tools.sh && APPIMAGETOOL=build/tools/appimagetool APPIMAGETOOL_SHA256=46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1 APPIMAGE_RUNTIME=build/tools/runtime-x86_64 APPIMAGE_RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 packaging/appimage/build.sh build/browsella-codecs 0.4.8 build/artifacts-codecs
+   scripts/fetch-appimage-tools.sh && APPIMAGETOOL=build/tools/appimagetool APPIMAGETOOL_SHA256=46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1 APPIMAGE_RUNTIME=build/tools/runtime-x86_64 APPIMAGE_RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 packaging/appimage/build.sh build/browsella-codecs 0.4.9 build/artifacts-codecs
    ```
 
 6. **Install it** under its own name, so you can tell it apart from the
    official build:
 
    ```bash
-   cp build/artifacts-codecs/Browsella-0.4.8-x86_64.AppImage ~/Applications/Browsella-0.4.8-codecs-x86_64.AppImage && chmod +x ~/Applications/Browsella-0.4.8-codecs-x86_64.AppImage
+   cp build/artifacts-codecs/Browsella-0.4.9-x86_64.AppImage ~/Applications/Browsella-0.4.9-codecs-x86_64.AppImage && chmod +x ~/Applications/Browsella-0.4.9-codecs-x86_64.AppImage
    ```
 
 7. **Point the launchers at it**, as in "Updating", with
-   `NEW` = `0.4.8-codecs`:
+   `NEW` = `0.4.9-codecs`:
 
    ```bash
-   cd ~/.local/share/applications && sed -i 's|Browsella-0.4.8-x86_64.AppImage|Browsella-0.4.8-codecs-x86_64.AppImage|g' browsella*.desktop && update-desktop-database .
+   cd ~/.local/share/applications && sed -i 's|Browsella-0.4.9-x86_64.AppImage|Browsella-0.4.9-codecs-x86_64.AppImage|g' browsella*.desktop && update-desktop-database .
    ```
 
 To go back to the official build, run the same `sed` the other way round.
