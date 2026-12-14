@@ -418,7 +418,8 @@ sys.stdout.write(json.dumps(out))
         self.import_sources_cache.as_ref().unwrap().1.clone()
     }
 
-    pub(super) fn import_browser(&mut self, source_id: &str) -> Option<()> {
+    /// Imports from `source_id`; cookies and passwords only when asked for (the setup asks separately).
+    pub(super) fn import_browser(&mut self, source_id: &str, cookies: bool, passwords: bool) -> Option<()> {
         let src = self.cached_import_sources().into_iter().find(|s| s.id == source_id)?;
         let label = src.label.clone();
         let (mut added_bookmarks, mut added_history) = (0usize, 0usize);
@@ -509,15 +510,15 @@ sys.stdout.write(json.dumps(out))
             }
             let _ = std::fs::remove_dir_all(&tmpdir);
         }
-        {
+        if cookies || passwords {
             let Some(tmpdir) = private_temp_dir("browsella-import-secrets") else { return None; };
             if src.firefox {
-                added_cookies += self.import_firefox_cookies(&src.dir, &tmpdir);
-                added_passwords += self.import_firefox_passwords(&src.dir, &tmpdir);
+                if cookies { added_cookies += self.import_firefox_cookies(&src.dir, &tmpdir); }
+                if passwords { added_passwords += self.import_firefox_passwords(&src.dir, &tmpdir); }
             } else {
                 let keys = chromium_secret_keys();
-                added_cookies += self.import_chromium_cookies(&src.dir, &tmpdir, &keys);
-                added_passwords += self.import_chromium_passwords(&src.dir, &tmpdir, &keys);
+                if cookies { added_cookies += self.import_chromium_cookies(&src.dir, &tmpdir, &keys); }
+                if passwords { added_passwords += self.import_chromium_passwords(&src.dir, &tmpdir, &keys); }
             }
             let _ = std::fs::remove_dir_all(&tmpdir);
         }

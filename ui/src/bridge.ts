@@ -207,7 +207,7 @@ export type BrowserCommand =
   | { type: 'deleteHistory'; urls: string[] }
   | { type: 'retryDownload'; url: string }
   | { type: 'openPage'; page: string }
-  | { type: 'importFromBrowser'; source: string };
+  | { type: 'importFromBrowser'; source: string; cookies?: boolean; passwords?: boolean };
 
 export interface PerformanceReading {
   processes: readonly {pid: number; kind: string; pssKib: number | null; rssKib: number | null; cpu: number | null}[];

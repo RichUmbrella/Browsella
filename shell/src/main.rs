@@ -1278,7 +1278,8 @@ enum Command {
     ClearHistory,
     DeleteHistory { urls: Vec<String> },
     RetryDownload { url: String },
-    ImportFromBrowser { source: String },
+    /// `cookies` / `passwords` left out mean yes (Settings imports everything).
+    ImportFromBrowser { source: String, #[serde(default)] cookies: Option<bool>, #[serde(default)] passwords: Option<bool> },
     OpenPage { page: String },
     OpenReader,
     PictureInPicture,
@@ -2176,8 +2177,8 @@ impl Shell {
                 if web_url(url).is_none() || url.len() > 8192 { return None; }
                 active.host()?.start_download(Some(&url.into()));
             }
-            Command::ImportFromBrowser { source } => {
-                self.import_browser(&source)?;
+            Command::ImportFromBrowser { source, cookies, passwords } => {
+                self.import_browser(&source, cookies.unwrap_or(true), passwords.unwrap_or(true))?;
             }
             Command::OpenPage { page } => {
                 if !["history", "downloads", "bookmarks", "extensions", "performance"].contains(&page.as_str()) { return None; }

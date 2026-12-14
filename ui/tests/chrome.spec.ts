@@ -459,3 +459,26 @@ test('performance page: totals, processes and tabs', async ({page}) => {
   await expect(main.getByRole('region', {name: 'Tabs'}).getByRole('row', {name: /The tidal forest/})).toBeVisible();
   await page.getByRole('button', {name: 'Back to browser'}).click();
 });
+
+test('first-launch setup: steps, choices stick, skippable, not shown again', async ({page}) => {
+  await page.goto('/?setup');
+  const setup = page.getByRole('main', {name: 'Setup'});
+  await expect(setup.getByRole('heading', {name: 'Look'})).toBeFocused();
+  await setup.getByRole('button', {name: 'Next'}).click();
+  await expect(setup.getByRole('heading', {name: 'Search'})).toBeFocused();
+  await setup.getByRole('button', {name: /^Search engine:/}).click();
+  await page.getByRole('listbox', {name: 'Search engine'}).getByRole('option', {name: 'DuckDuckGo'}).click();
+  await setup.getByRole('button', {name: 'Next'}).click();
+  await expect(setup.getByRole('heading', {name: 'Privacy'})).toBeVisible();
+  await setup.getByRole('button', {name: 'Start-up'}).click();
+  await expect(setup.getByRole('heading', {name: 'Start-up'})).toBeFocused();
+  await setup.getByRole('button', {name: 'Start browsing'}).click();
+  await expect(setup).toHaveCount(0);
+  expect(await page.evaluate(() => [localStorage.getItem('search-engine'), localStorage.getItem('setup-done')])).toEqual(['duck', '1']);
+  await page.reload();
+  await expect(page.getByRole('main', {name: 'Setup'})).toHaveCount(0);
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  await page.getByRole('button', {name: 'Run setup again'}).click();
+  await page.getByRole('main', {name: 'Setup'}).getByRole('button', {name: 'Skip setup'}).click();
+  await expect(page.getByRole('main', {name: 'Setup'})).toHaveCount(0);
+});

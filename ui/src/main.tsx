@@ -24,6 +24,7 @@ import { LibraryPage } from './library-pages';
 import { Sidebar } from './sidebar';
 import { PREVIEW_DELAY_MS, TabPreviewCard } from './tab-preview';
 import { PerformancePage } from './performance-page';
+import { SetupPage, type SetupStep } from './setup-page';
 import { TabStrip, groupLabel, isStartUrl, tabLabel } from './tab-strip';
 import { PasswordsSection } from './passwords-settings';
 import 'glisse/styles.css';
@@ -48,7 +49,7 @@ function autoFocus(el: HTMLElement | null | undefined) {
 if (typeof window !== 'undefined') addEventListener('keydown', () => document.querySelectorAll<HTMLElement>('[data-autofocus]')
   .forEach(node => delete node.dataset.autofocus), {capture: true});
 
-function DefaultBrowserSetting() {
+function DefaultBrowserSetting({embedded = false}: {embedded?: boolean}) {
   const [status, setStatus] = useState('checking');
   const request = useRef(0);
   function check(set: boolean) {
@@ -69,9 +70,7 @@ function DefaultBrowserSetting() {
   }, []);
   const busy = status === 'setting' || status === 'checking';
   const isDefault = status === 'default' || status === 'updated';
-  return <section className="settings-section default-browser-card" aria-label="Default Browser">
-    <h2>Default Browser</h2>
-    <div className="default-browser" data-search="make default browser set as default system links linux http https kde plasma start menu web search krunner">
+  const inner = <div className="default-browser" data-search="make default browser set as default system links linux http https kde plasma start menu web search krunner">
       <span role="status">{status === 'updated' ? 'Browsella is now the default for HTTP and HTTPS links.'
         : status === 'default' ? 'Browsella is your default browser.'
         : status === 'checking' ? 'Checking your default browser…'
@@ -81,7 +80,10 @@ function DefaultBrowserSetting() {
       <Button size="md" variant={isDefault ? 'glass' : 'filled'} disabled={busy} loading={busy} onClick={() => check(true)}>
         {isDefault ? 'Reapply default' : 'Set as default browser'}
       </Button>
-    </div>
+    </div>;
+  return embedded ? inner : <section className="settings-section default-browser-card" aria-label="Default Browser">
+    <h2>Default Browser</h2>
+    {inner}
   </section>;
 }
 
@@ -126,6 +128,8 @@ function chromeWebStoreId(input: string): string | null {
 }
 
 // Interface zoom (Settings > Interface scale); the html zoom reads --ui-scale.
+// Read before anything is saved: a profile whose toolbar has stored nothing yet is new.
+const FRESH_PROFILE = (() => { try { return localStorage.length === 0; } catch { return false; } })();
 let UI_SCALE = loadAppearance().ui.uiScale / 100;
 
 // Width breakpoints in style.css are written for a 1.2 interface scale and
@@ -192,7 +196,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const [importSource, setImportSource] = useState('');
   const [importing, setImporting] = useState(false);
   useEffect(() => { if (browser.importResult) setImporting(false); }, [browser.importResult]);
-  const tallPage = settings || fullPage !== null;
+  // First launch only (never for a profile that has stored anything); Settings → About reopens it.
+  const [setupOpen, setSetupOpen] = useState(() => !isSurface && !localStorage.getItem('setup-done')
+    && (native ? FRESH_PROFILE : new URLSearchParams(location.search).has('setup')));
+  const [setupCookies, setSetupCookies] = useState(false);
+  const [setupPasswords, setSetupPasswords] = useState(false);
+  const tallPage = settings || fullPage !== null || setupOpen;
   // A popover view carries only one card; the shell passes it in the URL hash.
   const [showHistory, setShowHistory] = useState(() => isSurface && location.hash === '#history');
   const [showDownloads, setShowDownloads] = useState(() => isSurface && location.hash === '#downloads');
@@ -1826,6 +1835,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       </section>
       <section className="settings-section" aria-label="About">
         <h2>About</h2>
+        <div className="setting"><span>First-launch setup</span>
+          <Button size="sm" onClick={() => { setSettingsOpen(false); setSetupOpen(true); }}>Run setup again</Button></div>
         <p className="settings-note">
           Browsella — private reading and browsing on a pinned Chromium Embedded Framework 156 (official, checksum-verified Linux x64 binaries; no Chromium source).
           <br />Mode: {native ? 'native (CEF chrome window — reader, downloads, history, find, start page)' : 'preview (mock bridge, no external requests)'}
@@ -1834,6 +1845,37 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     </>;
   }
 
+  const finishSetup = () => { localStorage.setItem('setup-done', '1'); setSetupOpen(false); };
+  const setupSwitch = (id: string, label: string, checked: boolean, onChange: (next: boolean) => void) =>
+    <div className="setting"><span id={id}>{label}</span>
+      <span className="setting-switch"><span className="setting-state">{checked ? 'On' : 'Off'}</span>
+      <Switch aria-labelledby={id} checked={checked} onCheckedChange={onChange} /></span></div>;
+  const setupSteps: SetupStep[] = [
+    {title: 'Look', intro: 'Pick a theme and an accent colour. Settings → Themes and Liquid Glass have the rest.',
+      body: <ThemePanel theme={theme} accent={appearance.accent} onTheme={setTheme} onAccent={accent => setAppearance(value => ({...value, accent}))} />},
+    {title: 'Search', intro: 'Words typed in the address bar search with this engine. Bangs such as !wikipedia search elsewhere for one query.',
+      body: <div className="setting"><span>Search engine</span>
+        <GlassSelect label="Search engine" value={engine} onChange={id => { setEngine(id); localStorage.setItem('search-engine', id); }}
+          options={allEngines(customEngines).map(e => ({value: e.id, label: e.label}))} /></div>},
+    ...(native ? [{title: 'Import', intro: 'Bring bookmarks and history from another browser on this computer. Cookies and passwords are separate choices, both off unless you turn them on.',
+      body: browser.importSources?.length ? <>
+        <div className="setting"><span id="setup-import-source">Browser profile</span>
+          <GlassSelect labelledBy="setup-import-source" value={importSource} onChange={setImportSource}
+            options={browser.importSources.map(source => ({value: source.id, label: source.label}))} /></div>
+        {setupSwitch('setup-cookies', 'Also import cookies (keeps you signed in to sites)', setupCookies, setSetupCookies)}
+        {setupSwitch('setup-passwords', 'Also import saved passwords', setupPasswords, setSetupPasswords)}
+        <div className="setting"><span>Bookmarks and history{setupCookies ? ', cookies' : ''}{setupPasswords ? ', passwords' : ''}</span>
+          <Button size="sm" disabled={!importSource || importing}
+            onClick={() => { setImporting(true); bridge.dispatch({type: 'importFromBrowser', source: importSource, cookies: setupCookies, passwords: setupPasswords}); }}>{importing ? 'Importing…' : 'Import'}</Button></div>
+        {browser.importResult && <p className="settings-note import-result" role="status">{browser.importResult}</p>}
+      </> : <p className="settings-note">No Chromium or Firefox profiles found on this computer. Settings → Import can try again later.</p>}] : []),
+    {title: 'Privacy', intro: 'Browsella blocks ads and trackers with its built-in lists. You can turn it off for one site from the shield in the address bar.',
+      body: setupSwitch('setup-blocking', 'Block ads and trackers', browser.blockingEnabled ?? true, enabled => bridge.dispatch({type: 'setBlocking', enabled}))},
+    {title: 'Start-up', intro: 'Choose what a new launch opens.',
+      body: setupSwitch('setup-restore', 'Reopen the tabs from last time', !!browser.restoreTabs, enabled => bridge.dispatch({type: 'setRestoreTabs', enabled}))},
+    ...(native ? [{title: 'Default browser', intro: 'Links opened from other apps go to the default browser. On Linux each desktop keeps this choice itself: Browsella sets it through xdg-settings for web links, and some desktops (KDE Plasma, for one) also show it in their own System Settings under Default Applications.',
+      body: <DefaultBrowserSetting embedded />}] : []),
+  ];
   const menuTab = tabMenuId === null ? null : browser.tabs.find(t => t.id === tabMenuId) ?? null;
   const quickLinks: {url: string; title: string}[] = [];
   for (const item of [...(browser.bookmarks ?? []), ...(browser.history ?? [])]) {
@@ -2605,7 +2647,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           open={url => { setFullPage(null); navigate(() => bridge.dispatch({type: 'navigate', input: url})); }} copy={copyText}
           confirmAction={confirmAction} armedDelete={armedDelete} armDelete={armDelete}
           isBookmarked={isBookmarked} onToggleBookmark={isStartUrl(active.url) ? undefined : toggleBookmarkActive} />}
-      </main> : settings ? <main className="settings-page v2" aria-label="Settings">
+      </main> : !settings && setupOpen ? <SetupPage steps={setupSteps} onDone={finishSetup} />
+      : settings ? <main className="settings-page v2" aria-label="Settings">
           <div className="settings-header">
             <div className="settings-title">
               <button type="button" className="settings-back" aria-label="Back to browser" title="Back to browser" onClick={() => setSettingsOpen(false)}>
