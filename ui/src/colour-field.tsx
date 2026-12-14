@@ -66,6 +66,13 @@ export function ColourField({value, onChange, label}: {value: string; onChange: 
       onValueChange={v => pick(hsl.map((old, i) => i === at ? v : old) as Hsl)} /></label>;
   const escape = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(null); root.current?.querySelector('button')?.focus(); }
+    // The panel sits at the end of the page: tabbing out of either end comes back to the swatch.
+    if (event.key === 'Tab' && open && panel.current) {
+      const stops = [...panel.current.querySelectorAll<HTMLElement>('input, [role="slider"]')];
+      if (document.activeElement === (event.shiftKey ? stops[0] : stops.at(-1))) {
+        event.preventDefault(); setOpen(null); root.current?.querySelector('button')?.focus();
+      }
+    }
   };
   return <span ref={root} className="colour-field" onKeyDown={escape}>
     <button type="button" className="colour-swatch" style={{background: HEX.test(value) ? value : undefined}}

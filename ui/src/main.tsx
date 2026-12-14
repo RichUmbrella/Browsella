@@ -269,6 +269,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const downloadsPopover = usePresence(showDownloads);
   const suggestionsPopover = usePresence(isSurface ? showSuggestions : suggestionsOpen);
   const siteinfoPopover = usePresence(showSiteInfo);
+  // Permission rows listed since the card opened: clearing one (Ask) must not pull it out from under the pointer.
+  const shownPermissions = useRef(new Set<SitePermissionKind>());
+  useEffect(() => { if (!showSiteInfo) shownPermissions.current.clear(); }, [showSiteInfo]);
   // The size-to-content view can only ever show one card: a hidden view freezes
   // its timers, so per-card presence could leave a stale card mounted. One
   // presence keeps the last kind for the exit animation, then unmounts it.
@@ -811,6 +814,16 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     else if (restoreFocus) address.current?.focus();
   }
   const address = useRef<HTMLInputElement>(null);
+  // Closing Settings or a full page removes whatever had focus: hand it to the toolbar button that opens Settings
+  // (or More, which holds it). Not the address bar: Escape there would stop closing the next full page.
+  const pageOpen = !!settings || !!fullPage;
+  const wasPageOpen = useRef(pageOpen);
+  useEffect(() => {
+    if (wasPageOpen.current && !pageOpen && (document.activeElement === document.body || !document.activeElement)) {
+      document.querySelector<HTMLElement>('.browser-toolbar [aria-label="Settings"], .browser-toolbar .more-button')?.focus();
+    }
+    wasPageOpen.current = pageOpen;
+  }, [pageOpen]);
   // When the chrome view loses focus (page or popover clicked), let go of an
   // untouched address field: Chromium otherwise refocuses it the moment the
   // view is clicked again, and its focus handler closed the popover being
@@ -2435,7 +2448,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             onCheckedChange={on => bridge.dispatch({type: 'setBlockingAllowed', allowed: !on})} />
         </div>}
         {(/^https?:\/\//.test(active.url)) && <>
-          {(Object.keys(SITE_PERMISSIONS) as SitePermissionKind[]).filter((kind, at) => at < 4 || browser.sitePermissions?.[kind]).map(kind => {
+          {(Object.keys(SITE_PERMISSIONS) as SitePermissionKind[]).filter((kind, at) => at < 4 || browser.sitePermissions?.[kind] || shownPermissions.current.has(kind)).map(kind => {
+            shownPermissions.current.add(kind);
             const current = browser.sitePermissions?.[kind] ?? null;
             return <div key={kind} className="setting">
               <span>{SITE_PERMISSIONS[kind][0]}</span>
@@ -2453,7 +2467,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         const id = isSurface ? Number(surfacePreview?.split(':')[1]) : preview?.id;
         const tab = browser.tabs.find(t => t.id === id);
         if (!tab || zen || (isSurface ? !cardShown('tabpreview', {present: true}) : native)) return null;
-        return <TabPreviewCard tab={tab} active={tab.id === browser.activeId} bridge={bridge} surface={isSurface}
+        return <TabPreviewCard tab={tab} active={tab.id === browser.activeId} bridge={bridge} surface={isSurface} noPicture={!!browser.performanceSaver}
           style={isSurface ? {position: 'fixed'} : {position: 'fixed', left: preview!.x / UI_SCALE, top: preview!.y / UI_SCALE}} />;
       })()}
       {menuTab && !zen && (isSurface ? cardShown('tabmenu', {present: true}) : !native) &&

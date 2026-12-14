@@ -24,11 +24,11 @@ function PopupBar({bar}: {bar: Bar}) {
       <div className="app-background-image" /><div className="app-background-dim" />
     </div>}
     <img src="media/logo.png" alt="Browsella" width="20" height="20" />
-    <Glass className="popup-site" variant="regular" role="status" aria-label="Site">
+    <Glass className="popup-site" variant="regular" role="status" aria-label={bar.secure ? 'Site, secure connection' : 'Site, not secure'}>
       {bar.secure ? <ShieldCheck aria-hidden="true" /> : <ShieldAlert aria-hidden="true" />}<span>{bar.site}</span>
     </Glass>
     <div className="window-controls" role="group" aria-label="Pop-up controls">
-      <button type="button" className="window-close" aria-label="Close pop-up" title="Close" onClick={() => act('close')}><X /></button>
+      <button type="button" className="window-close" aria-label="Close pop-up" title="Close" onClick={() => act('close')}><X aria-hidden="true" /></button>
     </div>
   </header>;
 }

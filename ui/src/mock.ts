@@ -23,7 +23,8 @@ export function createMockBridge(): BrowserBridge {
   const inSpace = new Map<number, number>();
   const spaceOf = (id: number) => inSpace.get(id) ?? 0;
   // A made-up login so Settings → Passwords has something to show in local tests.
-  let logins = [{origin: 'https://fieldnotes.example', username: 'reader@fieldnotes.example', password: 'tide-pool-42'}];
+  let logins = [{origin: 'https://fieldnotes.example', username: 'reader@fieldnotes.example', password: 'tide-pool-42'},
+    {origin: 'https://fieldnotes.example', username: 'guest', password: 'low-water-7'}];
   let neverSave: string[] = [];
   // Like the shell: empty groups go, a group's tabs stay together after its first tab.
   const tidy = () => {
@@ -35,6 +36,10 @@ export function createMockBridge(): BrowserBridge {
   let closedTabs: string[] = [];
   let performanceSaver = typeof location !== 'undefined' && new URLSearchParams(location.search).has('saver'); // ?saver: local tests only
   let bookmarks: Bookmark[] = [];
+  // Site permission decisions per origin, as the shell keeps them.
+  const sitePermissions = new Map<string, Record<string, 'allow' | 'deny'>>(
+    typeof location !== 'undefined' && new URLSearchParams(location.search).has('perms') ? [['https://one.example', {clipboard: 'allow'}]] : []); // ?perms: local tests only
+  const origin = (url: string) => { try { return new URL(url).origin; } catch { return ''; } };
   const listeners = new Set<() => void>();
   const active = () => tabs.find(tab => tab.id === activeId)!;
   const currentUrl = () => active().entries[active().index];
@@ -48,6 +53,7 @@ export function createMockBridge(): BrowserBridge {
     activeId,
     downloadsDir,
     performanceSaver,
+    sitePermissions: {...sitePermissions.get(origin(currentUrl()))},
     bookmarks: [...bookmarks],
     canReopenClosed: closedTabs.length > 0,
     canGoBack: active().index > 0,
@@ -69,6 +75,12 @@ export function createMockBridge(): BrowserBridge {
       const tab = active();
       switch (command.type) {
         case 'setPerformanceSaver': performanceSaver = command.enabled; break;
+        case 'setSitePermission': {
+          const site = {...sitePermissions.get(origin(currentUrl()))};
+          if (command.decision) site[command.kind] = command.decision; else delete site[command.kind];
+          sitePermissions.set(origin(currentUrl()), site);
+          break;
+        }
         case 'newTab':
           activeId = nextId++;
           tabs.push({id: activeId, entries: ['browsella://start'], index: 0, pinned: false, muted: false, group: null});
@@ -171,6 +183,9 @@ export function createMockBridge(): BrowserBridge {
         case 'editPassword': {
           const login = logins.find(l => l.origin === command.origin && l.username === command.username);
           if (!login) return;
+          // Like the shell: never two logins with one username on a site.
+          if (command.newUsername !== undefined && command.newUsername !== login.username
+            && logins.some(l => l.origin === login.origin && l.username === command.newUsername)) return;
           if (command.newUsername !== undefined) login.username = command.newUsername;
           if (command.password) login.password = command.password;
           break;

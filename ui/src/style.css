@@ -53,6 +53,8 @@ input::placeholder { color: var(--lg-placeholder); opacity: 1; }
 html[data-theme="sepia"] .browser { background: linear-gradient(120deg,#e6dcc4,#f4eedd 62%,#e6dcc4); }
 html[data-theme="gray"] .browser { background: linear-gradient(120deg,#d7dde2,#eef1f4 62%,#d7dde2); }
 html[data-theme="night"] .browser { background: linear-gradient(120deg,#1f1f25,#26262d 62%,#1f1f25); }
+html[data-theme="midnight"] .browser { background: #090d16; }
+html[data-theme="aurora"] .browser { background: #060c11; }
 .browser.native, html[data-theme] .browser.native { background: transparent; }
 /* Native surfaces composite over the page: keep the root transparent so
    rounded corners (chrome strip bottom, popover card) show the page. */
@@ -123,7 +125,7 @@ html:not([data-surface="popover"]) { background: transparent; }
 .tab[data-selected=true]>button:first-child{font-weight:600}
 .tab:not([data-selected=true]):hover{background:color-mix(in srgb, currentColor 8%, transparent)}
 .tab:not([data-selected=true])>button:first-child{color:var(--lg-muted)}
-html[data-theme=light] .tab:not([data-selected=true])>button:first-child{color:rgb(60 60 67 / .86)}
+html:is([data-theme=light],[data-theme=sepia],[data-theme=gray]) .tab:not([data-selected=true])>button:first-child{color:rgb(60 60 67 / .86)}
 .tab:hover .tab-pin, .tab-pin.pinned { opacity: 1; }
 .tab:hover .tab-close, .tab[data-selected="true"] .tab-close, .tab:focus-within .tab-close { opacity: 1; }
 @media (hover: none) { .tab-close { opacity: .75; } .tab:hover .tab-close, .tab:focus-within .tab-close { opacity: 1; } }
@@ -166,13 +168,12 @@ html[data-theme=night] .omnibox input::selection{background:color-mix(in srgb, v
   .custom-engine-form { flex-direction: column; align-items: stretch; }
   .custom-engine-form .dir-input { width: 100%; }
   .setting { flex-wrap: wrap; row-gap: 8px; }
-  .setting > span:first-child { flex: 1 1 100%; }
+  /* Only rows with a list button: a switch or checkbox stays on its label's line. */
+  .setting:has(select, [aria-haspopup="listbox"]) > span:first-child { flex: 1 1 100%; }
   .setting select { flex: 1 1 100%; max-width: none; }
   .setting.downloads-dir { flex-direction: column; align-items: stretch; }
   .setting.downloads-dir .setting-form { flex-direction: row; }
   .custom-engines li, .zoom-presets, .extensions-head { flex-wrap: wrap; }
-  .toolbar { flex-wrap: wrap; }
-  .omnibox { order: 3; flex: 1 1 100%; min-width: 0; }
   .tab-row .tab { flex-basis: 88px; min-width: 88px; }
   .full-page .page-toolbar { flex-wrap: wrap; }
 }
@@ -1081,8 +1082,8 @@ html[data-theme] .browser.native[data-wallpaper="true"] { background: transparen
 .bg-tile:hover .bg-thumb { transform: translateY(-2px); }
 .bg-tile[aria-pressed="true"] .bg-thumb { box-shadow: 0 0 0 2px var(--accent), 0 6px 18px rgba(0,0,0,.3); }
 .bg-tile[aria-pressed="true"] .bg-name { opacity: 1; font-weight: 600; }
-.bg-tile.empty .bg-thumb { display: grid; place-items: center; background: color-mix(in srgb, currentColor 7%, transparent); font-size: 11px; opacity: .8; }
-.bg-tile.solid .bg-thumb { background: var(--solid, #0b1020); }
+.bg-tile .bg-thumb.empty { display: grid; place-items: center; background: color-mix(in srgb, currentColor 7%, transparent); font-size: 11px; opacity: .8; }
+.bg-tile .bg-thumb.solid { background: var(--solid, #0b1020); color: transparent; }
 .bg-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
 .bg-upload { position: relative; overflow: hidden; display: inline-flex; }
 .bg-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
@@ -2238,3 +2239,12 @@ html body .sidebar.rail .workspace-chip{padding:0 9px}.sidebar.rail .workspace-c
 .sidebar-section-head { display: flex; align-items: center; justify-content: space-between; }
 .sidebar-section-head button { min-height: 28px; padding: 2px 8px; font-size: 12px; font-weight: 650; color: var(--lg-muted); }
 @media (max-width: 1048px) { .sidebar-sections { display: none; } }
+
+/* The resize handle is placed against the sidebar's own edge, wallpaper or not. */
+.sidebar { position: relative; }
+/* A narrow window: the address bar takes its own row instead of shrinking to a few letters. */
+@media (max-width: 640px) {
+  .browser-toolbar { flex-wrap: wrap; row-gap: 6px; }
+  .omnibox-form { order: 3; flex: 1 1 100%; min-width: 0; }
+}
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

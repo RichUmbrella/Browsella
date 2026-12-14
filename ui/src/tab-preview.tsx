@@ -15,17 +15,19 @@ function site(url: string) {
   } catch { return url; }
 }
 
-export function TabPreviewCard({tab, active, bridge, surface, style}: {
+export function TabPreviewCard({tab, active, bridge, surface, style, noPicture = false}: {
   tab: Tab; active: boolean; bridge: BrowserBridge; surface: boolean; style?: React.CSSProperties;
+  /** Performance-saving mode: no picture, not even one taken before it was turned on. */
+  noPicture?: boolean;
 }) {
   const [picture, setPicture] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     setPicture(null);
     // The tab on screen needs no picture of itself.
-    if (!active) void bridge.tabPreview(tab.id).then(image => { if (live) setPicture(image); });
+    if (!active && !noPicture) void bridge.tabPreview(tab.id).then(image => { if (live) setPicture(image); });
     return () => { live = false; };
-  }, [bridge, tab.id, active]);
+  }, [bridge, tab.id, active, noPicture]);
   const state = tab.crashed ? 'Stopped working' : tab.failedUrl ? 'Failed to load'
     : tab.frozen ? 'Frozen to save resources' : tab.loading ? 'Loading…' : null;
   return <Glass className={`tab-preview${surface ? ' chrome-popover' : ''}`} variant="regular" role="tooltip" style={style}>
