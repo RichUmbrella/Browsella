@@ -128,7 +128,7 @@ impl Shell {
             "blockingEnabled": network_blocker::enabled(),
             "blockingAllowedHere": active.main_frame().is_some_and(|f| network_blocker::allowed_on(&CefString::from(&f.url()).to_string())),
             "blockedTotal": network_blocker::blocked(),
-            "performanceSaver": tab_freezer::saver(),
+            "reduceGlass": self.appearance_vars.contains_key("--k-reduced"), "performanceSaver": tab_freezer::saver(),
             "tabFreezeMinutes": tab_freezer::minutes(),
             "tabFreezeExclusions": tab_freezer::exclusions(),
             "workspaces": self.workspaces, "workspace": self.workspace.get(),

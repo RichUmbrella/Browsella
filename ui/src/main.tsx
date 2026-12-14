@@ -167,7 +167,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     return layouts.find(value => value === saved) ?? 'compact';
   });
   const [reduceGlass, setReduceGlass] = useState(() => localStorage.getItem('reduce-glass') === 'true');
-  const reduced = reduceGlass || !!browser.performanceSaver;
+  const reduced = !!(isSurface ? browser.reduceGlass : reduceGlass) || !!browser.performanceSaver;
   const [sidebarSections, setSidebarSections] = useSidebarSections();
   const [sidebar, setSidebar] = useState(() => localStorage.getItem('sidebar-tabs') === 'true');
   const [sidebarRail, setSidebarRail] = useState(() => localStorage.getItem('sidebar-rail') === 'true');
@@ -463,6 +463,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           if (value) vars[name] = value;
         }
       }
+      if (reduced) vars['--k-reduced'] = '1';
       bridge.dispatch({type: 'setAppearanceVars', vars});
     }, 200);
     return () => window.clearTimeout(timer);

@@ -126,6 +126,8 @@ export interface BrowserState {
   tabFreezeMinutes?: number;
   /** Performance-saving mode: sooner freezing, no hover pictures, plain surfaces. */
   performanceSaver?: boolean;
+  /** The toolbar's Reduce glass, for the cards: they cannot read its storage. */
+  reduceGlass?: boolean;
   /** Sites never frozen (hosts; each covers its subdomains). */
   tabFreezeExclusions?: readonly string[];
   omni?: { query: string; open: boolean; index: number };
