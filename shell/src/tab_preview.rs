@@ -32,6 +32,7 @@ pub fn tick(browser: &Browser) {
 
 /// Takes a picture of `browser`, which must be on screen; the answer arrives in `PictureObserver`.
 pub fn capture(browser: &Browser) {
+    if super::tab_freezer::saver() { return; }
     let url = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
     // Only web pages and files: the start page and Browsella's own pages have nothing to show.
     if !["http://", "https://", "file://"].iter().any(|scheme| url.starts_with(scheme)) { return; }

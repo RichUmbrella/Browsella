@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
 import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Check, Columns2, Download, EyeOff, Gauge, History, Home, KeyRound, Keyboard, Layers, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
-import { GROUP_COLORS, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup, type Workspace } from './bridge';
+import { GROUP_COLORS, SITE_PERMISSIONS, type SitePermissionKind, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup, type Workspace } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
 import { createMockBridge } from './mock';
@@ -22,6 +22,7 @@ import { AskCard } from './ask';
 import { DownloadActions, dlStateLabel } from './download-row';
 import { LibraryPage } from './library-pages';
 import { Sidebar } from './sidebar';
+import { SidebarSections, SidebarSectionsSetting, useSidebarSections } from './sidebar-sections';
 import { PREVIEW_DELAY_MS, TabPreviewCard } from './tab-preview';
 import { PerformancePage } from './performance-page';
 import { SetupPage, type SetupStep } from './setup-page';
@@ -165,7 +166,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const saved = localStorage.getItem('layout');
     return layouts.find(value => value === saved) ?? 'compact';
   });
-  const [reduced, setReduced] = useState(() => localStorage.getItem('reduce-glass') === 'true');
+  const [reduceGlass, setReduceGlass] = useState(() => localStorage.getItem('reduce-glass') === 'true');
+  const reduced = reduceGlass || !!browser.performanceSaver;
+  const [sidebarSections, setSidebarSections] = useSidebarSections();
   const [sidebar, setSidebar] = useState(() => localStorage.getItem('sidebar-tabs') === 'true');
   const [sidebarRail, setSidebarRail] = useState(() => localStorage.getItem('sidebar-rail') === 'true');
   const [sidebarRight, setSidebarRight] = useState(() => localStorage.getItem('sidebar-side') === 'right');
@@ -1689,6 +1692,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
               localStorage.setItem('sidebar-side', next);
             }} />
         </div>
+        <SidebarSectionsSetting sections={sidebarSections} onChange={setSidebarSections} />
         {native && <fieldset className="toolbar-extras" aria-label="Toolbar buttons">
           <legend>Toolbar buttons</legend>
           {([['history', 'History'], ['downloads', 'Downloads'], ['settings', 'Settings'], ['split', 'Split view'], ['sidebar', 'Tab sidebar'], ['private', 'New private window']] as const).map(([id, label]) =>
@@ -1697,6 +1701,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <p className="settings-note">Buttons next to Bookmarks and Extensions. Downloads also appears on its own while a download is new.</p>
         </fieldset>}
         {native && <>
+          <div className="setting"><span id="performance-saver">Performance-saving mode</span>
+            <span className="setting-switch"><span className="setting-state">{browser.performanceSaver ? 'On' : 'Off'}</span>
+            <Switch aria-labelledby="performance-saver" checked={!!browser.performanceSaver}
+              onCheckedChange={enabled => bridge.dispatch({type: 'setPerformanceSaver', enabled})} /></span></div>
+          <p className="settings-note">For slow computers or battery power: background tabs freeze after 5 minutes at most (unless set to Never), tabs show no picture when you point at them, and surfaces are solid with gentler motion.</p>
           <div className="setting"><span>Freeze background tabs</span>
             <GlassSelect label="Freeze background tabs" value={browser.tabFreezeMinutes ?? 30}
               onChange={minutes => bridge.dispatch({type: 'setTabFreezing', minutes})}
@@ -1728,9 +1737,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             onCheckedChange={next => bridge.dispatch({type: 'setAutoUpdate', enabled: next})} /></span></div>
         <p className="settings-note">Off (default). On: once a day Browsella checks GitHub for a new release, downloads and verifies it, and the next launch runs it. Codec builds keep their codecs when the CEF version is unchanged.</p>
         <div className="setting"><span id="reduce-glass">Reduce glass</span>
-          <span className="setting-switch"><span className="setting-state">{reduced ? 'On' : 'Off'}</span>
-          <Switch aria-labelledby="reduce-glass" checked={reduced} onCheckedChange={value => {
-            setReduced(value);
+          <span className="setting-switch"><span className="setting-state">{reduceGlass ? 'On' : 'Off'}</span>
+          <Switch aria-labelledby="reduce-glass" checked={reduceGlass} onCheckedChange={value => {
+            setReduceGlass(value);
             localStorage.setItem('reduce-glass', String(value));
           }} /></span></div>
         <p className="settings-note">Use solid surfaces instead of translucent glass, and gentler motion.</p>
@@ -2018,7 +2027,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     {sidebarMounted && !zen && !appMode && <Sidebar opening={sidebarOpening} closing={sidebarClosing} count={orderedTabs.length} label={spaceChip || undefined} newTab={newTab}
       onClosed={() => { setSidebarMounted(false); setSidebarClosing(false); }} backdrop={photoGlass && wallStrip(true)}
       right={sidebarRight} rail={sidebarRail} onRail={next => { setSidebarRail(next); localStorage.setItem('sidebar-rail', String(next)); }}
-      width={appearance.ui.sidebarWidth} onWidth={sidebarWidth => setAppearance(current => ({...current, ui: {...current.ui, sidebarWidth}}))}>{tabs(true)}</Sidebar>}
+      width={appearance.ui.sidebarWidth} onWidth={sidebarWidth => setAppearance(current => ({...current, ui: {...current.ui, sidebarWidth}}))}>{tabs(true)}
+      {sidebarSections.length > 0 && !sidebarRail && <SidebarSections sections={sidebarSections} browser={browser} bridge={bridge} openAll={openFullPage}
+        open={url => navigate(() => bridge.dispatch({type: 'navigate', input: url}))} />}</Sidebar>}
     <div className="main-col">
     <header className="chrome">
       {photoGlass && wallStrip()}
@@ -2424,10 +2435,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             onCheckedChange={on => bridge.dispatch({type: 'setBlockingAllowed', allowed: !on})} />
         </div>}
         {(/^https?:\/\//.test(active.url)) && <>
-          {(['notifications', 'location', 'camera', 'microphone'] as const).map(kind => {
+          {(Object.keys(SITE_PERMISSIONS) as SitePermissionKind[]).filter((kind, at) => at < 4 || browser.sitePermissions?.[kind]).map(kind => {
             const current = browser.sitePermissions?.[kind] ?? null;
             return <div key={kind} className="setting">
-              <span>{kind[0].toUpperCase() + kind.slice(1)}</span>
+              <span>{SITE_PERMISSIONS[kind][0]}</span>
               <span className="actions">
                 {(['allow', 'deny', null] as const).map(decision => <Button key={decision ?? 'ask'} size="sm"
                   aria-pressed={current === decision}
@@ -2525,7 +2536,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <Button size="sm" onClick={() => bridge.dispatch({type: 'reload'})}>Reload</Button>
       </Glass>}
       {permission && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Site permission">
-        <span><strong>{permission.origin}</strong> requests access to {/camera|microphone/.test(permission.kind) ? `your ${permission.kind}` : permission.kind}.</span>
+        <span><strong>{permission.origin}</strong> wants to {permission.kind === 'files' ? 'change files you picked' : permission.kind.split(' and ').map(kind => SITE_PERMISSIONS[kind as SitePermissionKind]?.[1] ?? kind).join(' and ')}.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: false})}>Block</Button>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: true})}>Allow</Button>
       </Glass>}

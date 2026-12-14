@@ -367,6 +367,16 @@ impl Shell {
         }
     }
 
+    /// The pages on screen that can ask for a permission: the tab, the other half of a
+    /// split view, and the pop-up cards they opened.
+    pub(super) fn askers(&self) -> Vec<Browser> {
+        let cards = POPUP_ADDRESSES.with_borrow(|all| all.iter().filter(|e| asks::on_screen(e.opener)).filter_map(|e| e.popup.browser()).collect::<Vec<_>>());
+        let split = self.split_shown();
+        let active = self.tabs.get(self.active).and_then(|t| t.browser());
+        let split = self.tabs.iter().filter_map(|t| t.browser()).find(|b| split == Some(b.identifier()));
+        active.into_iter().chain(split).chain(cards).collect()
+    }
+
     pub(super) fn tab_focused(&self) -> bool {
         let Some(focused) = self.window.focused_view() else { return false };
         self.tabs.iter().any(|t| { let mut v = View::from(t); focused.is_same(Some(&mut v)) != 0 })

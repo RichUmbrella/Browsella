@@ -11,6 +11,7 @@ struct Prompt {
     callback: Answer,
 }
 
+#[derive(Clone)]
 enum Answer { Prompt(PermissionPromptCallback), Media(MediaAccessCallback, u32) }
 impl Answer {
     fn give(&self, result: PermissionRequestResult) {
@@ -23,8 +24,39 @@ impl Answer {
     }
 }
 
-/// Site permissions a user can decide on, as stored and shown.
-pub fn is_permission_kind(kind: &str) -> bool { matches!(kind, "notifications" | "location" | "camera" | "microphone") }
+/// Site permissions a user can decide on, as stored and shown, with Chromium's own setting for each.
+/// `files` (a page changing a file the user picked) has none: it is asked every time.
+pub fn permission_setting(kind: &str) -> Option<ContentSettingTypes> {
+    Some(match kind {
+        "notifications" => ContentSettingTypes::NOTIFICATIONS,
+        "location" => ContentSettingTypes::GEOLOCATION,
+        "camera" => ContentSettingTypes::MEDIASTREAM_CAMERA,
+        "microphone" => ContentSettingTypes::MEDIASTREAM_MIC,
+        "clipboard" => ContentSettingTypes::CLIPBOARD_READ_WRITE,
+        "downloads" => ContentSettingTypes::AUTOMATIC_DOWNLOADS,
+        "midi" => ContentSettingTypes::MIDI_SYSEX,
+        "fonts" => ContentSettingTypes::LOCAL_FONTS,
+        "windows" => ContentSettingTypes::WINDOW_MANAGEMENT,
+        "idle" => ContentSettingTypes::IDLE_DETECTION,
+        "keyboard" => ContentSettingTypes::KEYBOARD_LOCK,
+        "pointer" => ContentSettingTypes::POINTER_LOCK,
+        "network" => ContentSettingTypes::LOCAL_NETWORK,
+        "computer" => ContentSettingTypes::LOOPBACK_NETWORK,
+        _ => return None,
+    })
+}
+
+/// The kind a single Chromium request asks for; anything else stays refused.
+fn requested_kind(requested: u32) -> Option<&'static str> {
+    [(PermissionRequestTypes::NOTIFICATIONS, "notifications"), (PermissionRequestTypes::GEOLOCATION, "location"),
+        (PermissionRequestTypes::CLIPBOARD, "clipboard"), (PermissionRequestTypes::MULTIPLE_DOWNLOADS, "downloads"),
+        (PermissionRequestTypes::MIDI_SYSEX, "midi"), (PermissionRequestTypes::LOCAL_FONTS, "fonts"),
+        (PermissionRequestTypes::WINDOW_MANAGEMENT, "windows"), (PermissionRequestTypes::IDLE_DETECTION, "idle"),
+        (PermissionRequestTypes::KEYBOARD_LOCK, "keyboard"), (PermissionRequestTypes::POINTER_LOCK, "pointer"),
+        (PermissionRequestTypes::LOCAL_NETWORK, "network"), (PermissionRequestTypes::LOOPBACK_NETWORK, "computer"),
+        (PermissionRequestTypes::FILE_SYSTEM_ACCESS, "files"),
+    ].into_iter().find(|(kind, _)| kind.get_raw() as u32 == requested).map(|(_, name)| name)
+}
 
 /// The remembered answer for `kind` ("camera and microphone" is two kinds):
 /// refused if any part is, allowed only if every part is.
@@ -41,8 +73,6 @@ fn ask(tab: i32, id: u64, origin: String, kind: &'static str, callback: Answer) 
     if let Some(allow) = remembered(&origin, kind) {
         return callback.give(if allow { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
     }
-    // A pop-up window has no place to show the question.
-    if super::is_popup(tab) { return callback.give(PermissionRequestResult::DENY); }
     let previous = PROMPTS.with_borrow_mut(|prompts| {
         prompts.insert(tab, Prompt { id, origin, kind, expires: Instant::now() + Duration::from_secs(45), callback })
     });
@@ -230,13 +260,7 @@ pub fn prompts(browser: &Browser) -> Value {
 /// Chromium keeps its own answer per site and stops asking once it has one, so
 /// Browsella's Allow, Block and Ask must reach it too.
 pub fn set_chromium_permission(browser: &Browser, origin: &str, kind: &str, allow: Option<bool>) {
-    let kind = match kind {
-        "notifications" => ContentSettingTypes::NOTIFICATIONS,
-        "location" => ContentSettingTypes::GEOLOCATION,
-        "camera" => ContentSettingTypes::MEDIASTREAM_CAMERA,
-        "microphone" => ContentSettingTypes::MEDIASTREAM_MIC,
-        _ => return,
-    };
+    let Some(kind) = permission_setting(kind) else { return };
     let value = match allow {
         Some(true) => ContentSettingValues::ALLOW,
         Some(false) => ContentSettingValues::BLOCK,
@@ -245,6 +269,11 @@ pub fn set_chromium_permission(browser: &Browser, origin: &str, kind: &str, allo
     let Some(context) = browser.host().and_then(|host| host.request_context()) else { return };
     let origin = CefString::from(origin);
     context.set_content_setting(Some(&origin), Some(&origin), kind, value);
+}
+
+wrap_task! {
+    struct GivePermission { callback: Answer, result: PermissionRequestResult }
+    impl Task { fn execute(&self) { self.callback.give(self.result); } }
 }
 
 pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()> {
@@ -259,7 +288,7 @@ pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()
     let result = if !current { PermissionRequestResult::DISMISS }
         else if allow { PermissionRequestResult::ACCEPT }
         else { PermissionRequestResult::DENY };
-    if current {
+    if current && prompt.kind != "files" {
         for kind in prompt.kind.split(" and ") { set_chromium_permission(browser, &prompt.origin, kind, Some(allow)); }
         // Persist via the Pending queue: resolve_permission runs inside
         // dispatch (SHELL already mutably borrowed there).
@@ -267,7 +296,9 @@ pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()
             origin: prompt.origin.clone(), kind: prompt.kind.to_owned(), allow,
         });
     }
-    prompt.callback.give(result);
+    // The click on Allow took the keyboard; some answers (the clipboard) only work in the page that has it.
+    if let Some(view) = browser_view_get_for_browser(Some(&mut browser.clone())) { view.request_focus(); }
+    post_delayed_task(ThreadId::UI, Some(&mut GivePermission::new(prompt.callback, result)), 60);
     Some(())
 }
 
@@ -315,6 +346,11 @@ wrap_request_handler! {
             eprintln!("Browsella: page process ended ({status:?}, {code})");
             CRASHED.with_borrow_mut(|tabs| { tabs.insert(browser.identifier()); });
         }
+
+        fn on_render_process_unresponsive(&self, browser: Option<&mut Browser>, callback: Option<&mut UnresponsiveProcessCallback>) -> i32 {
+            super::asks::hung(browser, callback)
+        }
+        fn on_render_process_responsive(&self, browser: Option<&mut Browser>) { super::asks::recovered(browser); }
 
         // Middle-click, Ctrl+click and Shift+click arrive here, not in
         // on_before_popup. Unhandled, Alloy tabs navigated in place and the
@@ -412,12 +448,7 @@ wrap_permission_handler! {
             let details = browser.zip(origin).and_then(|(browser, origin)| {
                 let origin = super::web_url(&origin.to_string())?.origin().ascii_serialization();
                 if browser_origin(browser).as_ref() != Some(&origin) { return None; }
-                let kind = match requested {
-                    kind if kind == PermissionRequestTypes::NOTIFICATIONS.get_raw() => "notifications",
-                    kind if kind == PermissionRequestTypes::GEOLOCATION.get_raw() => "location",
-                    _ => return None,
-                };
-                Some((browser.identifier(), origin, kind))
+                Some((browser.identifier(), origin, requested_kind(requested)?))
             });
             if let Some((tab, origin, kind)) = details {
                 ask(tab, id, origin, kind, Answer::Prompt(callback.clone()));
@@ -1076,6 +1107,11 @@ wrap_context_menu_handler! {
             } else if has_selection {
                 item(CTX_COPY, "Copy");
                 model.add_separator();
+            }
+            // An extension's pop-up has no history, address or source of its own to show.
+            if browser.as_ref().is_some_and(|b| b.identifier() == super::asks::EXT_POPUP.load(std::sync::atomic::Ordering::Relaxed)) {
+                item(CTX_INSPECT, "Inspect");
+                return;
             }
             item(CTX_BACK, "Back");
             item(CTX_FORWARD, "Forward");

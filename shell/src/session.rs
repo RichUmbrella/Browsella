@@ -319,7 +319,7 @@ impl Session {
         session.site_permissions.retain(|key, value| {
             let valid_value = matches!(value.as_str(), "allow" | "deny");
             let valid_key = key.rsplit_once('|').is_some_and(|(origin, kind)| {
-                super::content_requests::is_permission_kind(kind) && super::web_url(origin).is_some()
+                super::content_requests::permission_setting(kind).is_some() && super::web_url(origin).is_some()
             });
             valid_value && valid_key
         });

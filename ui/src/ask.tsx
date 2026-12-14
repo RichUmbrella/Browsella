@@ -55,6 +55,21 @@ export function AskCard({ask, closing, bridge, focus}: {
       </form>
     </div>
   </Glass>;
+  if (ask.type === 'hung') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
+    aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); answer(false); } }}>
+    <div ref={body}>
+      {/* Waiting is the safe answer, so it has the focus and Enter. */}
+      <form onSubmit={event => { event.preventDefault(); answer(false); }}>
+        <strong id="page-dialog-title">This page isn’t responding</strong>
+        <p id="page-dialog-text">You can wait for it, or stop it. Stopping loses anything you typed there.</p>
+        <div className="actions">
+          <Button type="button" onClick={() => answer(true)}>Stop page</Button>
+          <Button type="submit" variant="filled">Wait</Button>
+        </div>
+      </form>
+    </div>
+  </Glass>;
   const [title, message] = ask.type === 'leave' ? ['Leave this page?', 'Changes you made may not be saved.']
     : ask.type === 'reload' ? ['Reload this page?', 'Changes you made may not be saved.']
     : [`${ask.site} says`, ask.text];

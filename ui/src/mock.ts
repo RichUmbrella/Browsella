@@ -33,6 +33,7 @@ export function createMockBridge(): BrowserBridge {
     tabs = order;
   };
   let closedTabs: string[] = [];
+  let performanceSaver = typeof location !== 'undefined' && new URLSearchParams(location.search).has('saver'); // ?saver: local tests only
   let bookmarks: Bookmark[] = [];
   const listeners = new Set<() => void>();
   const active = () => tabs.find(tab => tab.id === activeId)!;
@@ -46,6 +47,7 @@ export function createMockBridge(): BrowserBridge {
     passwordStore: 'keyring',
     activeId,
     downloadsDir,
+    performanceSaver,
     bookmarks: [...bookmarks],
     canReopenClosed: closedTabs.length > 0,
     canGoBack: active().index > 0,
@@ -66,6 +68,7 @@ export function createMockBridge(): BrowserBridge {
     dispatch(command) {
       const tab = active();
       switch (command.type) {
+        case 'setPerformanceSaver': performanceSaver = command.enabled; break;
         case 'newTab':
           activeId = nextId++;
           tabs.push({id: activeId, entries: ['browsella://start'], index: 0, pinned: false, muted: false, group: null});

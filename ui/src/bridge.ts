@@ -1,9 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-export type SitePermissionKind = 'notifications' | 'location' | 'camera' | 'microphone';
+/** What each site permission lets a site do, as the prompt says it. The shell knows the same kinds (`permission_setting`). */
+export const SITE_PERMISSIONS = {
+  notifications: ['Notifications', 'send you notifications'],
+  location: ['Location', 'know your location'],
+  camera: ['Camera', 'use your camera'],
+  microphone: ['Microphone', 'use your microphone'],
+  clipboard: ['Clipboard', 'read what you copied'],
+  downloads: ['Several downloads', 'download several files'],
+  midi: ['MIDI devices', 'control and reprogram your MIDI devices'],
+  fonts: ['Fonts', 'see the fonts on your computer'],
+  windows: ['Window placement', 'place windows on all your screens'],
+  idle: ['Activity', 'know when you are away from your computer'],
+  keyboard: ['Keyboard capture', 'capture all keyboard shortcuts'],
+  pointer: ['Pointer capture', 'hide and capture your pointer'],
+  network: ['Local network', 'reach other devices on your network'],
+  computer: ['Apps on this computer', 'reach other apps and services on this computer'],
+} as const;
+export type SitePermissionKind = keyof typeof SITE_PERMISSIONS;
 /** A page dialog or page menu the shell wants drawn and answered. */
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
-  | { type: 'leave' } | { type: 'reload' }
+  | { type: 'leave' } | { type: 'reload' } | { type: 'hung' }
   | { type: 'savePassword'; site: string; username: string; stored?: string }
   | { type: 'menu'; items: readonly ({ id: number; label: string; enabled: boolean } | null)[] });
 
@@ -94,6 +111,8 @@ export interface BrowserState {
   blockingEnabled?: boolean;
   /** Minutes a background tab stays hidden before it is frozen; 0 = never. */
   tabFreezeMinutes?: number;
+  /** Performance-saving mode: sooner freezing, no hover pictures, plain surfaces. */
+  performanceSaver?: boolean;
   /** Sites never frozen (hosts; each covers its subdomains). */
   tabFreezeExclusions?: readonly string[];
   omni?: { query: string; open: boolean; index: number };
@@ -165,6 +184,7 @@ export type BrowserCommand =
   | { type: 'closeExtensionPopup' | 'cancelExtensionInstall' | 'dismissExtensionInstall' | 'restart' }
   | { type: 'removeWebApp'; slug: string }
   | { type: 'getPasswords' }
+  | { type: 'reopenVault'; fresh: boolean }
   | { type: 'fillLogin'; origin: string; username: string }
   | { type: 'setSitePermission'; kind: SitePermissionKind; decision: 'allow' | 'deny' | null }
   | { type: 'setRestoreTabs'; enabled: boolean }
@@ -204,6 +224,7 @@ export type BrowserCommand =
   | { type: 'setZoom'; percent: number }
   | { type: 'setBlocking'; enabled: boolean }
   | { type: 'setTabFreezing'; minutes: number }
+  | { type: 'setPerformanceSaver'; enabled: boolean }
   | { type: 'setFreezeExclusion'; site: string; excluded: boolean }
   | { type: 'setDownloadsDir'; dir: string }
   | { type: 'find'; text: string; direction: 'initial' | 'next' | 'previous' }

@@ -1046,6 +1046,9 @@ wrap_request_handler! {
 wrap_life_span_handler! {
     struct ExtPopupLife;
     impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser { asks::EXT_POPUP.store(browser.identifier(), Ordering::Relaxed); }
+        }
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let id = browser.as_deref().map(|b| b.identifier()).unwrap_or(-1);
             defer(Pending::CloseExtPopup(id));
@@ -1152,6 +1155,8 @@ wrap_client! {
         fn download_handler(&self) -> Option<DownloadHandler> { Some(content_requests::ContentDownloads::new()) }
         fn load_handler(&self) -> Option<LoadHandler> { Some(ExtPopupLoad::new()) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(ExtPopupDisplay::new()) }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(content_requests::PageMenu::new()) }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(asks::PageDialogs::new()) }
     }
 }
 
@@ -1306,6 +1311,7 @@ enum Command {
     GetPerformance,
     SetBlocking { enabled: bool },
     SetTabFreezing { minutes: u32 },
+    SetPerformanceSaver { enabled: bool },
     /// Adds (`excluded`) or removes a site that is never frozen.
     SetFreezeExclusion { site: String, excluded: bool },
     /// Makes a workspace and shows it.
@@ -1381,6 +1387,8 @@ enum Command {
     /// Passwords are fetched on demand (Settings) instead of riding every
     /// state reply — the list can be large.
     GetPasswords,
+    /// Tries the keyring again; `fresh` starts a new vault if it still fails (the old file is kept).
+    ReopenVault { fresh: bool },
     RevealPassword { origin: String, username: String },
     EditPassword { origin: String, username: String,
         #[serde(default, rename = "newUsername", skip_serializing_if = "Option::is_none")] new_username: Option<String>,
@@ -2175,7 +2183,7 @@ impl Shell {
         let split = self.split_shown().unwrap_or(-1);
         if (asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier())
             | (asks::SPLIT_TAB.swap(split, Ordering::Relaxed) != split) { place_popup_cards(&self.window, false); }
-        if asks::tab().is_some_and(|tab| tab != active.identifier()) { let _ = self.set_popover(None); }
+        if asks::tab().is_some_and(|tab| !asks::on_screen(tab)) { let _ = self.set_popover(None); }
         // A restored tab still opening has its address nowhere else: Stop and Reload keep it.
         if matches!(command, Command::Reload) && wake_again(&active) { return self.state(); }
         if matches!(command, Command::Stop) { doze(active.identifier()); }
@@ -2262,6 +2270,7 @@ impl Shell {
                 network_blocker::set_enabled(enabled).ok()?;
             }
             Command::SetTabFreezing { minutes } => { tab_freezer::set_minutes(minutes).ok()?; }
+            Command::SetPerformanceSaver { enabled } => { tab_freezer::set_saver(enabled).ok()?; }
             Command::SetFreezeExclusion { site, excluded } => { if !tab_freezer::set_excluded(&site, excluded) { return None; } }
             Command::NewWorkspace { name } => {
                 let name: String = name.trim().chars().take(40).collect();
@@ -2312,7 +2321,7 @@ impl Shell {
             Command::Stop => {
                 active.stop_load();
             }
-            Command::ResolvePermission { id, allow } => content_requests::resolve_permission(&active, &id, allow)?,
+            Command::ResolvePermission { id, allow } => self.askers().iter().find_map(|page| content_requests::resolve_permission(page, &id, allow))?,
             Command::ResolveDownload { id, allow } => content_requests::resolve_download(id, allow)?,
             Command::PauseDownload { id } => content_requests::pause_download(id, true)?,
             Command::ResumeDownload { id } => content_requests::pause_download(id, false)?,
@@ -2924,7 +2933,7 @@ impl Shell {
                 self.show_active();
             }
             Command::SetSitePermission { kind, decision } => {
-                if !content_requests::is_permission_kind(&kind) { return None; }
+                if content_requests::permission_setting(&kind).is_none() { return None; }
                 if !matches!(decision.as_deref(), None | Some("allow") | Some("deny")) { return None; }
                 let url = CefString::from(&active.main_frame()?.url()).to_string();
                 let origin = web_url(&url)?.origin().ascii_serialization();
@@ -2947,6 +2956,10 @@ impl Shell {
                 if enabled && !self.private && APP_IDENTITY.get().is_none() { updater::spawn(); }
             }
             Command::Lists => return Some(self.lists()),
+            Command::ReopenVault { fresh } => {
+                if !matches!(self.vault, Some(vault::Store::SessionOnly { .. })) { return None; }
+                vault::reopen(self.session_path.as_ref()?.parent()?.to_path_buf(), fresh);
+            }
             Command::GetPasswords => return Some(self.password_list()),
             Command::RevealPassword { origin, username } => return self.reveal_password(&origin, &username),
             Command::TabPreview { id } => return Some(serde_json::json!({"image": tab_preview::picture(id)}).to_string()),
@@ -3851,6 +3864,8 @@ wrap_window_delegate! {
                                 host.exit_fullscreen(1);
                             }
                             shell.set_page_fullscreen(id, false);
+                        } else if shell.popover_kind.as_ref().is_some_and(|kind| kind.starts_with("ask:")) {
+                            let _ = shell.set_popover(None); // the extension pop-up's own menu or dialog first
                         } else {
                             shell.close_ext_popup();
                         }

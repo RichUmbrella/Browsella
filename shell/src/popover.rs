@@ -14,6 +14,12 @@ pub(super) fn popup_width(preferred: i32, window: i32) -> i32 {
     preferred.clamp(25, 800).min((window - 16).max(1))
 }
 
+/// True when card `kind` is a menu or dialog of the open extension pop-up.
+fn ext_asks(kind: &Option<String>) -> bool {
+    let ext = asks::EXT_POPUP.load(Ordering::Relaxed);
+    ext != -1 && kind.is_some() && asks::kind() == *kind && asks::tab() == Some(ext)
+}
+
 impl Shell {
     pub(super) fn popover_frame(&self) -> Option<Frame> {
         self.popover.as_ref()?.browser()?.main_frame()
@@ -152,6 +158,8 @@ impl Shell {
                 host.close_browser(1);
             }
             self.retired_ext_popups.push((id, overlay, view));
+            // Its menu or dialog goes with it.
+            if asks::EXT_POPUP.swap(-1, Ordering::Relaxed) != -1 && asks::tab() == Some(id) { let _ = self.set_popover(None); }
         }
     }
 
@@ -164,6 +172,8 @@ impl Shell {
             }
             self.ext_popup.take();
             self.ext_popup_dir = None;
+            asks::EXT_POPUP.store(-1, Ordering::Relaxed);
+            if asks::tab() == Some(browser_id) { let _ = self.set_popover(None); }
             self.window.remove_accelerator(4);
             self.ext_popup_y = None;
             self.ext_photo.set(None);
@@ -261,11 +271,13 @@ impl Shell {
             self.popover_ready.set(false);
             self.popover_quiet.set(false);
         }
-        if kind.is_some() { self.close_ext_popup(); }
+        // An extension pop-up stays under its own menu or dialog.
+        if kind.is_some() && !ext_asks(&kind) { self.close_ext_popup(); }
         match &kind {
             None => {
                 // Closing a focused popover (Escape, a menu item) hands focus back to the chrome.
-                if was_ask { self.refocus(); }
+                if let Some(ext) = self.ext_popup.as_ref().filter(|_| was_ask) { ext.request_focus(); }
+                else if was_ask { self.refocus(); }
                 else if self.popover.as_ref().is_some_and(|view| View::from(view).has_focus() != 0) {
                     self.chrome.request_focus();
                 }
@@ -398,6 +410,8 @@ impl Shell {
     pub(super) fn ext_outside_focused(&self) -> bool {
         let Some(ext) = &self.ext_popup else { return false };
         if !self.ext_shown.get() { return false; }
+        // Any other card closes the pop-up, so this one is its own menu or dialog.
+        if self.popover_kind.as_ref().is_some_and(|kind| kind.starts_with("ask:")) { return false; }
         if View::from(ext).has_focus() != 0 { self.ext_had_focus.set(true); return false; }
         if self.ext_opened_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) { return false; }
         // Focus never reached the popup (e.g. the opening click also activated

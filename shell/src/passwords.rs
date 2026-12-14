@@ -16,7 +16,12 @@ wrap_task! {
                 let shell = slot.as_mut()?;
                 // No vault: a private window (or not open yet), never offered.
                 shell.vault.as_ref()?;
-                let login = &self.login;
+                let mut login = self.login.clone();
+                // A password page on its own: the name came from the page before it.
+                if login.username.is_empty() {
+                    login.username = NAME.with_borrow_mut(|last| last.take()).filter(|(tab, origin, _, at)| *tab == self.tab && *origin == login.origin && at.elapsed().as_secs() < 600)
+                        .map(|(_, _, name, _)| name).unwrap_or_default();
+                }
                 if shell.never_save.contains(&login.origin) { return None; }
                 if shell.passwords.iter().any(|p| p.origin == login.origin && p.username == login.username && p.password == login.password) { return None; }
                 shell.pending_login = Some((self.tab, login.clone()));
@@ -27,6 +32,15 @@ wrap_task! {
         }
     }
 }
+
+wrap_task! {
+    // The first page of a sign-in split over two: only a name so far.
+    struct NameSeen { tab: i32, origin: String, name: String }
+    impl Task {
+        fn execute(&self) { NAME.with_borrow_mut(|last| *last = Some((self.tab, self.origin.clone(), self.name.clone(), std::time::Instant::now()))); }
+    }
+}
+thread_local! { static NAME: RefCell<Option<(i32, String, String, std::time::Instant)>> = const { RefCell::new(None) }; }
 
 wrap_task! {
     struct OfferSave { tab: i32 }
@@ -67,7 +81,10 @@ pub fn capture(request: &Request, top: &str, initiator: &str, tab: i32) {
     // The initiator can be the page's address or its bare origin.
     if web_url(initiator).map(|url| url.origin().ascii_serialization()).as_deref() != Some(origin.as_str()) { return; }
     let Some(body) = request.post_data().and_then(|data| post_bytes(&data)) else { return };
-    let Some((username, password)) = login_fields(&body) else { return };
+    let Some((username, password)) = login_fields(&body) else {
+        if let Some(name) = name_only(&body) { post_task(ThreadId::UI, Some(&mut NameSeen::new(tab, origin, name))); }
+        return;
+    };
     post_task(ThreadId::UI, Some(&mut LoginSeen::new(tab, session::StoredPassword { origin, username, password })));
 }
 
@@ -88,9 +105,8 @@ fn post_bytes(data: &PostData) -> Option<Vec<u8>> {
     Some(body)
 }
 
-/// (username, password) from a form or JSON body. The password field is required; the username may be empty.
-fn login_fields(body: &[u8]) -> Option<(String, String)> {
-    let fields: Vec<(String, String)> = match serde_json::from_slice::<serde_json::Value>(body) {
+fn body_fields(body: &[u8]) -> Vec<(String, String)> {
+    match serde_json::from_slice::<serde_json::Value>(body) {
         Ok(serde_json::Value::Object(map)) => {
             let mut fields = Vec::new();
             // One level of nesting covers `{"user": {"email": …, "password": …}}`.
@@ -104,7 +120,22 @@ fn login_fields(body: &[u8]) -> Option<(String, String)> {
             fields
         }
         _ => url::form_urlencoded::parse(body).into_owned().collect(),
-    };
+    }
+}
+
+const NAME_FIELDS: [&str; 7] = ["username", "email", "user", "login", "identifier", "log", "account"];
+
+/// The name alone, from a body with no password field at all.
+fn name_only(body: &[u8]) -> Option<String> {
+    let fields = body_fields(body);
+    if fields.iter().any(|(key, value)| !value.is_empty() && key.to_ascii_lowercase().contains("pass")) { return None; }
+    NAME_FIELDS.iter().find_map(|name| fields.iter().find(|(key, value)| key.eq_ignore_ascii_case(name) && !value.is_empty()))
+        .map(|(_, value)| value.chars().take(512).collect())
+}
+
+/// (username, password) from a form or JSON body. The password field is required; the username may be empty.
+fn login_fields(body: &[u8]) -> Option<(String, String)> {
+    let fields = body_fields(body);
     let lower = |key: &str| key.to_ascii_lowercase();
     // A second password field (confirm, new) means sign-up or change: not offered.
     let passwords: Vec<&(String, String)> = fields.iter().filter(|(key, _)| { let k = lower(key); (k.contains("pass") || k == "pwd") && !k.contains("passkey") }).collect();
@@ -115,7 +146,7 @@ fn login_fields(body: &[u8]) -> Option<(String, String)> {
         let k = lower(key);
         !value.is_empty() && !k.contains("remember") && if exact { k == *w } else { k.contains(w) }
     }));
-    let username = named(true, &["username", "email", "user", "login", "identifier", "log", "account"])
+    let username = named(true, &NAME_FIELDS)
         .or_else(|| named(false, &["user", "email", "login", "identifier", "account", "name"])).map(|(_, value)| value.chars().take(512).collect()).unwrap_or_default();
     Some((username, password.clone()))
 }
@@ -177,7 +208,14 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::login_fields;
+    use super::{login_fields, name_only};
+
+    #[test]
+    fn reads_the_name_page_of_a_split_sign_in() {
+        assert_eq!(name_only(b"csrf=1&identifier=me%40a.test"), Some("me@a.test".into()));
+        assert_eq!(name_only(b"email=me&password=x"), None);
+        assert_eq!(name_only(b"q=search"), None);
+    }
 
     #[test]
     fn finds_sign_ins_but_not_sign_ups() {

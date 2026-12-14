@@ -6,6 +6,8 @@ use cef::{rc::*, *};
 use std::{cell::{Cell, RefCell}, collections::BTreeMap};
 
 const PROBE_MS: i64 = 2000;
+/// Sixteen seconds, about Chromium's own patience.
+const STUCK_AFTER: u32 = 8;
 const PLAYING: &str = "[...document.querySelectorAll('video')].some(v => !v.paused && !v.ended && v.readyState > 2 \
     && !v.disablePictureInPicture) || !!document.pictureInPictureElement";
 // The playing video, else the largest one; a second press brings it back.
@@ -19,6 +21,7 @@ thread_local! {
     /// The tab whose video is playing (or in picture-in-picture), if it is the one on screen.
     static PLAYING_TAB: Cell<Option<i32>> = const { Cell::new(None) };
     static PROBE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static MISSED: Cell<u32> = const { Cell::new(0) };
     static OBSERVERS: RefCell<BTreeMap<i32, Registration>> = const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -40,6 +43,19 @@ fn evaluate(browser: &Browser, expression: &str, gesture: bool) -> Option<i32> {
     (id != 0).then_some(id)
 }
 
+/// Ends a page that no longer answers; handled outside the page's own thread, so a busy script can't stop it.
+pub fn stop(browser: &Browser) {
+    if let Some(host) = browser.host() { host.execute_dev_tools_method(0, Some(&"Page.crash".into()), None); }
+}
+
+/// Counts probes in a row the tab on screen left unanswered (one every `PROBE_MS`), and asks about the page after `STUCK_AFTER`.
+fn watch(browser: &Browser, can_answer: bool) {
+    let waiting = can_answer && PROBE.get().is_some_and(|(tab, _)| tab == browser.identifier());
+    let missed = if waiting { MISSED.get() + 1 } else { 0 };
+    MISSED.set(if missed == STUCK_AFTER { 0 } else { missed });
+    if missed == STUCK_AFTER { super::asks::stuck(browser); }
+}
+
 /// Starts picture-in-picture in `browser`, or ends it.
 pub fn toggle(browser: &Browser) { let _ = evaluate(browser, TOGGLE, true); }
 
@@ -48,6 +64,7 @@ fn probe(browser: &Browser) {
     let id = browser.identifier();
     let url = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
     if !url.starts_with("http://") && !url.starts_with("https://") {
+        PROBE.set(None);
         if PLAYING_TAB.replace(None).is_some() { super::changed(); }
         return;
     }
@@ -66,6 +83,7 @@ wrap_dev_tools_message_observer! {
             let id = browser.identifier();
             if PROBE.get() != Some((id, message_id)) { return; }
             PROBE.set(None);
+            super::asks::recovered(Some(browser));
             let playing = success != 0 && result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())
                 .and_then(|v| v.pointer("/result/value").and_then(serde_json::Value::as_bool)) == Some(true);
             let now = playing.then_some(id);
@@ -80,6 +98,12 @@ wrap_task! {
     impl Task {
         fn execute(&self) {
             let active = super::peek(|slot| slot.as_ref().and_then(|shell| shell.tabs.get(shell.active)?.browser()));
+            // A page also waits while a dialog of ours, the system's (print) or a DevTools breakpoint holds it.
+            let front = super::peek(|slot| slot.as_ref().is_some_and(|shell| shell.window.is_active() != 0));
+            if let Some(page) = &active {
+                watch(page, front && !super::asks::open() && !super::content_requests::crashed(page.identifier())
+                    && page.host().is_some_and(|host| host.has_dev_tools() == 0));
+            }
             match active {
                 Some(browser) => { probe(&browser); super::tab_preview::tick(&browser); }
                 None => if PLAYING_TAB.replace(None).is_some() { super::changed(); },

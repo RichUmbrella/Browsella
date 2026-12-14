@@ -15,6 +15,7 @@ use super::session::StoredPassword;
 
 const MAGIC: &[u8] = b"BROWSELLA-VAULT-1\n";
 const FILE: &str = "passwords.vault";
+const ENTRY: &str = "passwords.vault.entry";
 const LEGACY: &str = "passwords.json";
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, Debug)]
@@ -81,9 +82,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn key_from(raw: &[u8]) -> Option<LessSafeKey> { Some(LessSafeKey::new(UnboundKey::new(&AES_256_GCM, raw).ok()?)) }
 
 /// The keyring entry's name for this profile (a hash: no folder names in the keyring).
+/// A vault started over gets a new name (`ENTRY`), so the old vault's key is never replaced.
 fn keyring_id(profile: &Path) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(profile.as_os_str().as_encoded_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect()
+    let entry = std::fs::read(profile.join(ENTRY)).unwrap_or_default();
+    Sha256::digest([profile.as_os_str().as_encoded_bytes(), &entry].concat()).iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Long enough to answer an unlock prompt. A keyring that never answers (no prompter on the bus)
@@ -125,6 +128,28 @@ fn hex_decode(text: &str) -> Option<Vec<u8>> {
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
 }
 
+/// Moves the vault file to a free `.bad` name beside it and returns that name.
+fn set_aside(profile: &Path) -> Option<PathBuf> {
+    let kept = (0..100).map(|n| profile.join(format!("passwords.vault.bad{}", if n == 0 { String::new() } else { n.to_string() }))).find(|to| !to.exists())?;
+    std::fs::rename(profile.join(FILE), &kept).ok().map(|()| kept)
+}
+
+/// Starts an empty vault under a new keyring entry, or puts everything back if the keyring refuses.
+fn start_over(profile: &Path, load: impl Fn(&Path) -> (Contents, Store)) -> Option<(Contents, Store)> {
+    let mut name = [0u8; 16];
+    SystemRandom::new().fill(&mut name).ok()?;
+    let entry = profile.join(ENTRY);
+    let before = std::fs::read(&entry).ok();
+    let kept = set_aside(profile)?;
+    if write_atomic(&entry, &name).is_ok() {
+        let loaded = load(profile);
+        if matches!(loaded.1, Store::Sealed { .. }) { return Some(loaded); }
+    }
+    let _ = match before { Some(name) => write_atomic(&entry, &name), None => std::fs::remove_file(&entry) };
+    let _ = std::fs::rename(kept, profile.join(FILE));
+    None
+}
+
 /// Opens (or creates) the profile's vault. Can wait on a keyring unlock prompt: run off the UI thread.
 pub fn load(profile: &Path) -> (Contents, Store) {
     let path = profile.join(FILE);
@@ -141,8 +166,7 @@ pub fn load(profile: &Path) -> (Contents, Store) {
             Some(contents) => (contents, Store::Sealed { path: path.clone(), key }),
             None => {
                 // Damaged, or a key from elsewhere: keep the file (and any kept before), start again beside it.
-                let kept = (0..100).map(|n| profile.join(format!("passwords.vault.bad{}", if n == 0 { String::new() } else { n.to_string() }))).find(|to| !to.exists());
-                if kept.is_some_and(|to| std::fs::rename(&path, to).is_ok()) { (Contents::default(), Store::Sealed { path: path.clone(), key }) }
+                if set_aside(profile).is_some() { (Contents::default(), Store::Sealed { path: path.clone(), key }) }
                 else { (Contents::default(), Store::SessionOnly { reason: "keyring-locked" }) }
             }
         },
@@ -200,6 +224,22 @@ pub fn start(profile: PathBuf) {
     });
 }
 
+/// Tries the keyring again in the background, once at a time; `fresh` starts over if the vault still can't be opened.
+pub fn reopen(profile: PathBuf, fresh: bool) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::SeqCst;
+    if BUSY.swap(true, SeqCst) { return; }
+    std::thread::spawn(move || {
+        let mut loaded = load(&profile);
+        if fresh && matches!(loaded.1, Store::SessionOnly { .. }) && profile.join(FILE).exists() {
+            if let Some(new) = start_over(&profile, load) { loaded = new; }
+        }
+        if let Ok(mut slot) = LOADED.lock() { *slot = Some(loaded); }
+        BUSY.store(false, SeqCst);
+        super::changed();
+    });
+}
+
 pub fn take_loaded() -> Option<(Contents, Store)> { LOADED.lock().ok()?.take() }
 
 #[cfg(test)]
@@ -229,6 +269,22 @@ mod tests {
         bytes[last] ^= 1;
         assert_eq!(open(&key, &bytes), None);
         assert_eq!(open(&key_from(&[8u8; 32]).unwrap(), &seal(&key, &Contents::default()).unwrap()), None);
+    }
+
+    #[test]
+    fn starting_over_keeps_the_old_vault_and_its_key() {
+        let dir = std::env::temp_dir().join(format!("browsella-vault-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), b"old").unwrap();
+        let id = keyring_id(&dir);
+        // The keyring refuses: everything is as it was.
+        assert!(start_over(&dir, |_| (Contents::default(), Store::SessionOnly { reason: "no-keyring" })).is_none());
+        assert_eq!((std::fs::read(dir.join(FILE)).unwrap(), keyring_id(&dir)), (b"old".to_vec(), id.clone()));
+        let made = start_over(&dir, |p| (Contents::default(), Store::Sealed { path: p.join(FILE), key: key_from(&[1u8; 32]).unwrap() }));
+        assert!(made.is_some());
+        assert_eq!(std::fs::read(dir.join("passwords.vault.bad")).unwrap(), b"old");
+        assert_ne!(keyring_id(&dir), id);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -5,12 +5,15 @@
 //! shown again. Tabs that play media or embed an autoplay player are skipped.
 use cef::{rc::*, *};
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, fs, path::PathBuf,
-    sync::{OnceLock, atomic::{AtomicU32, Ordering}}, time::{Duration, Instant}};
+    sync::{OnceLock, atomic::{AtomicBool, AtomicU32, Ordering}}, time::{Duration, Instant}};
 
 pub const CHOICES: [u32; 5] = [0, 5, 15, 30, 60];
 const DEFAULT_MINUTES: u32 = 30;
 static SETTINGS: OnceLock<PathBuf> = OnceLock::new();
 static MINUTES: AtomicU32 = AtomicU32::new(DEFAULT_MINUTES);
+/// Performance-saving mode: tabs freeze sooner and no hover pictures are taken; the interface drops its glass.
+static SAVER: AtomicBool = AtomicBool::new(false);
+const SAVER_MINUTES: u32 = 5;
 /// Sites never frozen (a host covers its subdomains), one per line in `tab-freeze-exclusions`.
 static EXCLUDED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
 // shortcut: cross-origin iframes are opaque to this probe, so any embed allowed
@@ -37,6 +40,7 @@ pub fn configure(profile: PathBuf) {
     let saved = fs::read_to_string(profile.join("tab-freeze-minutes")).ok()
         .and_then(|text| text.trim().parse().ok()).filter(|m| CHOICES.contains(m));
     MINUTES.store(saved.unwrap_or(DEFAULT_MINUTES), Ordering::Relaxed);
+    SAVER.store(profile.join("performance-saver").exists(), Ordering::Relaxed);
     if let Ok(text) = fs::read_to_string(profile.join("tab-freeze-exclusions")) {
         if let Ok(mut all) = EXCLUDED.lock() { all.extend(text.lines().filter_map(clean_host)); }
     }
@@ -44,6 +48,19 @@ pub fn configure(profile: PathBuf) {
 }
 
 pub fn minutes() -> u32 { MINUTES.load(Ordering::Relaxed) }
+
+pub fn saver() -> bool { SAVER.load(Ordering::Relaxed) }
+
+pub fn set_saver(on: bool) -> std::io::Result<()> {
+    if let Some(file) = SETTINGS.get().map(|profile| profile.join("performance-saver")) {
+        if on { fs::write(file, "")?; } else if file.exists() { fs::remove_file(file)?; }
+    }
+    SAVER.store(on, Ordering::Relaxed);
+    Ok(())
+}
+
+/// The delay in force. "Never" is the user's own choice and stays never.
+fn delay(minutes: u32, saver: bool) -> u32 { if saver { minutes.min(SAVER_MINUTES) } else { minutes } }
 
 pub fn set_minutes(value: u32) -> std::io::Result<()> {
     if !CHOICES.contains(&value) { return Err(std::io::ErrorKind::InvalidInput.into()); }
@@ -98,7 +115,7 @@ pub fn forget(id: i32) {
 /// Called periodically for every tab: starts a busy probe for a web tab that
 /// has been hidden longer than the delay; the observer freezes it if idle.
 pub fn consider(browser: &Browser, exempt: bool) {
-    let minutes = minutes();
+    let minutes = delay(minutes(), saver());
     let id = browser.identifier();
     let due = STATE.with_borrow(|s| !s.frozen.contains(&id) && !s.probes.iter().any(|(b, _)| *b == id)
         && s.hidden_at.get(&id).is_some_and(|t| t.elapsed() >= Duration::from_secs(minutes as u64 * 60)));
@@ -161,6 +178,11 @@ mod tests {
         assert!(!probe_idle(br#"{"result":{"type":"boolean","value":true}}"#));
         assert!(!probe_idle(br#"{"exceptionDetails":{}}"#));
         assert!(!probe_idle(b"garbage"));
+    }
+
+    #[test]
+    fn saver_shortens_the_delay_but_keeps_never() {
+        assert_eq!((delay(60, true), delay(5, true), delay(0, true), delay(60, false)), (5, 5, 0, 60));
     }
 
     #[test]

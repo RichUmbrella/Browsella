@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Input } from 'glisse';
 import { Copy, Eye, EyeOff } from 'lucide-react';
 import type { BrowserBridge, BrowserState } from './bridge';
@@ -21,12 +21,32 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [draft, setDraft] = useState({username: '', password: ''});
+  // Trying the keyring again: it can wait on an unlock prompt, so ask for the result until it changes.
+  const [reopening, setReopening] = useState(false);
+  const [startingOver, setStartingOver] = useState(false);
+  const locked = browser.passwordStore === 'keyring-locked';
+  useEffect(() => {
+    if (!reopening || browser.passwordStore === 'keyring') { setReopening(false); return; }
+    const ask = setInterval(() => bridge.dispatch({type: 'getPasswords'}), 1000);
+    const stop = setTimeout(() => setReopening(false), 120_000);
+    return () => { clearInterval(ask); clearTimeout(stop); };
+  }, [reopening, browser.passwordStore, bridge]);
+  const reopen = (fresh: boolean) => { setStartingOver(false); setReopening(true); bridge.dispatch({type: 'reopenVault', fresh}); };
   const key = (login: Login) => `${login.origin}\n${login.username}`;
   const reveal = async (login: Login) => bridge.revealPassword(login.origin, login.username);
   const logins = browser.passwords ?? [];
   return <section className="settings-section" aria-label="Passwords">
     <h2>Passwords</h2>
     <p className="settings-note">{STORE_NOTE[browser.passwordStore ?? 'unavailable']} After you sign in, Browsella offers to save the password; on a site with a saved login, the key in the address bar fills it in.</p>
+    {(locked || browser.passwordStore === 'no-keyring') && <>
+      <div className="setting"><span role="status">{reopening ? 'Waiting for the keyring…' : 'Saved passwords aren’t available'}</span>
+        <span className="actions">
+          <Button size="sm" disabled={reopening} onClick={() => reopen(false)}>Try again</Button>
+          {locked && <Button size="sm" disabled={reopening} destructive={startingOver} onBlur={() => setStartingOver(false)}
+            onClick={() => startingOver ? reopen(true) : setStartingOver(true)}>{startingOver ? 'Start over?' : 'Start over'}</Button>}
+        </span></div>
+      {locked && <p className="settings-note">Start over only if your keyring was reset. Browsella tries the saved passwords once more, then begins an empty list. The old file stays in the profile folder as passwords.vault.bad.</p>}
+    </>}
     {!logins.length && <p className="settings-note">No saved passwords yet.</p>}
     {logins.length > 0 && <ul className="password-list">
       {logins.map(login => {

@@ -109,19 +109,16 @@ impl Shell {
         let site_permissions = {
             let origin = active.main_frame().and_then(|f| web_url(&CefString::from(&f.url()).to_string()))
                 .map(|u| u.origin().ascii_serialization()).unwrap_or_default();
-            json!({
-                "notifications": self.site_permissions.get(&format!("{origin}|notifications")),
-                "location": self.site_permissions.get(&format!("{origin}|location")),
-                "camera": self.site_permissions.get(&format!("{origin}|camera")),
-                "microphone": self.site_permissions.get(&format!("{origin}|microphone")),
-            })
+            let prefix = format!("{origin}|");
+            self.site_permissions.iter().filter_map(|(key, answer)| Some((key.strip_prefix(&prefix)?.to_owned(), json!(answer))))
+                .collect::<serde_json::Map<_, _>>()
         };
         let traits = page_traits::get(&active);
         // Names only: passwords stay here until one is picked.
         let logins = active.main_frame().and_then(|frame| login_origin(&frame)).map_or_else(Vec::new, |origin|
             self.passwords.iter().filter(|p| p.origin == origin).map(|p| p.username.clone()).take(20).collect::<Vec<_>>());
         Some(json!({"tabs": tabs, "zoomPercent": zoom.round(), "findMatches": matches,
-            "permission": content_requests::prompts(&active), "downloads": content_requests::downloads(), "askWhereToSave": content_requests::ask_where(),
+            "permission": self.askers().iter().map(content_requests::prompts).find(|p| !p.is_null()), "downloads": content_requests::downloads(), "askWhereToSave": content_requests::ask_where(),
             "rev": self.lists_rev(),
             "extensionInstall": extensions::current_install(),
             "needsRestart": needs_restart,
@@ -131,6 +128,7 @@ impl Shell {
             "blockingEnabled": network_blocker::enabled(),
             "blockingAllowedHere": active.main_frame().is_some_and(|f| network_blocker::allowed_on(&CefString::from(&f.url()).to_string())),
             "blockedTotal": network_blocker::blocked(),
+            "performanceSaver": tab_freezer::saver(),
             "tabFreezeMinutes": tab_freezer::minutes(),
             "tabFreezeExclusions": tab_freezer::exclusions(),
             "workspaces": self.workspaces, "workspace": self.workspace.get(),

@@ -8,14 +8,20 @@ use cef::*;
 use serde_json::{json, Value};
 use std::{cell::RefCell, sync::atomic::{AtomicI32, Ordering}};
 
-/// The tab on screen. Only it gets our cards: Chromium keeps handling pop-up
-/// windows and background tabs. Not read from the shell: CEF can ask while it is borrowed.
+/// The tab on screen. Only what is on screen gets our cards: Chromium keeps
+/// handling background tabs. Not read from the shell: CEF can ask while it is borrowed.
 pub static ACTIVE_TAB: AtomicI32 = AtomicI32::new(-1);
 /// The other tab of a split view on screen, or -1.
 pub static SPLIT_TAB: AtomicI32 = AtomicI32::new(-1);
+/// The open extension pop-up, or -1.
+pub static EXT_POPUP: AtomicI32 = AtomicI32::new(-1);
+
+/// True for the tab on screen, the other half of a split view and the open extension pop-up.
+pub fn on_screen(id: i32) -> bool { id != -1 && [&ACTIVE_TAB, &SPLIT_TAB, &EXT_POPUP].iter().any(|at| at.load(Ordering::Relaxed) == id) }
 
 #[derive(Clone)]
-enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, super::leave::Closing), SavePassword(super::session::StoredPassword) }
+enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, super::leave::Closing), SavePassword(super::session::StoredPassword),
+    Hung(UnresponsiveProcessCallback), Stuck(Browser) }
 
 #[derive(Clone, Default)]
 pub struct Answer { pub text: String, pub item: i32 }
@@ -37,6 +43,10 @@ wrap_task! {
                 (Reply::Dialog(dialog), Some(a)) => dialog.cont(1, Some(&a.text.as_str().into())),
                 (Reply::Dialog(dialog), None) => dialog.cont(0, None),
                 (Reply::Leave(tab, closing), answer) => super::leave::decided(*tab, *closing, answer.is_some()),
+                (Reply::Hung(page), Some(_)) => page.terminate(),
+                (Reply::Hung(page), None) => page.wait(), // asks again if it stays stuck
+                (Reply::Stuck(page), Some(_)) => super::pip::stop(page),
+                (Reply::Stuck(_), None) => {}
                 (Reply::SavePassword(login), answer) => super::passwords::decided(login.clone(), answer.as_ref().map(|a| a.item)),
             }
         }
@@ -45,11 +55,11 @@ wrap_task! {
 
 fn give(reply: Reply, answer: Option<Answer>) { post_task(ThreadId::UI, Some(&mut Give::new(reply, answer))); }
 
-/// The tab on screen when `browser` is it, or one of the pop-up cards it opened.
+/// What on screen `browser` belongs to: itself, or the tab that opened it when it is a pop-up card.
 fn owner(browser: &Browser) -> Option<i32> {
     let id = browser.identifier();
-    let tab = if id == ACTIVE_TAB.load(Ordering::Relaxed) { id } else { super::popup_opener(id)? };
-    (tab == ACTIVE_TAB.load(Ordering::Relaxed)).then_some(tab)
+    let tab = if on_screen(id) { id } else { super::popup_opener(id)? };
+    on_screen(tab).then_some(tab)
 }
 
 fn show(tab: i32, mut card: Value, at: Option<(i32, i32)>, reply: Reply) {
@@ -80,7 +90,7 @@ pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| 
 /// "Save password for this site?" after a sign-in. Shows the username only, never the password.
 /// `stored`: where a save goes (`vault::Store::label`), so the card doesn't promise more.
 pub fn save_password(tab: i32, site: &str, login: super::session::StoredPassword, stored: &str) {
-    if ASK.with_borrow(|slot| slot.is_some()) || tab != ACTIVE_TAB.load(Ordering::Relaxed) { return; }
+    if ASK.with_borrow(|slot| slot.is_some()) || !on_screen(tab) { return; }
     show(tab, json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored}), None, Reply::SavePassword(login));
 }
 /// The sign-in's own page load resets its dialogs; the save card outlives that.
@@ -91,6 +101,25 @@ pub fn leave(tab: i32, closing: super::leave::Closing) {
     show(tab, json!({"type": "leave"}), None, Reply::Leave(tab, closing));
 }
 pub fn leaving() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Leave(..)))) }
+
+/// `pip` got no answer from the tab on screen for a while: wait for it, or stop it?
+pub fn stuck(browser: &Browser) {
+    if let Some(tab) = owner(browser) { show(tab, json!({"type": "hung"}), None, Reply::Stuck(browser.clone())); }
+}
+pub fn open() -> bool { ASK.with_borrow(|slot| slot.is_some()) }
+
+/// The same from Chromium, which reports it only for pages without a DevTools observer (pop-up cards).
+pub fn hung(browser: Option<&mut Browser>, callback: Option<&mut UnresponsiveProcessCallback>) -> i32 {
+    let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
+    let Some(tab) = owner(browser) else { return 0 };
+    show(tab, json!({"type": "hung"}), None, Reply::Hung(callback.clone()));
+    1
+}
+/// The page answers again: its card goes.
+pub fn recovered(browser: Option<&mut Browser>) {
+    if !ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Hung(_) | Reply::Stuck(_)))) { return; }
+    if let Some(tab) = browser.and_then(|b| owner(b)) { defer(Pending::AskGone(tab)); }
+}
 
 /// Where a menu opens: `ask:<id>:<x>:<y>`. Dialogs (`ask:<id>`) are centred.
 pub fn anchor(kind: &str) -> Option<(i32, i32)> {
@@ -103,6 +132,7 @@ fn clip(text: Option<&CefString>) -> String { text.map(CefString::to_string).unw
 
 fn site(url: &str) -> String {
     url::Url::parse(url).ok().and_then(|url| {
+        if url.scheme() == "chrome-extension" { return Some("This extension".into()); }
         let host = url.host_str()?.to_owned();
         Some(url.port().map_or(host.clone(), |port| format!("{host}:{port}")))
     }).unwrap_or_else(|| "This page".into())
@@ -159,5 +189,6 @@ mod tests {
         assert_eq!(super::anchor("ask:7"), None);
         assert_eq!(super::anchor("tabmenu:7:1:2"), None);
         assert_eq!(super::site("https://example.com:8443/a?b"), "example.com:8443");
+        assert_eq!(super::site("chrome-extension://abcdef/popup.html"), "This extension");
     }
 }

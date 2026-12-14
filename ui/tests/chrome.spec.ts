@@ -511,3 +511,35 @@ test('workspaces: the strip shows one workspace; a tab can move to another', asy
   await expect(strip.locator('.tab')).toHaveCount(1);
   await expect(strip).toContainText('Start Page');
 });
+
+test('sidebar contents: pick sections, reorder them, fold one, kept after a reload', async ({page}) => {
+  await page.goto('/');
+  await page.evaluate(() => { localStorage.setItem('layout', 'sidebar'); localStorage.setItem('sidebar-tabs', 'true'); localStorage.setItem('setup-done', '1'); });
+  await page.reload();
+  await expect(page.getByRole('button', {name: 'Bookmark page'})).toBeVisible();
+  await page.keyboard.press('Control+d');
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  const contents = page.getByRole('group', {name: 'Sidebar contents'});
+  await contents.getByRole('checkbox', {name: 'Show Downloads in the sidebar'}).check();
+  await contents.getByRole('checkbox', {name: 'Show Bookmarks in the sidebar'}).check();
+  await contents.getByRole('button', {name: 'Move Bookmarks up'}).click();
+  expect(await page.evaluate(() => localStorage.getItem('sidebar-sections'))).toBe('["bookmarks","downloads"]');
+  await page.getByRole('button', {name: 'Back to browser'}).click();
+  const sidebar = page.getByRole('complementary', {name: 'Sidebar'});
+  await expect(sidebar.getByRole('region', {name: 'Bookmarks'}).getByRole('listitem')).toHaveCount(1);
+  await sidebar.getByRole('button', {name: 'Bookmarks', exact: true}).click();
+  await expect(sidebar.getByRole('region', {name: 'Bookmarks'}).getByRole('listitem')).toHaveCount(0);
+  await page.reload();
+  await expect(sidebar.getByRole('region')).toHaveCount(2);
+  await expect(sidebar.getByRole('region').first()).toHaveAccessibleName('Bookmarks');
+  await expect(sidebar.getByRole('button', {name: 'Bookmarks', exact: true})).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('performance-saving mode drops the glass and leaves the Reduce glass choice alone', async ({page}) => {
+  await page.goto('/');
+  // The switch is in the app's own settings; the mock takes the same state.
+  await expect(page.locator('.browser')).toHaveAttribute('data-reduced', 'false');
+  await page.goto('/?saver');
+  await expect(page.locator('.browser')).toHaveAttribute('data-reduced', 'true');
+  expect(await page.evaluate(() => localStorage.getItem('reduce-glass'))).not.toBe('true');
+});
