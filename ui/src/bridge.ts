@@ -178,7 +178,7 @@ export type BrowserCommand =
   | { type: 'captureTab' }
   | { type: 'setAutoUpdate'; enabled: boolean }
   | { type: 'navigate'; input: string }
-  | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number }
+  | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number; sidebarRight?: boolean }
   | { type: 'popover'; kind: PopoverKind | null }
   | { type: 'answer'; id: number; ok: boolean; text: string; item: number }
   | { type: 'popoverSize'; width: number; height: number }

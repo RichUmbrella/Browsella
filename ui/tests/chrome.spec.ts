@@ -114,6 +114,21 @@ test('chrome and Reader pass axe with reduced effects', async ({page}) => {
   expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);
 });
 
+test('the tab sidebar can sit on the right edge', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByRole('button', {name: /^Layout:/}).click();
+  await page.getByRole('option', {name: 'Sidebar'}).click();
+  await page.getByRole('button', {name: /^Sidebar side:/}).click();
+  await page.getByRole('option', {name: 'Right'}).click();
+  await expect(page.getByRole('button', {name: 'Sidebar side: Right'})).toBeVisible();
+  await page.getByRole('button', {name: 'Settings'}).click();
+  const sidebar = await page.locator('.sidebar').boundingBox();
+  const main = await page.locator('.main-col').boundingBox();
+  expect(sidebar!.x).toBeGreaterThan(main!.x);
+  expect(await page.evaluate(() => localStorage.getItem('sidebar-side'))).toBe('right');
+});
+
 test('offline bangs resolve locally without external requests', async ({page}) => {
   const external: string[] = [];
   await page.route('**/*', async route => {

@@ -2217,3 +2217,9 @@ html body .workspace-chip:hover{background:color-mix(in srgb, currentColor 14%, 
 .workspace-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 html body .sidebar.rail .workspace-chip{padding:0 9px}.sidebar.rail .workspace-chip span{display:none}
 .more-popover .tab-group-input{--group:var(--accent)}
+
+/* Sidebar on the right edge: mirror the column, its corners, its resize handle and its wallpaper copy. */
+.browser[data-sidebar-side="right"] { flex-direction: row-reverse; }
+.browser[data-sidebar-side="right"] .sidebar { border-radius: 0 var(--r-card) var(--r-card) 0; }
+.browser[data-sidebar-side="right"] .sidebar-resize { right: auto; left: 0; }
+.browser[data-sidebar-side="right"] .sidebar > .glass-wall { left: auto; right: 0; }

@@ -87,6 +87,8 @@ static HEADER_HEIGHT: AtomicI32 = AtomicI32::new(112);
 /// page (Settings/History/...) reports the whole window as its header.
 static TOOLBAR_BOTTOM: AtomicI32 = AtomicI32::new(112);
 static SIDEBAR_WIDTH: AtomicI32 = AtomicI32::new(0);
+/// The sidebar sits on the right edge of the window instead of the left.
+static SIDEBAR_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Host -> favicon, published for the start page (which runs off the UI thread).
 static HOST_FAVICONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -1256,7 +1258,8 @@ enum Command {
     State, NewTab, Back, Forward, Reload, MinimizeWindow, ToggleMaximizeWindow, CloseWindow,
     Activate { id: i32 }, Close { id: i32 },
     Navigate { input: String },
-    Resize { height: i32, #[serde(default, skip_serializing_if = "Option::is_none")] overlay_height: Option<i32>, #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_width: Option<i32> },
+    Resize { height: i32, #[serde(default, skip_serializing_if = "Option::is_none")] overlay_height: Option<i32>, #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_width: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_right: Option<bool> },
     /// The user's answer to the open card (see asks).
     Answer { id: u64, ok: bool, text: String, item: i32 },
     /// Show one chrome popover in its own size-to-content view (`None` hides).
@@ -2032,6 +2035,7 @@ struct Shell {
     /// when these actually change.
     layout_inset: std::cell::Cell<i32>,
     layout_sidebar: std::cell::Cell<i32>,
+    layout_right: std::cell::Cell<bool>,
     /// Last (w,h,maximized) shape applied by shape_main_window.
     shape_key: std::cell::Cell<i64>,
     /// Last visibility applied per tab overlay, aligned with tab_overlays.
@@ -2354,7 +2358,7 @@ impl Shell {
                     self.remember_tab(active.identifier());
                 }
             }
-            Command::Resize { height, overlay_height, sidebar_width } if height >= 20 => {
+            Command::Resize { height, overlay_height, sidebar_width, sidebar_right } if height >= 20 => {
                 let win_h = self.window.size().height;
                 let header_h = height.min(win_h).max(36);
                 let overlay_h = overlay_height.unwrap_or(header_h).min(win_h).max(header_h);
@@ -2368,7 +2372,9 @@ impl Shell {
                 // is always full-height now, so an overlayHeight-only change
                 // (sidebar unmount at close-end) must not fire a layout pass.
                 let changed = HEADER_HEIGHT.load(Ordering::Relaxed) != header_h
-                    || SIDEBAR_WIDTH.load(Ordering::Relaxed) != sidebar_w;
+                    || SIDEBAR_WIDTH.load(Ordering::Relaxed) != sidebar_w
+                    || SIDEBAR_RIGHT.load(Ordering::Relaxed) != sidebar_right.unwrap_or(false);
+                SIDEBAR_RIGHT.store(sidebar_right.unwrap_or(false), Ordering::Relaxed);
                 HEADER_HEIGHT.store(header_h, Ordering::Relaxed);
                 CHROME_HEIGHT.store(overlay_h, Ordering::Relaxed);
                 SIDEBAR_WIDTH.store(sidebar_w, Ordering::Relaxed);
@@ -3738,7 +3744,7 @@ wrap_window_delegate! {
                 tab_rects: Vec::new(),
                 tab_bg_colours: Vec::new(),
                 layout_inset: std::cell::Cell::new(-1),
-                layout_sidebar: std::cell::Cell::new(0), shape_key: std::cell::Cell::new(-1) };
+                layout_sidebar: std::cell::Cell::new(0), layout_right: std::cell::Cell::new(false), shape_key: std::cell::Cell::new(-1) };
             refresh_top_sites(&shell.history);
             // Chrome-style first tab must precede any overlay view; every
             // later tab must follow the chrome overlay (see ensure_chrome_overlay).

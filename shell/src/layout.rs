@@ -83,12 +83,14 @@ impl Shell {
         // Tab overlays below use custom bounds, so they still follow;
         // the (empty) content panel's box inset catches up on the next
         // real relayout (header inset change).
-        let relayout = self.layout_inset.get() != header_h;
+        let right = SIDEBAR_RIGHT.load(Ordering::Relaxed);
+        let relayout = self.layout_inset.get() != header_h || self.layout_right.get() != right;
         if relayout {
             let layout = self.window.set_to_box_layout(Some(&BoxLayoutSettings {
                 horizontal: 0,
                 cross_axis_alignment: cef::sys::cef_axis_alignment_t::CEF_AXIS_ALIGNMENT_STRETCH.into(),
-                inside_border_insets: Insets { top: header_h, left: sidebar_w, ..Default::default() },
+                inside_border_insets: if right { Insets { top: header_h, right: sidebar_w, ..Default::default() } }
+                    else { Insets { top: header_h, left: sidebar_w, ..Default::default() } },
                 ..Default::default()
             })).unwrap();
             layout.set_flex_for_view(Some(&mut View::from(&self.content_panel)), 1);
@@ -98,6 +100,7 @@ impl Shell {
             if self.chrome_focus && self.ext_popup.is_none() { self.chrome.request_focus(); }
             self.layout_inset.set(header_h);
             self.layout_sidebar.set(sidebar_w);
+            self.layout_right.set(right);
         }
         if let Some(overlay) = &self.chrome_overlay {
             // The chrome overlay is ALWAYS full window height (its surface
@@ -126,6 +129,8 @@ impl Shell {
         let (header_h, sidebar_w) = if page_full { (0, 0) } else { (header_h, sidebar_w) };
         let covered = !page_full && header_h >= win_h;
         let cw = (win_w - sidebar_w).max(1);
+        // Where the page area starts: after a left sidebar, at the edge when it is on the right.
+        let page_x = if right { 0 } else { sidebar_w };
         let ch = win_h.saturating_sub(header_h).max(1);
         let tab_id = |tab: &BrowserView| tab.browser().map(|b| b.identifier());
         let active_id = self.tabs.get(self.active).and_then(|t| tab_id(t));
@@ -158,11 +163,11 @@ impl Shell {
             if visible {
                 let (x, w) = if split_two && i != left_idx {
                     let left_w = (cw.saturating_sub(2)) / 2;
-                    (sidebar_w + left_w + 2, cw - left_w - 2)
+                    (page_x + left_w + 2, cw - left_w - 2)
                 } else if split_two {
-                    (sidebar_w, (cw.saturating_sub(2)) / 2)
+                    (page_x, (cw.saturating_sub(2)) / 2)
                 } else {
-                    (sidebar_w, cw)
+                    (page_x, cw)
                 };
                 // Keep the cleared-surface colour matched to what the tab
                 // currently shows: the artwork's dimmed average for the
