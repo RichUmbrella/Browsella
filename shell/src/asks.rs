@@ -44,8 +44,11 @@ wrap_task! {
             match (&self.reply, &self.answer) {
                 (Reply::Menu(menu), Some(a)) => menu.cont(a.item, EventFlags::default()),
                 (Reply::Menu(menu), None) => menu.cancel(),
-                (Reply::Dialog(dialog), Some(a)) => dialog.cont(1, Some(&a.text.as_str().into())),
-                (Reply::Dialog(dialog), None) => dialog.cont(0, None),
+                (Reply::Dialog(dialog), answer) => {
+                    match answer { Some(a) => dialog.cont(1, Some(&a.text.as_str().into())), None => dialog.cont(0, None) }
+                    // The page ignored the keyboard coming back while it waited for this.
+                    post_delayed_task(ThreadId::UI, Some(&mut super::Refocus::new(true)), 200);
+                }
                 (Reply::Leave(tab, closing), answer) => super::leave::decided(*tab, *closing, answer.is_some()),
                 (Reply::Hung(page), Some(_)) => page.terminate(),
                 (Reply::Hung(page), None) => page.wait(), // asks again if it stays stuck

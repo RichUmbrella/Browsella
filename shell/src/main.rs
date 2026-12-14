@@ -1593,14 +1593,7 @@ wrap_task! {
                         // Showing the card took the keyboard: hand it back, unless
                         // another program has it.
                         if was_active {
-                            // The page already counts as focused, so asking again
-                            // changes nothing: go through the empty panel behind it
-                            // (through the toolbar, the address bar reopened).
-                            if in_page {
-                                shell.content_panel.set_focusable(1);
-                                shell.content_panel.request_focus();
-                                shell.content_panel.set_focusable(0);
-                            }
+                            if in_page { shell.drop_page_focus(); }
                             shell.give_keyboard(!in_page);
                         }
                     } else if let Some(view) = &shell.popover {
@@ -2130,6 +2123,15 @@ impl Shell {
         // A full page (Settings, History) covers the tab.
         if HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height { return; }
         self.give_keyboard(self.chrome_focus);
+    }
+
+    /// A page that lost the keyboard can still count as focused, and then asking again
+    /// changes nothing: go through the empty panel behind it first (through the
+    /// toolbar, the address bar reopened).
+    fn drop_page_focus(&self) {
+        self.content_panel.set_focusable(1);
+        self.content_panel.request_focus();
+        self.content_panel.set_focusable(0);
     }
 
     fn give_keyboard(&self, toolbar: bool) {
@@ -3581,10 +3583,14 @@ wrap_task! {
 wrap_task! {
     // Re-showing the page's overlay takes the keyboard a moment after the
     // relayout that did it, and leaves neither view with it.
-    struct Refocus;
+    // `dialog`: the page was frozen by its own dialog when the keyboard came back.
+    struct Refocus { dialog: bool }
     impl Task {
         fn execute(&self) {
-            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() { shell.refocus(); } });
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() {
+                if self.dialog && !shell.chrome_focus && !asks::open() && shell.tab_focused() { shell.drop_page_focus(); }
+                shell.refocus();
+            } });
         }
     }
 }
