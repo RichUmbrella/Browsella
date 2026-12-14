@@ -187,7 +187,7 @@ export type BrowserCommand =
   | { type: 'setStartShortcuts'; shortcuts: {url: string; title: string}[] }
   | { type: 'setStartGeometry'; size: string; position: string }
   | { type: 'chromeFocus'; owned: boolean }
-  | { type: 'activate' | 'close' | 'duplicateTab' | 'closeOthers' | 'openDownload' | 'revealDownload'; id: number }
+  | { type: 'activate' | 'close' | 'duplicateTab' | 'closeOthers' | 'openDownload' | 'revealDownload' | 'endTab'; id: number }
   | { type: 'setMuted'; id: number; muted: boolean }
   | { type: 'addExtension' | 'removeExtension' | 'openExtensionOptions'; dir: string }
   | { type: 'approveExtensionInstall'; dir: string; restart?: boolean }

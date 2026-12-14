@@ -64,12 +64,15 @@ export function PerformancePage({bridge, tabs}: {bridge: BrowserBridge; tabs: re
     <section className="settings-section" aria-label="Tabs">
       <h2>Tabs</h2>
       <table className="perf-table">
-        <thead><tr><th scope="col">Tab</th><th scope="col">JavaScript memory</th></tr></thead>
+        <thead><tr><th scope="col">Tab</th><th scope="col">JavaScript memory</th><th scope="col" aria-label="End process" /></tr></thead>
         <tbody>{reading.tabs.map(row => {
           const tab = tabs.find(t => t.id === row.id);
           return <tr key={row.id}>
             <th scope="row">{tab ? tabLabel(tab) : `Tab ${row.id}`}</th>
             <td>{row.frozen ? 'Frozen' : row.jsHeapBytes != null ? mib(row.jsHeapBytes / 1024) : row.measured ? 'Not loaded' : '…'}</td>
+            <td>{!row.frozen && row.jsHeapBytes != null && <button type="button" className="perf-end"
+              aria-label={`End ${tab ? tabLabel(tab) : 'tab'}`} title="Ends this tab's page process; reload to bring it back"
+              onClick={() => bridge.dispatch({type: 'endTab', id: row.id})}>End</button>}</td>
           </tr>;
         })}</tbody>
       </table>

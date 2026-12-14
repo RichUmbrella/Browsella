@@ -22,7 +22,7 @@ means no code for it was found, not that it was tested and failed.
 | Account sync | None (by design: local-only browser). |
 | Multiple profiles | One profile, plus private windows and per-app profiles. |
 | Cast / Chromecast | Not supported. |
-| Task manager, chrome:// pages | No equivalent of chrome://settings subpages, chrome://flags or ending single processes. The Performance page shows memory and CPU. |
+| Task manager, chrome:// pages | No equivalent of chrome://settings subpages or chrome://flags. The Performance page shows memory and CPU, and can end a tab's page process. |
 | Save page as / screenshot tool | No "Save page as…" or capture tool found. |
 | Reading list, side panel features | Reader view exists; no reading list or side panel apps. |
 

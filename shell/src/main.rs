@@ -1670,6 +1670,8 @@ enum Command {
     MoveGroup { group: u32, to: usize },
     CloseOthers { id: i32 },
     SetMuted { id: i32, muted: bool },
+    /// Task manager: ends the tab's page process (the tab then offers a reload).
+    EndTab { id: i32 },
     Print,
     DevTools,
     SavePage,
@@ -3069,6 +3071,11 @@ impl Shell {
             Command::SetMuted { id, muted } => {
                 let index = find(id)?;
                 self.tabs[index].browser()?.host()?.set_audio_muted(muted as i32);
+            }
+            Command::EndTab { id } => {
+                let index = find(id)?;
+                let host = self.tabs[index].browser()?.host()?;
+                host.execute_dev_tools_method(0, Some(&"Page.crash".into()), None);
             }
             Command::Print => {
                 let _ = self.set_popover(None);
