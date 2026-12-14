@@ -16,7 +16,7 @@ export function AskCard({ask, closing, bridge, focus}: {
   useEffect(() => {
     const input = body.current?.querySelector('input');
     // The fill offer opens beside a form someone may be typing in: it leaves the keyboard there.
-    if (ask.type === 'fillPassword') return;
+    if (ask.type === 'fillPassword' || ask.type === 'fullscreen') return;
     if (input) { input.focus(); input.select(); }
     else focus(body.current?.querySelector<HTMLElement>(ask.type === 'menu' ? 'button:not(:disabled)' : '[type="submit"]'));
     // The card is keyed by ask: this runs once per question.
@@ -74,6 +74,24 @@ export function AskCard({ask, closing, bridge, focus}: {
       <div className="actions">
         <Button type="button" onClick={() => answer(true, 0)}>Not now</Button>
       </div>
+    </div>
+  </Glass>;
+  if (ask.type === 'fullscreen') return <Glass className={`chrome-popover page-dialog fullscreen-notice${card}`} variant="regular" role="status" style={{position: 'fixed'}}>
+    <div ref={body}><p><strong>{ask.site}</strong> is now full screen. Press <kbd>Esc</kbd> to exit.</p></div>
+  </Glass>;
+  if (ask.type === 'external') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
+    aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
+    <div ref={body}>
+      {/* Not opening is the safe answer, so it has the focus and Enter. */}
+      <form onSubmit={event => { event.preventDefault(); answer(false); }}>
+        <strong id="page-dialog-title">Open in {ask.app ?? 'another app'}?</strong>
+        <p id="page-dialog-text">{ask.site} wants to open a <code>{ask.scheme}:</code> link{ask.app ? ` in ${ask.app}` : ' in the app your computer uses for it'}.</p>
+        <div className="actions">
+          <Button type="button" onClick={() => answer(true, 1)}>Open</Button>
+          <Button type="submit" variant="filled">Cancel</Button>
+        </div>
+      </form>
     </div>
   </Glass>;
   if (ask.type === 'hung') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"

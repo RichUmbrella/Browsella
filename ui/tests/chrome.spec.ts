@@ -663,3 +663,66 @@ test('Settings: a section picked from the top lands at the top, even past sectio
     await expect(nav.getByRole('button', {name: label, exact: true})).toHaveAttribute('aria-current', /true|page/);
   }
 });
+
+const popoverSurface = (page: import('@playwright/test').Page) =>
+  page.addInitScript(() => document.addEventListener('readystatechange', () => { document.documentElement.dataset.surface = 'popover'; }, {once: true}));
+
+test('full-screen notice: says how to leave, and leaves the keyboard alone', async ({page}) => {
+  await popoverSurface(page);
+  await page.goto('/?ask=fullscreen#ask:1');
+  const notice = page.getByRole('status').filter({hasText: 'is now full screen'});
+  await expect(notice).toContainText('fieldnotes.example is now full screen. Press Esc to exit.');
+  await expect(notice.getByRole('button')).toHaveCount(0);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+});
+
+test('"Open in Mail?": Cancel has the keyboard, Escape cancels, Open is item 1', async ({page}) => {
+  await popoverSurface(page);
+  await page.goto('/?ask=external#ask:1');
+  const card = page.getByRole('alertdialog', {name: 'Open in Mail?'});
+  await expect(card).toContainText('fieldnotes.example wants to open a mailto: link in Mail.');
+  await expect(card.getByRole('button', {name: 'Cancel'})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('html')).toHaveAttribute('data-answered', 'cancel');
+  await page.reload();
+  await page.getByRole('alertdialog', {name: 'Open in Mail?'}).getByRole('button', {name: 'Open'}).click();
+  await expect(page.locator('html')).toHaveAttribute('data-answered', 'open 1');
+});
+
+test('site information: cookies, JavaScript, sound and pop-ups have Allow and Block with their defaults', async ({page}) => {
+  await page.goto('/');
+  const search = page.getByRole('combobox', {name: 'Smart Search'});
+  await search.fill('https://one.example/'); await search.press('Enter');
+  await page.getByRole('button', {name: 'Site information'}).click();
+  const row = (name: string) => page.locator('.setting').filter({has: page.getByText(name, {exact: true})});
+  for (const [name, allowed] of [['Cookies', true], ['JavaScript', true], ['Sound', true], ['Pop-ups', false]] as const) {
+    await expect(row(name).getByRole('button', {name: allowed ? 'Allow' : 'Block'})).toHaveAttribute('aria-pressed', 'true');
+    await expect(row(name).getByRole('button', {name: 'Ask'})).toHaveCount(0);
+  }
+  await row('Sound').getByRole('button', {name: 'Block'}).click();
+  await expect(row('Sound').getByRole('button', {name: 'Block'})).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a permission request is announced to screen readers', async ({page}) => {
+  await page.goto('/?ask=permission');
+  await expect(page.getByRole('status').filter({hasText: 'asks for permission'})).toHaveText(/https:\/\/one\.example asks for permission: camera/);
+  await page.getByRole('region', {name: 'Site permission'}).getByRole('button', {name: 'Block'}).click();
+  await expect(page.getByRole('status').filter({hasText: 'asks for permission'})).toHaveCount(0);
+});
+
+test('a copied password leaves the clipboard after 30 s, but newer copies stay', async ({page, context}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.clock.install();
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  const section = page.getByRole('region', {name: 'Passwords'});
+  await section.getByRole('button', {name: /^Copy password for guest/}).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('low-water-7');
+  await page.clock.runFor(31_000);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('');
+  await section.getByRole('button', {name: /^Copy password for guest/}).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('low-water-7');
+  await page.evaluate(() => navigator.clipboard.writeText('something else'));
+  await page.clock.runFor(31_000);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('something else');
+});
