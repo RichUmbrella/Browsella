@@ -18,7 +18,6 @@ means no code for it was found, not that it was tested and failed.
 | Feature | Notes |
 |---|---|
 | Page translation | Turned off on purpose (privacy); no replacement. |
-| Spell check | The page menu offers suggestions and Add to dictionary, but the engine's dictionary download is blocked with the other Google service hosts, so words are not checked yet. |
 | Account sync | None (by design: local-only browser). |
 | Profile switcher | No profile menu. Separate profiles work as separate launchers (`--user-data-dir`): see [INSTALL.md](INSTALL.md#9-a-second-profile-optional). |
 | Cast / Chromecast | Not supported. |
@@ -37,5 +36,5 @@ with view source and inspect; print; session restore; import from other browsers
 interface scale; local HTML files; window.open pop-ups as cards inside the window at the requested size, showing the site's address;
 saved passwords (encrypted, key in the system keyring) with a save prompt and autofill;
 picture-in-picture;
-glass page dialogs; developer tools docked under the page; tab search (`@tabs` in the address bar); save page as and screenshots; screen sharing (asked every time);
+glass page dialogs; developer tools docked under the page; tab search (`@tabs` in the address bar); save page as and screenshots; spell check with suggestions in the page menu; screen sharing (asked every time);
 PDFs in a tab; Ctrl+1…9 tab switching; optional auto-update.

@@ -6,8 +6,8 @@ clients4.google.com
 clients5.google.com
 clients6.google.com
 dl.google.com
-redirector.gvt1.com
-*.gvt1.com
+# gvt1.com stays open: it serves the spell-check dictionaries. Update checks
+# (update.googleapis.com, clients2.google.com) stay blocked above.
 chrome-variations.google.com
 clientservices.googleapis.com
 uma.google.com
