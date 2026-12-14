@@ -60,6 +60,13 @@ impl Blocker {
         Self { engine }
     }
 
+    /// Only the lists' `$popup` rules, which adblock rejects, rewritten as `$document` rules:
+    /// check a page opened in a new window or tab as a "document" from its opener.
+    pub fn popups(lists: &[(&str, bool)]) -> Self {
+        let rules: Vec<(String, bool)> = lists.iter().map(|(text, trusted)| (popup_rules(text), *trusted)).collect();
+        Self::from_lists(&rules.iter().map(|(text, trusted)| (text.as_str(), *trusted)).collect::<Vec<_>>())
+    }
+
     pub fn bundled() -> Self {
         Self::from_lists(&BUNDLED_LISTS)
     }
@@ -197,6 +204,16 @@ fn preprocess(list: &str) -> String {
     out
 }
 
+fn popup_rules(list: &str) -> String {
+    preprocess(list).lines().filter(|line| !line.starts_with('!')).filter_map(|line| {
+        let (pattern, options) = line.rsplit_once('$')?;
+        let options: Vec<&str> = options.split(',').collect();
+        if !options.contains(&"popup") { return None; }
+        let kept: Vec<&str> = options.into_iter().filter(|o| !matches!(*o, "popup" | "doc" | "document")).collect();
+        Some(format!("{pattern}${}\n", kept.into_iter().chain(["document"]).collect::<Vec<_>>().join(",")))
+    }).collect()
+}
+
 fn condition_holds(condition: &str) -> bool {
     // shortcut: uBO lists only use single tokens today; `&&`/`||`/parentheses count as false.
     let (negated, token) = match condition.strip_prefix('!') {
@@ -238,6 +255,16 @@ mod tests {
         assert!(!blocker.matches("https://ads.example/checkout.js", page, "script", "GET").unwrap());
         assert!(!blocker.matches("https://ads.example/ad.js", page, "image", "GET").unwrap());
         assert!(!blocker.matches("https://ads.example/ad.js", "https://ads.example/", "script", "GET").unwrap());
+    }
+
+    #[test]
+    fn popup_rules_block_new_windows_only() {
+        let lists = "||pop.example^$popup,third-party\n&popunder=$popup\n@@||pop.example/ok$popup\n||net.example^\n!#if env_firefox\n||ff.example^$popup\n!#endif";
+        let blocker = Blocker::popups(&[(lists, false)]);
+        let open = |url: &str| blocker.matches(url, "https://news.example/", "document", "GET").unwrap();
+        assert!(open("https://pop.example/x") && open("https://a.example/?x=1&popunder=1"));
+        assert!(!open("https://pop.example/ok") && !open("https://net.example/") && !open("https://ff.example/"));
+        assert!(!blocker.matches("https://pop.example/x", "https://pop.example/", "document", "GET").unwrap());
     }
 
     #[test]

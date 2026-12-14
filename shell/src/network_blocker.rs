@@ -25,6 +25,8 @@ thread_local! {
     static ENGINE: OnceCell<Blocker> = const { OnceCell::new() };
     /// The browser's network engine on the IO thread, with the generation it was built for.
     static NETWORK: std::cell::RefCell<Option<(u64, Blocker)>> = const { std::cell::RefCell::new(None) };
+    /// The lists' pop-up rules (UI thread), built on the first new window, with their generation.
+    static POPUPS: std::cell::RefCell<Option<(u64, Blocker)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The site a host belongs to for the allow list: lower case, without a leading "www.".
@@ -132,7 +134,26 @@ fn bundled_engine() -> Blocker {
 
 fn build_engine() -> Blocker { profile_engine().unwrap_or_else(bundled_engine) }
 
-fn profile_engine() -> Option<Blocker> {
+fn profile_engine() -> Option<Blocker> { profile_lists(Blocker::from_lists) }
+
+/// Is `url`, opened in a new window or tab by a page at `opener`, an ad pop-up?
+pub fn popup_blocked(url: &str, opener: &str, browser_id: i32) -> bool {
+    if !enabled() || allowed_on(opener) { return false; }
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let block = POPUPS.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|(built, _)| *built != generation) {
+            *slot = Some((generation, profile_lists(Blocker::popups).unwrap_or_else(|| Blocker::popups(&browsella_blocker::BUNDLED_LISTS))));
+        }
+        slot.as_ref().is_some_and(|(_, engine)| engine.matches(url, opener, "document", "GET").unwrap_or(false))
+    });
+    if block {
+        BLOCKED.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut map) = BLOCKED_BY.lock() { *map.entry(browser_id).or_insert(0) += 1; }
+    }
+    block
+}
+
+fn profile_lists<T>(build: fn(&[(&str, bool)]) -> T) -> Option<T> {
     let read = |name: &str| SETTINGS.get().and_then(|profile| {
         let path = profile.join(name);
         if fs::metadata(&path).ok()?.len() > 12 * 1024 * 1024 { return None; }
@@ -146,7 +167,7 @@ fn profile_engine() -> Option<Blocker> {
     lists.extend(community.as_deref().map(|rules| (rules, false)));
     lists.extend(ublock.as_deref().map(|rules| (rules, true)));
     lists.extend(custom.as_deref().map(|rules| (rules, false)));
-    Some(Blocker::from_lists(&lists))
+    Some(build(&lists))
 }
 
 /// Browser process: tells new renderers whether to apply cosmetic filters and scriptlets.

@@ -74,6 +74,17 @@ fn remembered(origin: &str, kind: &str) -> Option<bool> {
     })
 }
 
+/// A pop-up opened blank, then sent to an ad (a pop-under): closed instead.
+fn blank_popup_goes_to_ad(browser: &Browser, frame: &Frame, url: &str) -> bool {
+    let Some(host) = browser.host() else { return false };
+    if !matches!(CefString::from(&frame.url()).to_string().as_str(), "" | "about:blank") { return false; }
+    let Some(opener) = browser_host_get_browser_by_identifier(host.opener_identifier()).filter(|_| host.opener_identifier() > 0) else { return false };
+    let from = opener.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+    if !super::network_blocker::popup_blocked(url, &from, opener.identifier()) { return false; }
+    host.close_browser(1);
+    true
+}
+
 /// New windows and tabs a page opens: only on a click, unless the site may always (or never) open them.
 fn popup_allowed(opener: Option<&Browser>, gesture: bool, scripted: bool) -> bool {
     match opener.and_then(browser_origin).and_then(|origin| remembered(&origin, "popups")) {
@@ -443,6 +454,7 @@ wrap_request_handler! {
             let url = request.as_ref().map(|request| CefString::from(&request.url()).to_string()).unwrap_or_default();
             if offer_external(browser.as_deref(), &url, gesture != 0) { return 1; }
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
+            if browser.as_deref().is_some_and(|browser| blank_popup_goes_to_ad(browser, &frame, &url)) { return 1; }
             if let Some(browser) = browser {
                 GOING_TO.with_borrow_mut(|all| all.insert(browser.identifier(), url.clone()));
                 if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }
@@ -523,6 +535,11 @@ wrap_life_span_handler! {
                            _no_javascript_access: Option<&mut i32>) -> i32 {
             if offer_external(_browser.as_deref(), &target_url.map(|url| url.to_string()).unwrap_or_default(), user_gesture != 0) { return 1; }
             if !popup_allowed(_browser.as_deref(), user_gesture != 0, target_disposition == WindowOpenDisposition::NEW_POPUP) { return 1; }
+            // Ad pop-ups and pop-unders ride on a click anywhere on the page.
+            if let (Some(browser), Some(url)) = (_browser.as_deref(), target_url) {
+                let opener = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+                if super::network_blocker::popup_blocked(&url.to_string(), &opener, browser.identifier()) { return 1; }
+            }
             // App windows: a link opened in a new tab/window that leads out
             // of scope belongs in the browser. Scripted popups
             // (NEW_POPUP, e.g. sign-in windows) stay with the app.
