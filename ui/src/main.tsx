@@ -1676,7 +1676,20 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
               onChange={minutes => bridge.dispatch({type: 'setTabFreezing', minutes})}
               options={[0, 5, 15, 30, 60].map(m => ({value: m, label: m ? `After ${m} minutes` : 'Never'}))} />
           </div>
-          <p className="settings-note">A frozen tab stops running until you open it again. Pinned tabs, sites allowed to send notifications, and tabs playing media are never frozen.</p>
+          <p className="settings-note">A frozen tab stops running until you open it again. Never frozen: the tabs on screen, pinned tabs, tabs playing media, tabs with text typed into a form, sites allowed to send notifications or use the camera or microphone, and the sites below. Downloads keep going either way.</p>
+          <form className="setting-form" onSubmit={event => {
+            event.preventDefault();
+            const input = event.currentTarget.elements.namedItem('freezeSite') as HTMLInputElement;
+            bridge.dispatch({type: 'setFreezeExclusion', site: input.value, excluded: true});
+            input.value = '';
+          }}>
+            <input name="freezeSite" className="dir-input" aria-label="Site never to freeze" placeholder="mail.example.com" maxLength={253} />
+            <Button size="sm" type="submit">Never freeze</Button>
+          </form>
+          {(browser.tabFreezeExclusions?.length ?? 0) > 0 && <ul className="custom-engines" aria-label="Sites never frozen">
+            {browser.tabFreezeExclusions!.map(site => <li key={site}><span>{site}</span>
+              <Button size="sm" aria-label={`Allow freezing ${site}`} onClick={() => bridge.dispatch({type: 'setFreezeExclusion', site, excluded: false})}>Remove</Button></li>)}
+          </ul>}
         </>}
         <div className="setting"><span id="restore-tabs">Restore tabs on startup</span>
           <span className="setting-switch"><span className="setting-state">{browser.restoreTabs ? 'On' : 'Off'}</span>

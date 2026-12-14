@@ -11,11 +11,16 @@ pub const CHOICES: [u32; 5] = [0, 5, 15, 30, 60];
 const DEFAULT_MINUTES: u32 = 30;
 static SETTINGS: OnceLock<PathBuf> = OnceLock::new();
 static MINUTES: AtomicU32 = AtomicU32::new(DEFAULT_MINUTES);
+/// Sites never frozen (a host covers its subdomains), one per line in `tab-freeze-exclusions`.
+static EXCLUDED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
 // shortcut: cross-origin iframes are opaque to this probe, so any embed allowed
 // to autoplay (YouTube, Spotify, ...) counts as possibly playing; upgrade if CEF
 // exposes per-tab audible state.
+// Text typed into a form counts too: a frozen tab can be discarded by the system under memory pressure.
 const BUSY_PROBE: &str = "[...document.querySelectorAll('audio,video')].some(m => !m.paused && !m.ended) \
-    || !!document.pictureInPictureElement || !!document.querySelector('iframe[allow*=\"autoplay\"]')";
+    || !!document.pictureInPictureElement || !!document.querySelector('iframe[allow*=\"autoplay\"]') \
+    || [...document.querySelectorAll('input:not([type=hidden]),textarea')].some(e => \
+        ['checkbox','radio'].includes(e.type) ? e.checked !== e.defaultChecked : e.value !== e.defaultValue)";
 
 #[derive(Default)]
 struct State {
@@ -32,6 +37,9 @@ pub fn configure(profile: PathBuf) {
     let saved = fs::read_to_string(profile.join("tab-freeze-minutes")).ok()
         .and_then(|text| text.trim().parse().ok()).filter(|m| CHOICES.contains(m));
     MINUTES.store(saved.unwrap_or(DEFAULT_MINUTES), Ordering::Relaxed);
+    if let Ok(text) = fs::read_to_string(profile.join("tab-freeze-exclusions")) {
+        if let Ok(mut all) = EXCLUDED.lock() { all.extend(text.lines().filter_map(clean_host)); }
+    }
     let _ = SETTINGS.set(profile);
 }
 
@@ -42,6 +50,31 @@ pub fn set_minutes(value: u32) -> std::io::Result<()> {
     if let Some(profile) = SETTINGS.get() { fs::write(profile.join("tab-freeze-minutes"), value.to_string())?; }
     MINUTES.store(value, Ordering::Relaxed);
     Ok(())
+}
+
+/// A site's host as the exclusion list keeps it, or `None` for input that is not a plain host.
+fn clean_host(text: &str) -> Option<String> {
+    let text = text.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_ascii_lowercase();
+    let host = text.strip_prefix("www.").unwrap_or(&text);
+    (!host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && !host.starts_with('.') && !host.ends_with('.')).then(|| host.to_owned())
+}
+
+pub fn exclusions() -> Vec<String> { EXCLUDED.lock().map(|all| all.iter().cloned().collect()).unwrap_or_default() }
+
+/// Adds or removes a never-freeze site; returns false for a name that is not a host.
+pub fn set_excluded(site: &str, excluded: bool) -> bool {
+    let Some(host) = clean_host(site) else { return false };
+    let Ok(mut all) = EXCLUDED.lock() else { return false };
+    if excluded { if all.len() >= 200 { return false; } all.insert(host); } else { all.remove(&host); }
+    if let Some(profile) = SETTINGS.get() {
+        let _ = fs::write(profile.join("tab-freeze-exclusions"), all.iter().map(|h| format!("{h}\n")).collect::<String>());
+    }
+    true
+}
+
+fn excluded(host: &str) -> bool {
+    EXCLUDED.lock().is_ok_and(|all| all.iter().any(|site| host == site || host.ends_with(&format!(".{site}"))))
 }
 
 pub fn is_frozen(id: i32) -> bool { STATE.with_borrow(|s| s.frozen.contains(&id)) }
@@ -72,6 +105,7 @@ pub fn consider(browser: &Browser, exempt: bool) {
     if minutes == 0 || exempt || !due { return; }
     let url = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
     if !url.starts_with("http://") && !url.starts_with("https://") { return; }
+    if url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned)).is_some_and(|h| excluded(&h)) { return; }
     let Some(host) = browser.host() else { return; };
     STATE.with_borrow_mut(|s| {
         if !s.observers.contains_key(&id) {
@@ -127,5 +161,15 @@ mod tests {
         assert!(!probe_idle(br#"{"result":{"type":"boolean","value":true}}"#));
         assert!(!probe_idle(br#"{"exceptionDetails":{}}"#));
         assert!(!probe_idle(b"garbage"));
+    }
+
+    #[test]
+    fn exclusions_take_hosts_and_cover_subdomains() {
+        assert_eq!(clean_host(" https://www.Mail.example.com/ ").as_deref(), Some("mail.example.com"));
+        assert_eq!(clean_host("example.com/path"), None);
+        assert_eq!(clean_host("bad host"), None);
+        assert!(set_excluded("example.com", true));
+        assert!(excluded("example.com") && excluded("chat.example.com") && !excluded("notexample.com"));
+        assert!(set_excluded("example.com", false) && !excluded("example.com"));
     }
 }

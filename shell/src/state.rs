@@ -132,6 +132,7 @@ impl Shell {
             "blockingAllowedHere": active.main_frame().is_some_and(|f| network_blocker::allowed_on(&CefString::from(&f.url()).to_string())),
             "blockedTotal": network_blocker::blocked(),
             "tabFreezeMinutes": tab_freezer::minutes(),
+            "tabFreezeExclusions": tab_freezer::exclusions(),
             "omni": {"query": self.omni_query, "open": self.omni_open, "index": self.omni_index},
             "blockedRequests": network_blocker::blocked_for(active.identifier()), "shortcuts": self.shortcuts,
             "restoreTabs": self.restore_tabs,

@@ -1291,6 +1291,8 @@ enum Command {
     GetPerformance,
     SetBlocking { enabled: bool },
     SetTabFreezing { minutes: u32 },
+    /// Adds (`excluded`) or removes a site that is never frozen.
+    SetFreezeExclusion { site: String, excluded: bool },
     ResolvePermission { id: String, allow: bool },
     ResolveDownload { id: u32, allow: bool },
     PauseDownload { id: u32 },
@@ -2226,6 +2228,7 @@ impl Shell {
                 network_blocker::set_enabled(enabled).ok()?;
             }
             Command::SetTabFreezing { minutes } => { tab_freezer::set_minutes(minutes).ok()?; }
+            Command::SetFreezeExclusion { site, excluded } => { if !tab_freezer::set_excluded(&site, excluded) { return None; } }
             Command::OpenReader => { let _ = self.set_popover(None); reader_view::open(&active)?; }
             Command::PictureInPicture => pip::toggle(&active),
             Command::CaptureTab => tab_preview::capture(&active),
@@ -3290,7 +3293,13 @@ wrap_task! {
                             .and_then(|f| web_url(&CefString::from(&f.url()).to_string()))
                             .is_some_and(|u| shell.site_permissions.get(&format!("{}|notifications", u.origin().ascii_serialization()))
                                 .is_some_and(|v| v == "allow"));
-                        tab_freezer::consider(&browser, notifies || shell.pinned.contains(&browser.identifier()));
+                        // Calls: a site allowed the camera or microphone keeps running while hidden.
+                        let calls = browser.main_frame()
+                            .and_then(|f| web_url(&CefString::from(&f.url()).to_string()))
+                            .is_some_and(|u| ["camera", "microphone"].iter().any(|kind| shell.site_permissions
+                                .get(&format!("{}|{kind}", u.origin().ascii_serialization())).is_some_and(|v| v == "allow")));
+                        let split = shell.split_id == Some(browser.identifier());
+                        tab_freezer::consider(&browser, notifies || calls || split || shell.pinned.contains(&browser.identifier()));
                     }
                 }
             });

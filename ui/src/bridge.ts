@@ -86,6 +86,8 @@ export interface BrowserState {
   blockingEnabled?: boolean;
   /** Minutes a background tab stays hidden before it is frozen; 0 = never. */
   tabFreezeMinutes?: number;
+  /** Sites never frozen (hosts; each covers its subdomains). */
+  tabFreezeExclusions?: readonly string[];
   omni?: { query: string; open: boolean; index: number };
   blockedRequests?: number;
   history?: readonly {url: string; title?: string | null; count?: number; at?: number}[];
@@ -190,6 +192,7 @@ export type BrowserCommand =
   | { type: 'setZoom'; percent: number }
   | { type: 'setBlocking'; enabled: boolean }
   | { type: 'setTabFreezing'; minutes: number }
+  | { type: 'setFreezeExclusion'; site: string; excluded: boolean }
   | { type: 'setDownloadsDir'; dir: string }
   | { type: 'find'; text: string; direction: 'initial' | 'next' | 'previous' }
   | { type: 'resolvePermission'; id: string; allow: boolean }
