@@ -11,6 +11,16 @@ const STORE_NOTE: Record<NonNullable<BrowserState['passwordStore']>, string> = {
   'unavailable': 'Passwords are not saved in private windows.',
 };
 
+/** The https origin a typed website stands for, as the shell reads it; null if it isn't one. */
+export function typedSite(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+    return url.protocol === 'https:' && url.hostname ? url.origin : null;
+  } catch { return null; }
+}
+
 const host = (origin: string) => { try { return new URL(origin).host; } catch { return origin; } };
 
 type Login = NonNullable<BrowserState['passwords']>[number];
@@ -21,6 +31,19 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [draft, setDraft] = useState({username: '', password: ''});
+  const [adding, setAdding] = useState({site: '', username: '', password: ''});
+  const [addError, setAddError] = useState('');
+  const add = (event: React.FormEvent) => {
+    event.preventDefault();
+    const origin = typedSite(adding.site);
+    if (!origin) { setAddError('Enter a website such as example.com. Only https sites can be filled.'); return; }
+    if (!adding.password) { setAddError('Enter the password.'); return; }
+    if ((browser.passwords ?? []).some(login => login.origin === origin && login.username === adding.username)) {
+      setAddError('This site already has a login with that username.'); return;
+    }
+    bridge.dispatch({type: 'addPassword', site: adding.site, username: adding.username, password: adding.password});
+    setAdding({site: '', username: '', password: ''}); setAddError('');
+  };
   // The form goes away with the focus in it: hand the keyboard back to the row's Edit button.
   const endEdit = (id: string) => {
     setEditing(null); setClash(false);
@@ -115,6 +138,19 @@ export function PasswordsSection({browser, bridge, copy}: {browser: BrowserState
         </li>;
       })}
     </ul>}
+    {browser.passwordStore !== undefined && browser.passwordStore !== 'unavailable' && <form className="password-add" onSubmit={add} aria-label="Add a login">
+      <h3>Add a login</h3>
+      <div className="password-edit">
+        <Input size="sm" aria-label="Website" placeholder="example.com" value={adding.site} maxLength={2048} autoComplete="off"
+          aria-invalid={addError && !typedSite(adding.site) ? true : undefined} onValueChange={site => { setAddError(''); setAdding(a => ({...a, site})); }} />
+        <Input size="sm" aria-label="Username" placeholder="Username or email" value={adding.username} maxLength={512} autoComplete="off"
+          onValueChange={username => { setAddError(''); setAdding(a => ({...a, username})); }} />
+        <Input size="sm" aria-label="Password" type="password" placeholder="Password" value={adding.password} maxLength={1024} autoComplete="new-password"
+          onValueChange={password => { setAddError(''); setAdding(a => ({...a, password})); }} />
+        <Button size="sm" type="submit" variant="filled">Add</Button>
+      </div>
+      {addError && <p className="settings-note" role="alert">{addError}</p>}
+    </form>}
     {(browser.neverSave?.length ?? 0) > 0 && <>
       <h3 className="password-never-title">Never saved for</h3>
       {browser.neverSave!.map(origin => <div key={origin} className="setting">

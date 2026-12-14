@@ -130,6 +130,8 @@ pub(crate) enum Pending {
     PopoverLoaded,
     /// Show the card `asks` just queued.
     Ask(String),
+    /// The page on screen's password field: 0 none, 1 visible and empty, 2 typed in.
+    LoginField(i32, u8),
     /// A tab dropped its dialogs (it navigated).
     AskGone(i32),
     /// A tab's main frame started loading: match its cleared colour to it.
@@ -483,7 +485,16 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
     match event {
         Pending::Ask(kind) => {
             // Refused (fullscreen, or already replaced): the page must not wait for it.
-            if asks::kind().as_ref() == Some(&kind) && shell.set_popover(Some(kind)).is_none() { asks::cancel(); }
+            if asks::kind().as_ref() == Some(&kind) {
+                if shell.set_popover(Some(kind)).is_none() { asks::cancel(); }
+                // The fill offer leaves the keyboard in the page: someone may be typing there already.
+                else if asks::filling().is_some() { shell.popover_quiet.set(true); }
+            }
+        }
+        Pending::LoginField(tab, field) => {
+            // Typing in the form or the field going away closes the offer without counting as "Not now".
+            if asks::filling() == Some(tab) { if field != 1 { let _ = shell.set_popover(None); } }
+            else if field == 1 { passwords::offer_fill(shell, tab); }
         }
         Pending::AskGone(page) => {
             if asks::page() == Some(page) && !asks::saving_password() { let _ = shell.set_popover(None); }
@@ -1395,6 +1406,8 @@ enum Command {
         #[serde(default, rename = "newUsername", skip_serializing_if = "Option::is_none")] new_username: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")] password: Option<String> },
     DeletePassword { origin: String, username: String },
+    /// A login typed in Settings: `site` as typed (a host or address).
+    AddPassword { site: String, username: String, password: String },
     ForgetNeverSave { origin: String },
     /// The large parts of the state (see `lists_rev`).
     Lists,
@@ -2186,7 +2199,8 @@ impl Shell {
         // view (detected here on the next poll, like the ext popup).
         if self.popover_quiet.get() && self.popover_shown.get() {
             if self.popover.as_ref().is_some_and(|view| View::from(view).has_focus() != 0) { self.popover_quiet.set(false); }
-            else if self.popover_shown_at.get().is_some_and(|t| t.elapsed().as_secs() >= 6) { let _ = self.set_popover(None); }
+            // The fill offer stays until it's answered or the page moves on.
+            else if asks::filling().is_none() && self.popover_shown_at.get().is_some_and(|t| t.elapsed().as_secs() >= 6) { let _ = self.set_popover(None); }
         }
         if !matches!(command, Command::Popover { .. }) && self.popover_shown.get() && !self.popover_quiet.get()
             && self.popover_kind.as_ref().is_some_and(|kind| (!kind.starts_with("ask:") || asks::anchor(kind).is_some()) && !kind.starts_with("tabpreview:")) && self.tab_focused()
@@ -3001,6 +3015,7 @@ impl Shell {
                 return Some(self.password_list());
             }
             Command::DeletePassword { origin, username } => { self.delete_password(&origin, &username)?; return Some(self.password_list()); }
+            Command::AddPassword { site, username, password } => { self.add_password(&site, username, password)?; return Some(self.password_list()); }
             Command::ForgetNeverSave { origin } => { self.forget_never(&origin); return Some(self.password_list()); }
             Command::FillLogin { origin, username } => {
                 let frame = active.main_frame()?;

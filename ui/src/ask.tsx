@@ -15,6 +15,8 @@ export function AskCard({ask, closing, bridge, focus}: {
   const answer = (ok: boolean, item = 0) => bridge.dispatch({type: 'answer', id: ask.id, ok, text, item});
   useEffect(() => {
     const input = body.current?.querySelector('input');
+    // The fill offer opens beside a form someone may be typing in: it leaves the keyboard there.
+    if (ask.type === 'fillPassword') return;
     if (input) { input.focus(); input.select(); }
     else focus(body.current?.querySelector<HTMLElement>(ask.type === 'menu' ? 'button:not(:disabled)' : '[type="submit"]'));
     // The card is keyed by ask: this runs once per question.
@@ -53,6 +55,25 @@ export function AskCard({ask, closing, bridge, focus}: {
           <Button type="submit" variant="filled">Save</Button>
         </div>
       </form>
+    </div>
+  </Glass>;
+  if (ask.type === 'fillPassword') return <Glass className={`chrome-popover page-dialog save-password${card}`} variant="regular" role="dialog"
+    aria-labelledby="fill-password-title" style={{position: 'fixed'}}
+    // "Not now" is item 0, so the shell can tell it from the card closing because the page moved on.
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(true, 0); } }}>
+    <div ref={body}>
+      <strong id="fill-password-title"><KeyRound aria-hidden="true" /> Sign in to {ask.site}?</strong>
+      <div className="fill-logins" role="group" aria-label="Saved logins">
+        {ask.usernames.map((username, at) => <button key={username} type="button" className="fill-login save-password-login"
+          aria-label={`Fill login for ${username || 'no username'}`} onClick={() => answer(true, at + 1)}>
+          <span>{username || 'No username'}</span>
+          <span aria-hidden="true">••••••••</span>
+        </button>)}
+      </div>
+      <p className="settings-note">Fills the saved password into this page. Manage logins in Settings → Passwords.</p>
+      <div className="actions">
+        <Button type="button" onClick={() => answer(true, 0)}>Not now</Button>
+      </div>
     </div>
   </Glass>;
   if (ask.type === 'hung') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"

@@ -21,6 +21,8 @@ pub fn on_screen(id: i32) -> bool { id != -1 && [&ACTIVE_TAB, &SPLIT_TAB, &EXT_P
 
 #[derive(Clone)]
 enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, super::leave::Closing), SavePassword(super::session::StoredPassword),
+    /// Offer to fill a sign-in page: (tab, origin, usernames saved for it).
+    FillPassword(i32, String, Vec<String>),
     Hung(UnresponsiveProcessCallback), Stuck(Browser) }
 
 #[derive(Clone, Default)]
@@ -50,6 +52,13 @@ wrap_task! {
                 (Reply::Stuck(page), Some(_)) => super::pip::stop(page),
                 (Reply::Stuck(_), None) => {}
                 (Reply::SavePassword(login), answer) => super::passwords::decided(login.clone(), answer.as_ref().map(|a| a.item)),
+                // Item N fills the Nth login; item 0 is "Not now" for this site.
+                (Reply::FillPassword(tab, origin, names), Some(a)) => match usize::try_from(a.item).ok().and_then(|n| names.get(n.checked_sub(1)?)) {
+                    Some(name) => super::passwords::fill_chosen(*tab, origin, name),
+                    None => super::passwords::dismiss_fill(origin),
+                },
+                // Closed by navigation, typing or another card: the page may offer again.
+                (Reply::FillPassword(..), None) => {}
             }
         }
     }
@@ -76,7 +85,7 @@ fn show(tab: i32, page: i32, mut card: Value, at: Option<(i32, i32)>, reply: Rep
 
 /// True while another page waits for an answer here: a second question would cancel the first, typed text and all.
 fn taken(browser: &Browser) -> bool {
-    ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| ask.page != browser.identifier() && !matches!(ask.reply, Reply::Menu(_))))
+    ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| ask.page != browser.identifier() && !matches!(ask.reply, Reply::Menu(_) | Reply::FillPassword(..))))
 }
 
 /// The page behind the last card, when that isn't the active tab: it gets the keyboard back.
@@ -108,9 +117,17 @@ pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| 
 /// "Save password for this site?" after a sign-in. Shows the username only, never the password.
 /// `stored`: where a save goes (`vault::Store::label`), so the card doesn't promise more.
 pub fn save_password(tab: i32, site: &str, login: super::session::StoredPassword, stored: &str) {
-    if ASK.with_borrow(|slot| slot.is_some()) || !on_screen(tab) { return; }
+    // Only the fill offer gives way to it.
+    if ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !matches!(ask.reply, Reply::FillPassword(..)))) || !on_screen(tab) { return; }
     show(tab, tab, json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored}), None, Reply::SavePassword(login));
 }
+/// "Sign in to this site?" on a sign-in page with saved logins. Usernames only; the password stays in the vault until a click.
+pub fn fill_password(tab: i32, site: &str, origin: String, usernames: Vec<String>) {
+    if ASK.with_borrow(|slot| slot.is_some()) || !on_screen(tab) { return; }
+    show(tab, tab, json!({"type": "fillPassword", "site": site, "usernames": usernames}), None, Reply::FillPassword(tab, origin, usernames));
+}
+/// The tab the open fill offer belongs to.
+pub fn filling() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().and_then(|ask| matches!(ask.reply, Reply::FillPassword(..)).then_some(ask.tab))) }
 /// The sign-in's own page load resets its dialogs; the save card outlives that.
 pub fn saving_password() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SavePassword(_)))) }
 

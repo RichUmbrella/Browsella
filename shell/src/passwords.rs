@@ -60,6 +60,44 @@ wrap_task! {
     }
 }
 
+thread_local! {
+    /// Sites where "Not now" was chosen on the fill offer, until Browsella restarts.
+    static NO_FILL_OFFER: RefCell<std::collections::BTreeSet<String>> = const { RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// The page on screen shows an empty password field: offer its site's saved logins, unless something else is open.
+pub(super) fn offer_fill(shell: &Shell, tab: i32) {
+    if shell.private || asks::kind().is_some() || shell.popover_kind.is_some() { return; }
+    let Some(frame) = shell.tabs.iter().filter_map(|t| t.browser()).find(|b| b.identifier() == tab).and_then(|b| b.main_frame()) else { return };
+    let Some(origin) = login_origin(&frame) else { return };
+    if NO_FILL_OFFER.with_borrow(|sites| sites.contains(&origin)) { return; }
+    let names: Vec<String> = shell.passwords.iter().filter(|p| p.origin == origin).map(|p| p.username.clone()).take(6).collect();
+    if names.is_empty() { return; }
+    asks::fill_password(tab, &site_of(&origin), origin, names);
+}
+
+/// The user picked a login on the fill offer: fill it, if the tab still shows that site.
+pub fn fill_chosen(tab: i32, origin: &str, username: &str) {
+    SHELL.with_borrow(|slot| {
+        let Some(shell) = slot.as_ref() else { return };
+        let Some(frame) = shell.tabs.iter().filter_map(|t| t.browser()).find(|b| b.identifier() == tab).and_then(|b| b.main_frame()) else { return };
+        if login_origin(&frame).as_deref() != Some(origin) { return; }
+        if let Some(login) = shell.passwords.iter().find(|p| p.origin == origin && p.username == username) { content_requests::fill_login(&frame, login); }
+    });
+}
+
+pub fn dismiss_fill(origin: &str) { NO_FILL_OFFER.with_borrow_mut(|sites| { sites.insert(origin.to_owned()); }); }
+
+/// The origin a typed website stands for: `example.com` and `https://example.com/login` both mean `https://example.com`.
+/// Only https: filling never happens elsewhere.
+fn typed_site(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 2048 { return None; }
+    // Without "://", `host:port` would read as a scheme.
+    let url = url::Url::parse(&if text.contains("://") { text.to_owned() } else { format!("https://{text}") }).ok()?;
+    (url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty())).then(|| url.origin().ascii_serialization())
+}
+
 fn site_of(origin: &str) -> String { url::Url::parse(origin).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| origin.into()) }
 
 /// The user's answer to the save card: 1 save, 2 never for this site, anything else not now.
@@ -205,6 +243,16 @@ impl Shell {
         Some(())
     }
 
+    /// A login typed in Settings. Refused: not an https site, an empty or overlong password, or a username the site already has.
+    pub(super) fn add_password(&mut self, site: &str, username: String, password: String) -> Option<()> {
+        let origin = typed_site(site)?;
+        if username.len() > 512 || password.is_empty() || password.len() > 1024 { return None; }
+        if self.passwords.iter().any(|p| p.origin == origin && p.username == username) { return None; }
+        self.passwords.push(session::StoredPassword { origin, username, password });
+        self.save_vault();
+        Some(())
+    }
+
     pub(super) fn delete_password(&mut self, origin: &str, username: &str) -> Option<()> {
         let before = self.passwords.len();
         self.passwords.retain(|p| !(p.origin == origin && p.username == username));
@@ -219,6 +267,17 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_websites_become_https_origins() {
+        assert_eq!(super::typed_site(" example.com ").as_deref(), Some("https://example.com"));
+        assert_eq!(super::typed_site("https://Mail.Example.com:8443/login?x=1").as_deref(), Some("https://mail.example.com:8443"));
+        assert_eq!(super::typed_site("localhost:28473").as_deref(), Some("https://localhost:28473"));
+        assert_eq!(super::typed_site("http://example.com"), None);
+        assert_eq!(super::typed_site("ftp://example.com"), None);
+        assert_eq!(super::typed_site(""), None);
+        assert_eq!(super::typed_site("not a site"), None);
+    }
+
     use super::{login_fields, name_only};
 
     #[test]

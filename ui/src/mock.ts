@@ -36,6 +36,7 @@ export function createMockBridge(): BrowserBridge {
   let closedTabs: string[] = [];
   let performanceSaver = typeof location !== 'undefined' && new URLSearchParams(location.search).has('saver'); // ?saver: local tests only
   let bookmarks: Bookmark[] = [];
+  let fillOffer = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fillask');
   // Site permission decisions per origin, as the shell keeps them.
   const sitePermissions = new Map<string, Record<string, 'allow' | 'deny'>>(
     typeof location !== 'undefined' && new URLSearchParams(location.search).has('perms') ? [['https://one.example', {clipboard: 'allow'}]] : []); // ?perms: local tests only
@@ -61,6 +62,8 @@ export function createMockBridge(): BrowserBridge {
     readable: currentUrl() === articleUrl,
     // Preview of an installed app window: ?app=Name (local tests only).
     appName: typeof location !== 'undefined' ? new URLSearchParams(location.search).get('app') : null,
+    // ?fillask: the fill offer for the saved logins (local tests only; the pop-up layer draws it).
+    ask: fillOffer ? {id: 1, type: 'fillPassword', site: 'fieldnotes.example', usernames: logins.map(l => l.username)} : undefined,
   });
   let downloadsDir: string | null = null;
   let state = snapshot();
@@ -74,6 +77,13 @@ export function createMockBridge(): BrowserBridge {
     dispatch(command) {
       const tab = active();
       switch (command.type) {
+        case 'answer':
+          if (fillOffer && command.id === 1) {
+            // What was chosen, for tests: a username, or "not now".
+            document.documentElement.dataset.filled = command.ok && command.item > 0 ? logins[command.item - 1]?.username ?? '' : 'not now';
+            fillOffer = false;
+          }
+          break;
         case 'setPerformanceSaver': performanceSaver = command.enabled; break;
         case 'setSitePermission': {
           const site = {...sitePermissions.get(origin(currentUrl()))};
@@ -188,6 +198,14 @@ export function createMockBridge(): BrowserBridge {
             && logins.some(l => l.origin === login.origin && l.username === command.newUsername)) return;
           if (command.newUsername !== undefined) login.username = command.newUsername;
           if (command.password) login.password = command.password;
+          break;
+        }
+        case 'addPassword': {
+          // Like the shell: an https site, a password, and one login per username on a site.
+          let origin = '';
+          try { const url = new URL(command.site.includes('://') ? command.site.trim() : `https://${command.site.trim()}`); if (url.protocol === 'https:') origin = url.origin; } catch { /* not a site */ }
+          if (!origin || !command.password || logins.some(l => l.origin === origin && l.username === command.username)) return;
+          logins.push({origin, username: command.username, password: command.password});
           break;
         }
         case 'deletePassword':

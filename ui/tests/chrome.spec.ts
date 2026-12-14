@@ -379,7 +379,7 @@ test('Settings → Passwords lists names, reveals one password on request, edits
   await expect(section.getByText('tide-pool-42')).toHaveCount(0);
   // A second login with the same username on the site is refused, and the form stays.
   await section.getByRole('button', {name: 'Edit login for reader@fieldnotes.example at fieldnotes.example'}).click();
-  const username = section.getByRole('textbox', {name: 'Username'});
+  const username = section.getByRole('list').getByRole('textbox', {name: 'Username'});
   await expect(username).toBeFocused();
   await username.fill('guest');
   await section.getByRole('button', {name: 'Save'}).click();
@@ -594,4 +594,54 @@ test('a narrow window keeps the address bar wide and switches beside their label
   const row = page.locator('.setting').filter({has: page.getByRole('switch', {name: 'Reduce glass'})});
   const [label, toggle] = [(await row.locator('span').first().boundingBox())!, (await row.getByRole('switch').boundingBox())!];
   expect(Math.abs(label.y + label.height / 2 - (toggle.y + toggle.height / 2))).toBeLessThan(12);
+});
+
+test('fill offer: every saved login for the site is a choice, and none takes the keyboard', async ({page}) => {
+  // The pop-up layer's page: flagged once parsed, before the app's module script runs.
+  await page.addInitScript(() => document.addEventListener('readystatechange', () => { document.documentElement.dataset.surface = 'popover'; }, {once: true}));
+  await page.goto('/?fillask#ask:1');
+  const card = page.getByRole('dialog', {name: 'Sign in to fieldnotes.example?'});
+  await expect(card).toBeVisible();
+  const logins = card.getByRole('group', {name: 'Saved logins'}).getByRole('button');
+  await expect(logins).toHaveCount(2);
+  await expect(logins.nth(0)).toHaveAccessibleName('Fill login for reader@fieldnotes.example');
+  await expect(logins.nth(1)).toHaveAccessibleName('Fill login for guest');
+  await expect(logins.nth(0)).not.toBeFocused();
+  await logins.nth(1).click();
+  await expect(page.locator('html')).toHaveAttribute('data-filled', 'guest');
+});
+
+test('fill offer: Escape is "Not now"', async ({page}) => {
+  // The pop-up layer's page: flagged once parsed, before the app's module script runs.
+  await page.addInitScript(() => document.addEventListener('readystatechange', () => { document.documentElement.dataset.surface = 'popover'; }, {once: true}));
+  await page.goto('/?fillask#ask:1');
+  const card = page.getByRole('dialog', {name: 'Sign in to fieldnotes.example?'});
+  await card.getByRole('button', {name: 'Not now'}).focus();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('html')).toHaveAttribute('data-filled', 'not now');
+});
+
+test('Settings → Passwords: add a login by hand', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings', exact: true}).click();
+  const form = page.getByRole('form', {name: 'Add a login'});
+  const site = form.getByRole('textbox', {name: 'Website'});
+  await site.fill('http://plain.example');
+  await form.getByRole('textbox', {name: 'Username'}).fill('diver');
+  await form.getByLabel('Password').fill('kelp-forest-9');
+  await form.getByRole('button', {name: 'Add'}).click();
+  await expect(form.getByRole('alert')).toContainText('Only https sites');
+  await site.fill('fieldnotes.example');
+  await form.getByRole('textbox', {name: 'Username'}).fill('guest');
+  await form.getByLabel('Password').fill('kelp-forest-9');
+  await form.getByRole('button', {name: 'Add'}).click();
+  await expect(form.getByRole('alert')).toHaveText('This site already has a login with that username.');
+  await site.fill('tidecharts.example/login');
+  await form.getByRole('textbox', {name: 'Username'}).fill('diver');
+  await form.getByRole('button', {name: 'Add'}).click();
+  const section = page.getByRole('region', {name: 'Passwords'});
+  await expect(section.getByRole('button', {name: 'Edit login for diver at tidecharts.example'})).toBeVisible();
+  await expect(site).toHaveValue('');
+  await section.getByRole('button', {name: 'Show password for diver at tidecharts.example'}).click();
+  await expect(section.getByText('kelp-forest-9')).toBeVisible();
 });

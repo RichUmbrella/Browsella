@@ -8,8 +8,11 @@ use std::{cell::{Cell, RefCell}, collections::BTreeMap};
 const PROBE_MS: i64 = 2000;
 /// Sixteen seconds, about Chromium's own patience.
 const STUCK_AFTER: u32 = 8;
-const PLAYING: &str = "[...document.querySelectorAll('video')].some(v => !v.paused && !v.ended && v.readyState > 2 \
-    && !v.disablePictureInPicture) || !!document.pictureInPictureElement";
+// [a video plays, the sign-in field: 0 none, 1 visible and empty, 2 typed in]
+const PLAYING: &str = "[[...document.querySelectorAll('video')].some(v => !v.paused && !v.ended && v.readyState > 2 \
+    && !v.disablePictureInPicture) || !!document.pictureInPictureElement, \
+    (f => f.length ? (f.some(e => e.value) ? 2 : 1) : 0)([...document.querySelectorAll('input[type=password]')] \
+    .filter(e => e.getClientRects().length && !e.disabled && !e.readOnly))]";
 // The playing video, else the largest one; a second press brings it back.
 const TOGGLE: &str = "(() => { if (document.pictureInPictureElement) return void document.exitPictureInPicture(); \
     const all = [...document.querySelectorAll('video')].filter(v => v.readyState > 0 && !v.disablePictureInPicture); \
@@ -91,8 +94,10 @@ wrap_dev_tools_message_observer! {
             super::asks::recovered(Some(browser));
             // The address-bar button is the active tab's.
             if super::asks::ACTIVE_TAB.load(std::sync::atomic::Ordering::Relaxed) != id { return; }
-            let playing = success != 0 && result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())
-                .and_then(|v| v.pointer("/result/value").and_then(serde_json::Value::as_bool)) == Some(true);
+            let value = (success != 0).then(|| result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())).flatten();
+            let playing = value.as_ref().and_then(|v| v.pointer("/result/value/0")?.as_bool()) == Some(true);
+            let field = value.as_ref().and_then(|v| v.pointer("/result/value/1")?.as_u64()).unwrap_or(0) as u8;
+            if field != 0 || super::asks::filling() == Some(id) { super::defer(super::Pending::LoginField(id, field)); }
             let now = playing.then_some(id);
             if PLAYING_TAB.replace(now) != now { super::changed(); }
         }

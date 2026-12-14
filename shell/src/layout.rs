@@ -252,6 +252,13 @@ impl Shell {
                     // Under the shield at the omnibox's left end, not the toolbar's right.
                     if let Some(px) = self.popover_x { x = px.clamp(0, (win_w - width).max(0)); }
                     if let Some(py) = self.popover_y { y = py.clamp(1, (win_h - height).max(1)); }
+                } else if self.popover_kind.as_ref().is_some_and(|kind| kind.starts_with("ask:")) && asks::filling().is_some() {
+                    // The fill offer: top right of its page, clear of the sign-in form.
+                    let page = asks::tab().and_then(|tab| self.tab_index(tab)).and_then(|i| self.tab_overlays.get(i)?.as_ref())
+                        .map(OverlayController::bounds).filter(|page| page.width > 0);
+                    let (left, across) = page.map_or((0, win_w), |page| (page.x, page.width));
+                    x = (left + across - width - 16).clamp(0, (win_w - width).max(0));
+                    y = (toolbar_bottom + 12).min((win_h - height).max(1));
                 } else if self.popover_kind.as_ref().is_some_and(|kind| kind.starts_with("ask:") && asks::anchor(kind).is_none()) {
                     // Over the page that asked: not the sidebar, nor the other half of a split view.
                     let page = asks::tab().and_then(|tab| self.tab_index(tab)).and_then(|i| self.tab_overlays.get(i)?.as_ref())

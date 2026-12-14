@@ -22,6 +22,8 @@ export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
   | { type: 'leave' } | { type: 'reload' } | { type: 'hung' }
   | { type: 'savePassword'; site: string; username: string; stored?: string }
+  /** A sign-in page with saved logins: answer item N fills usernames[N-1]. */
+  | { type: 'fillPassword'; site: string; usernames: readonly string[] }
   | { type: 'menu'; items: readonly ({ id: number; label: string; enabled: boolean } | null)[] });
 
 export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo'
@@ -191,6 +193,7 @@ export type BrowserCommand =
   | { type: 'setAskWhereToSave'; enabled: boolean }
   | { type: 'setBlockingAllowed'; allowed: boolean; site?: string }
   | { type: 'setCustomFilters'; text: string }
+  | { type: 'addPassword'; site: string; username: string; password: string }
   | { type: 'editPassword'; origin: string; username: string; newUsername?: string; password?: string }
   | { type: 'deletePassword'; origin: string; username: string }
   | { type: 'forgetNeverSave'; origin: string }
