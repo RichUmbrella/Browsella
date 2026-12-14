@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
-import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Check, Columns2, Download, EyeOff, Gauge, History, Home, KeyRound, Keyboard, Layers, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
+import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Check, Code2, Columns2, Download, EyeOff, Gauge, History, Home, KeyRound, Keyboard, Layers, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
 import { GROUP_COLORS, SITE_PERMISSIONS, SITE_SETTINGS, type SitePermissionKind, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup, type Workspace } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
@@ -2396,6 +2396,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'print'}); setShowMore(false); }}>
           <Printer size={14} aria-hidden="true" /> Print page <span className="more-hint">{combo('print')}</span>
         </button>
+        {!appMode && <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'devTools'}); setShowMore(false); }}>
+          <Code2 size={14} aria-hidden="true" /> Developer tools <span className="more-hint">F12</span>
+        </button>}
         {!appMode && browser.appInstall?.state === 'error' && <p className="more-note" role="alert">{browser.appInstall.text}</p>}
         {!appMode && browser.appInstall?.state === 'warning' && <p className="more-note" role="status">{browser.appInstall.text}</p>}
         {!appMode && !isStartUrl(active.url) && /^https?:\/\//.test(active.url) && <button type="button" role="menuitem"

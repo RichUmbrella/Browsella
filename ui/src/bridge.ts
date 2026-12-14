@@ -178,7 +178,7 @@ export interface BrowserState {
 }
 
 export type BrowserCommand =
-  | { type: 'state' | 'newTab' | 'back' | 'forward' | 'reload' | 'stop' | 'minimizeWindow' | 'toggleMaximizeWindow' | 'closeWindow' | 'stopFind' | 'clearHistory' | 'openReader' | 'reopenClosedTab' | 'print' | 'clearDownloads' | 'swapSplit' | 'newPrivateWindow' | 'clearBrowsingData' | 'openExtensionsDir' | 'installWebApp' }
+  | { type: 'state' | 'newTab' | 'back' | 'forward' | 'reload' | 'stop' | 'minimizeWindow' | 'toggleMaximizeWindow' | 'closeWindow' | 'stopFind' | 'clearHistory' | 'openReader' | 'reopenClosedTab' | 'print' | 'devTools' | 'clearDownloads' | 'swapSplit' | 'newPrivateWindow' | 'clearBrowsingData' | 'openExtensionsDir' | 'installWebApp' }
   | { type: 'splitView'; id?: number }
   | { type: 'setTheme'; theme: string }
   | { type: 'tabMenu'; open: boolean }

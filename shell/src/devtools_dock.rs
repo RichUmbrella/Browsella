@@ -98,6 +98,14 @@ pub fn toggle(browser: &Browser, at: Option<(i32, i32)>) {
     relayout();
 }
 
+/// `toggle`, from a command (the shell is busy until it returns).
+pub fn toggle_later(browser: &Browser) { post_task(ThreadId::UI, Some(&mut ToggleLater::new(browser.clone()))); }
+
+wrap_task! {
+    struct ToggleLater { browser: Browser }
+    impl Task { fn execute(&self) { toggle(&self.browser, None); } }
+}
+
 pub fn close() { if remove() { relayout(); } }
 
 fn remove() -> bool {

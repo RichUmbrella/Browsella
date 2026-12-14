@@ -1670,6 +1670,7 @@ enum Command {
     CloseOthers { id: i32 },
     SetMuted { id: i32, muted: bool },
     Print,
+    DevTools,
     OpenDownload { id: u32 },
     RevealDownload { id: u32 },
     ClearDownloads,
@@ -3067,6 +3068,10 @@ impl Shell {
             Command::Print => {
                 let _ = self.set_popover(None);
                 active.host()?.print();
+            }
+            Command::DevTools => {
+                let _ = self.set_popover(None);
+                devtools_dock::toggle_later(&active);
             }
             Command::OpenDownload { id } => {
                 content_requests::open_download(id, false)?;
