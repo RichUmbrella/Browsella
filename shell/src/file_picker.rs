@@ -30,12 +30,13 @@ fn filter(extensions: &[String]) -> Option<String> {
     (!globs.is_empty()).then(|| format!("Accepted files ({})\nAll files (*)", globs.join(" ")))
 }
 
-fn start_path(default: &str, save: bool) -> PathBuf {
+/// `downloads`: the folder chosen in Settings.
+fn start_path(default: &str, save: bool, downloads: Option<PathBuf>) -> PathBuf {
     // Downloads arrive as /tmp/<name>: only the name means anything there.
     let default = Path::new(default);
     let default = if save { default.file_name().map_or(default, Path::new) } else { default };
     if default.is_absolute() { return default.into(); }
-    let last = if save { LAST_SAVE_DIR.lock().ok().and_then(|dir| dir.clone()) } else { None };
+    let last = if save { LAST_SAVE_DIR.lock().ok().and_then(|dir| dir.clone()).or(downloads.filter(|dir| dir.is_dir())) } else { None };
     let dir = last.or_else(|| {
         let out = Command::new("xdg-user-dir").arg("DOWNLOAD").output().ok()?;
         Some(PathBuf::from(String::from_utf8(out.stdout).ok()?.trim())).filter(|dir| dir.is_dir())
@@ -65,8 +66,9 @@ wrap_dialog_handler! {
             kdialog.env("QT_QPA_PLATFORM", "xcb").stdin(Stdio::null()).stderr(Stdio::null())
                 .arg(format!("--attach={window}")).arg(format!("--title={title}")).arg("--icon=browsella");
             if mode == FileDialogMode::OPEN_MULTIPLE { kdialog.args(["--multiple", "--separate-output"]); }
+            let downloads = super::content_requests::default_dir();
             std::thread::spawn(move || {
-                kdialog.arg(verb).arg(start_path(&default, save));
+                kdialog.arg(verb).arg(start_path(&default, save, downloads));
                 if let Some(filter) = filter(&extensions).filter(|_| verb == "--getopenfilename") { kdialog.arg(filter); }
                 // Quitting Browsella closes the picker (PR_SET_PDEATHSIG, SIGTERM).
                 unsafe { kdialog.pre_exec(|| { prctl(1, 15usize); Ok(()) }); }

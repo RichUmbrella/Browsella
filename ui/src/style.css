@@ -395,7 +395,7 @@ html:has(.browser.native), body:has(.browser.native) { overflow: hidden; height:
 .download-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 5px 8px; gap: 10px; }
 .download-list .dl-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
 .download-list .dl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.download-list .dl-text .dl-state { font-size: 12px; opacity: .78; overflow: hidden; text-overflow: ellipsis; }
+.download-list .dl-text .dl-state { font-size: 12px; opacity: .78; white-space: normal; overflow-wrap: anywhere; } /* speed, time left and why it failed must all show */
 .download-list .dl-text .dl-state-failed { opacity: 1; }
 .download-list .dl-actions { display: flex; align-items: center; gap: 6px; }
 .chrome-popover .download-list li:hover .dl-copy, .chrome-popover .download-list li:focus-within .dl-copy { opacity: 1; }
