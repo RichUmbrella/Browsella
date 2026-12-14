@@ -219,15 +219,15 @@ fn sanitize_name(name: &str) -> String {
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." { "Download".into() } else { cleaned }
 }
 
-fn collision_path(dir: &std::path::Path, name: &str) -> PathBuf {
+fn collision_path(dir: &std::path::Path, name: &str, kept: impl Fn(&std::path::Path) -> bool) -> PathBuf {
     let candidate = dir.join(name);
-    if !candidate.exists() { return candidate; }
+    if !candidate.exists() && !kept(&candidate) { return candidate; }
     let path = std::path::Path::new(name);
     let stem = path.file_stem().map_or("Download".to_string(), |s| s.to_string_lossy().into_owned());
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     for i in 1..128 {
         let candidate = dir.join(format!("{stem} ({i}){ext}"));
-        if !candidate.exists() { return candidate; }
+        if !candidate.exists() && !kept(&candidate) { return candidate; }
     }
     dir.join(format!("{stem}-{nanoseconds}{ext}", nanoseconds=std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)))
@@ -653,7 +653,7 @@ pub fn unpack_crx(crx_path: &std::path::Path, ext_dir: &std::path::Path) -> Opti
         bytes.windows(4).position(|w| w == b"PK\x03\x04")?
     };
     let stem = crx_path.file_stem()?.to_string_lossy().into_owned();
-    let dest = collision_path(ext_dir, &stem);
+    let dest = collision_path(ext_dir, &stem, |_| false);
     std::fs::create_dir_all(&dest).ok()?;
     let zip_path = crx_path.with_extension("zip");
     std::fs::write(&zip_path, &bytes[zip_start..]).ok()?;
@@ -733,7 +733,7 @@ pub fn resolve_download(id: u32, allow: bool) -> Option<()> {
     if let Some(start) = start {
         if allow {
             if let Some(dir) = default_dir() {
-                let target = collision_path(&dir, &sanitize_name(&name));
+                let target = collision_path(&dir, &sanitize_name(&name), |_| false);
                 let path = target.to_string_lossy().into_owned();
                 start.cont(Some(&CefString::from(path.as_str())), 0);
             } else {
@@ -782,7 +782,9 @@ wrap_download_handler! {
                     // Save straight to the downloads folder (no confirm step);
                     // the Downloads card opens to show progress. A page's .crx is
                     // only a file: extensions install from the store alone.
-                    let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name)));
+                    let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name),
+                        // Kept for a download that may still resume.
+                        |path| items.values().any(|record| !matches!(record.state, "complete" | "cancelled") && record.target.as_deref() == Some(path))));
                     items.insert(item.id(), Download { name, url: kept_url(url), state: "saving", percent: 0,
                         is_pdf, saved_path: None, target: target.clone().filter(|_| !ask), start: None, controls: None, received: 0, total: item.total_bytes(), speed: 0, reason: None,
                         seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) });

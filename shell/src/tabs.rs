@@ -351,6 +351,14 @@ impl Shell {
 
     /// Page video fullscreen follows the page: the window enters fullscreen
     /// with it and leaves it again on exit (unless it was fullscreen before).
+    /// No card can show over a full-screen page: end it before asking something.
+    pub(super) fn leave_page_fullscreen(&mut self) {
+        let Some((id, _)) = self.page_fullscreen.get() else { return };
+        let host = self.tab_index(id).and_then(|i| self.tabs[i].browser()).and_then(|b| b.host());
+        self.set_page_fullscreen(id, false);
+        if let Some(host) = host { host.exit_fullscreen(1); }
+    }
+
     pub(super) fn set_page_fullscreen(&mut self, id: i32, on: bool) {
         match (on, self.page_fullscreen.get()) {
             (true, None) => {

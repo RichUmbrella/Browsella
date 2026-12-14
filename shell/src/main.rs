@@ -191,7 +191,9 @@ thread_local! { static POPUP_SIZE: std::cell::Cell<Option<(i32, i32)>> = const {
 /// a header Browsella draws, naming the site, over the page. `overlay` is the header, `page` the page.
 /// Shown only while `opener`'s tab is on screen. `page` is None for a pop-up in a window of its own (`PopupWindow`).
 struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayController, page: Option<OverlayController>,
-    opener: i32, width: i32, height: i32, scale: f64, url: String, shown: std::cell::Cell<i32> }
+    opener: i32, width: i32, height: i32, scale: f64, url: String, shown: std::cell::Cell<i32>,
+    /// Its tab has closed: it goes too, without asking.
+    ending: std::cell::Cell<bool> }
 /// Browser ids of those headers: pages are served on the IO thread.
 static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::collections::BTreeSet::new());
 thread_local! { static POPUP_ADDRESSES: std::cell::RefCell<Vec<PopupAddress>> = const { std::cell::RefCell::new(Vec::new()) }; }
@@ -320,7 +322,7 @@ fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32,
     let overlay = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0)?;
     let Some(page) = window.add_overlay_view(Some(&mut View::from(&popup)), DockingMode::CUSTOM, 1) else { overlay.destroy(); return None };
     let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
-    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: Some(page), opener, width, height, scale, url, shown: (-1).into() }));
+    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: Some(page), opener, width, height, scale, url, shown: (-1).into(), ending: false.into() }));
     place_popup_cards(window, false);
     popup.request_focus();
     Some(())
@@ -386,7 +388,12 @@ wrap_window_delegate! {
             1
         }
         fn can_resize(&self, _w: Option<&mut Window>) -> i32 { 1 }
-        fn can_close(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        // The page closes first, and may ask to stay: not when its tab or Browsella is closing.
+        fn can_close(&self, _w: Option<&mut Window>) -> i32 {
+            let ending = POPUP_ADDRESSES.with(|cell| cell.try_borrow().is_ok_and(|all| all.iter().any(|e| e.ending.get() && e.popup.is_same(Some(&mut View::from(&self.popup))) != 0)));
+            if ending || CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 { return 1; }
+            self.popup.browser().and_then(|b| b.host()).is_none_or(|host| host.try_close_browser() != 0) as i32
+        }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
             if let Some(mut icon) = window_icon_image() {
@@ -420,7 +427,7 @@ wrap_window_delegate! {
                 overlay.set_bounds(Some(&Rect { x: 0, y: 0, width: w, height: strip }));
                 overlay.set_visible(1);
                 POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: None,
-                    opener: self.opener, width: self.width, height: strip, scale, url, shown: 1.into() }));
+                    opener: self.opener, width: self.width, height: strip, scale, url, shown: 1.into(), ending: false.into() }));
             }
             window.show();
             popup.request_focus();
@@ -448,8 +455,15 @@ pub(crate) fn popup_closing(id: i32) -> bool {
 
 /// Closes the pop-ups a tab opened (the tab is closing).
 fn close_popups_of(tab: i32) {
-    let hosts: Vec<BrowserHost> = POPUP_ADDRESSES.with_borrow(|all| all.iter().filter(|e| e.opener == tab).filter_map(|e| e.popup.browser()?.host()).collect());
+    // A window closes itself: closing its browser would still ask about unsaved input.
+    let (hosts, windows): (Vec<BrowserHost>, Vec<Window>) = POPUP_ADDRESSES.with_borrow(|all| {
+        let ours = || all.iter().filter(|e| e.opener == tab);
+        ours().for_each(|e| e.ending.set(true));
+        (ours().filter(|e| e.page.is_some()).filter_map(|e| e.popup.browser()?.host()).collect(),
+         ours().filter(|e| e.page.is_none()).filter_map(|e| e.popup.window()).collect())
+    });
     for host in hosts { host.close_browser(1); }
+    for window in windows { window.close(); }
 }
 
 fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: WindowOpenDisposition) -> i32 {
@@ -665,7 +679,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             let Some(tab) = shell.tabs.get(shell.active).and_then(|tab| tab.browser()) else { return };
             match content_requests::running_downloads() {
                 0 => leave::decided(leave::DOWNLOADS, closing, true), // finished meanwhile
-                count => if !asks::leaving() { asks::leave_downloads(tab.identifier(), count, closing); }
+                count => if !asks::leaving() { shell.leave_page_fullscreen(); asks::leave_downloads(tab.identifier(), count, closing); }
             }
         }
         Pending::AskLeave(id, closing) => {
@@ -679,6 +693,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 shell.remember_tab(id);
                 shell.show_active();
             }
+            shell.leave_page_fullscreen();
             asks::leave(id, closing);
         }
         Pending::CloseWindow(leave::Closing::Restart) => { let _ = shell.dispatch(Command::Restart); }
@@ -1835,6 +1850,8 @@ wrap_browser_view_delegate! {
             let opener = view.browser().map_or(-1, |b| b.identifier());
             // The first tab is Chrome-style, and so are its pop-ups: CEF crashes when one is put in an overlay.
             if self.style == RuntimeStyle::CHROME {
+                // One opened from a pop-up belongs to the same tab.
+                let opener = POPUP_ADDRESSES.with_borrow(|all| all.iter().find(|e| e.popup.browser().is_some_and(|b| b.identifier() == opener)).map(|e| e.opener)).unwrap_or(opener);
                 return window_create_top_level(Some(&mut PopupWindow::new(popup.clone(), opener, width, height))).is_some() as i32;
             }
             let Some(window) = view.window() else { return 0 };
