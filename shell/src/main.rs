@@ -2558,6 +2558,7 @@ impl Shell {
             && self.startup_link.as_ref().and_then(|(tab, _)| tab.browser()).is_some_and(|b| b.identifier() == active.identifier()) {
             self.startup_link = None;
         }
+        if matches!(command, Command::Navigate { .. } | Command::Back | Command::Forward) { self.chrome_event("navigated"); }
         let find = |id| self.tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id));
         match command {
             Command::State => {
@@ -3360,6 +3361,7 @@ impl Shell {
             Command::ReopenVault { fresh } => {
                 if !matches!(self.vault, Some(vault::Store::SessionOnly { .. })) { return None; }
                 vault::reopen(self.session_path.as_ref()?.parent()?.to_path_buf(), fresh);
+                return Some(self.password_list());
             }
             Command::GetPasswords => return Some(self.password_list()),
             Command::RevealPassword { origin, username } => return self.reveal_password(&origin, &username),

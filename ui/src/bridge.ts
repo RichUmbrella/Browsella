@@ -170,6 +170,8 @@ export interface BrowserState {
   neverSave?: readonly string[];
   /** keyring: encrypted with a key in the system keyring; no-keyring / keyring-locked: this session only. */
   passwordStore?: 'keyring' | 'no-keyring' | 'keyring-locked' | 'unavailable';
+  /** The keyring is being tried again (`reopenVault`). */
+  passwordStoreBusy?: boolean;
   /** Usernames saved for the active https site (never the passwords). */
   logins?: readonly string[];
   sitePermissions?: Partial<Record<SitePermissionKind, string | null>>;

@@ -227,6 +227,7 @@ impl Shell {
             "passwords": self.passwords.iter().map(|p| json!({"origin": p.origin, "username": p.username})).collect::<Vec<_>>(),
             "neverSave": self.never_save,
             "passwordStore": self.vault.as_ref().map_or("unavailable", Store::label),
+            "passwordStoreBusy": super::vault::busy(),
         }).to_string()
     }
 

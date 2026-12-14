@@ -1159,10 +1159,53 @@ wrap_load_handler! {
             super::popup_went_to(id, &failed); // CEF reports no address change for an error page
             if let (Some(frame), Some(html)) = (frame, error_html(id)) {
                 let encoded = serde_json::to_string(&html).unwrap_or_else(|_| "\"\"".to_string());
-                let script = format!("document.open();document.write({encoded});document.close();");
+                // No document.open(): the first tab's certificate warning refuses the write, and must not be blanked first.
+                let script = format!("document.write({encoded});document.close();");
                 let origin = CefString::from(failed.as_str());
                 frame.execute_java_script(Some(&CefString::from(script.as_str())), Some(&origin), 0);
+                if error_code.get_raw() as i32 <= -200 && error_code.get_raw() as i32 > -300 { replace_warning(browser); }
             }
+        }
+    }
+}
+
+thread_local! {
+    /// (browser, message id) of a frame-tree question, and the observers that hear the answers.
+    static WARNING_FRAMES: RefCell<std::collections::BTreeSet<(i32, i32)>> = const { RefCell::new(std::collections::BTreeSet::new()) };
+    static WARNING_OBSERVERS: RefCell<BTreeMap<i32, Registration>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Chromium's certificate warning refuses `document.write` (it requires trusted HTML),
+/// so there our error page goes in through the DevTools call, which wants the frame's id first.
+fn replace_warning(browser: &Browser) {
+    let Some(host) = browser.host() else { return };
+    let id = browser.identifier();
+    if !WARNING_OBSERVERS.with_borrow(|all| all.contains_key(&id)) {
+        if let Some(registration) = host.add_dev_tools_message_observer(Some(&mut WarningObserver::new())) {
+            WARNING_OBSERVERS.with_borrow_mut(|all| { all.insert(id, registration); });
+        }
+    }
+    let message = host.execute_dev_tools_method(0, Some(&"Page.getFrameTree".into()), None);
+    if message != 0 { WARNING_FRAMES.with_borrow_mut(|all| { all.insert((id, message)); }); }
+}
+
+wrap_dev_tools_message_observer! {
+    struct WarningObserver;
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(&self, browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
+            let Some(browser) = browser else { return };
+            let id = browser.identifier();
+            if !WARNING_FRAMES.with_borrow_mut(|all| all.remove(&(id, message_id))) || success == 0 { return; }
+            let Some(tree) = result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok()) else { return };
+            let frame = &tree["frameTree"]["frame"];
+            // Only while the failed address is still what is there: never over a page that loaded meanwhile.
+            let Some(failed) = failed_url(id) else { return };
+            if frame["unreachableUrl"].as_str() != Some(failed.as_str()) { return; }
+            let (Some(frame), Some(html), Some(host), Some(mut params)) =
+                (frame["id"].as_str(), error_html(id), browser.host(), dictionary_value_create()) else { return };
+            params.set_string(Some(&"frameId".into()), Some(&frame.into()));
+            params.set_string(Some(&"html".into()), Some(&html.as_str().into()));
+            host.execute_dev_tools_method(0, Some(&"Page.setDocumentContent".into()), Some(&mut params));
         }
     }
 }

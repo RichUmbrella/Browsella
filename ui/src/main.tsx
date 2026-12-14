@@ -30,7 +30,7 @@ import { TabStrip, groupLabel, isStartUrl, tabLabel } from './tab-strip';
 import { PasswordsSection } from './passwords-settings';
 import 'glisse/styles.css';
 import './style.css';
-import { GlassSelect } from './glass-select';
+import { GlassSelect, uiZoom } from './glass-select';
 
 type MoreSub = 'page' | 'library' | 'spaces';
 type Layout = 'compact' | 'separate' | 'sidebar';
@@ -678,7 +678,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     // omni state), so watch the DOM and (re)observe whichever card is current.
     let card: Element | null = null;
     const report = () => {
-      if (!card) return;
+      if (!(card instanceof HTMLElement)) return;
+      const dpr = devicePixelRatio || 1;
+      // A card that ends partway into a pixel would lose its bottom edge to the rounding below: grow it to a whole one.
+      card.style.minHeight = '';
+      card.style.minHeight = `${Math.ceil(card.getBoundingClientRect().height * dpr - 0.05) / dpr / uiZoom()}px`;
       const rect = card.getBoundingClientRect();
       // Report the card's far edges, not just its size: the card currently
       // sits offset inside the surface view, and
@@ -688,8 +692,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // Device pixels, floored: the shell picks the view size that ends on
       // the card's last whole pixel (rounding up showed a 1px view-background
       // line; a DIP floor cut the rim off at fractional scales).
-      const dpr = devicePixelRatio || 1;
-      bridge.dispatch({type: 'popoverSize', width: Math.floor(rect.right * dpr + 0.01), height: Math.floor(rect.bottom * dpr + 0.01)});
+      bridge.dispatch({type: 'popoverSize', width: Math.floor(rect.right * dpr + 0.05), height: Math.floor(rect.bottom * dpr + 0.05)});
     };
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(report);
@@ -1012,6 +1015,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       event.preventDefault();
       actions[definition.id]();
     };
+    // Settings and full pages lie over the tab: going somewhere in it, from any view, takes them away.
+    const navigated = () => { if (settings) setSettingsOpen(false); setFullPage(null); };
+    addEventListener('browsella-navigated', navigated);
     // The popover view asks the header view to open panels it does not own.
     const openSettings = () => setSettingsOpen(true);
     const openSettingsExtensions = () => {
@@ -1056,6 +1062,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     addEventListener('browsella-suggestion-run', suggestionRun as EventListener);
     return () => {
       removeEventListener('keydown', shortcuts);
+      removeEventListener('browsella-navigated', navigated);
       removeEventListener('browsella-find', showFind);
       removeEventListener('browsella-search', focusSearch);
       removeEventListener('browsella-settings', openSettings);

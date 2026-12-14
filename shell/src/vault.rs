@@ -227,10 +227,14 @@ pub fn start(profile: PathBuf) {
     });
 }
 
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// A `reopen` is still waiting for the keyring, or its answer hasn't been taken yet.
+pub fn busy() -> bool { BUSY.load(SeqCst) || LOADED.lock().is_ok_and(|slot| slot.is_some()) }
+
 /// Tries the keyring again in the background, once at a time; `fresh` starts over if the vault still can't be opened.
 pub fn reopen(profile: PathBuf, fresh: bool) {
-    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    use std::sync::atomic::Ordering::SeqCst;
     if BUSY.swap(true, SeqCst) { return; }
     std::thread::spawn(move || {
         let mut loaded = load(&profile);

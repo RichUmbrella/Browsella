@@ -48,7 +48,7 @@ export function createCefBridge(): BrowserBridge {
       if (parsed.rev !== undefined && parsed.rev !== lists.rev) lists = JSON.parse(await query({type: 'lists'}));
       // Full-state replies carry tabs (and would drop the on-demand
       // passwords list); partial replies (getPasswords) merge into it.
-      const kept = {passwords: parsed.passwords ?? state.passwords, neverSave: parsed.neverSave ?? state.neverSave, passwordStore: parsed.passwordStore ?? state.passwordStore};
+      const kept = {passwords: parsed.passwords ?? state.passwords, neverSave: parsed.neverSave ?? state.neverSave, passwordStore: parsed.passwordStore ?? state.passwordStore, passwordStoreBusy: parsed.passwordStoreBusy ?? state.passwordStoreBusy};
       state = Array.isArray(parsed.tabs) ? {...lists, ...parsed, ...kept} : {...state, ...kept};
       listeners.forEach(notify => notify());
     }).catch((error: unknown) => console.warn('Browsella bridge', error));
