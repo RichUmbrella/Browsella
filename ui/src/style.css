@@ -347,14 +347,14 @@ html[data-theme] .browser.native[data-sidebar="true"] { background: var(--surfac
 .reader article a { color: var(--accent); }
 .reader-status { max-width: 560px; margin: calc(12 * var(--vh)) auto; text-align: center; opacity: .85; }
 .reader-status p { margin: 0 0 12px; }
-[data-reduced="true"] :is(.tab-row,.tab-row > button,.window-controls,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); }
+[data-reduced="true"] :is(.tab-row,.tab-row > button,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); }
 [data-reduced="true"] *, [data-reduced="true"] *::before, [data-reduced="true"] *::after { backdrop-filter: none !important; transition: none !important; animation: none !important; }
 @media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce), (forced-colors: active) {
-  :is(.tab-row,.tab-row > button,.window-controls,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); }
+  :is(.tab-row,.tab-row > button,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); }
   *, *::before, *::after { backdrop-filter: none !important; transition: none !important; animation: none !important; }
 }
 @supports not (backdrop-filter: blur(2px)) {
-  :is(.tab-row,.tab-row > button,.window-controls,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); color: inherit; }
+  :is(.tab-row,.tab-row > button,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); color: inherit; }
 }
 @media print {
   .chrome, .sidebar, .reader-tools { display: none; }
@@ -1537,12 +1537,12 @@ html[data-theme="night"] .browser .window-controls .window-close:hover { color: 
     box-shadow: none;
   }
 }
-[data-reduced="true"] .browser .toolbar .lg-button,
-[data-reduced="true"] .browser .tab-row > .lg-button,
-[data-reduced="true"] .browser .omnibox,
-[data-reduced="true"] .browser .zoom-pill,
-[data-reduced="true"] .browser .pinned-ext-chip,
-[data-reduced="true"] .browser .tab {
+.browser[data-reduced="true"] .toolbar .lg-button,
+.browser[data-reduced="true"] .tab-row > .lg-button,
+.browser[data-reduced="true"] .omnibox,
+.browser[data-reduced="true"] .zoom-pill,
+.browser[data-reduced="true"] .pinned-ext-chip,
+.browser[data-reduced="true"] .tab {
   background: var(--surface);
   backdrop-filter: none; -webkit-backdrop-filter: none;
   box-shadow: none;
@@ -1878,6 +1878,10 @@ html body .browser.native .sidebar > .vertical.tabs { margin-top: 1px; padding-t
 html body .browser.native .sidebar .vertical.tabs .tab { height: 40px; min-height: 40px; }
 /* Address-field tools are flat like the site shield until pressed. */
 html body .address-field button:not(.site-shield):not(.zoom-pill):not([aria-pressed="true"]) { background: transparent !important; box-shadow: none !important; border-color: transparent !important; }
+/* Saving mode and Reduce glass: cards are plain too, with no page showing through. */
+html[data-surface="popover"] body .browser[data-reduced="true"] :is(.chrome-popover, .omnibox-suggestions, .tab-menu, .chrome-prompt).lg-glass {
+  background: var(--surface-pop) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+}
 /* One radius per popover kind (22px More/suggestions, 16px otherwise). */
 /* The shell supplies four lossless corner crops from the hidden overlay's
    position. Keep every wrapper clear, including in solid themes. */
