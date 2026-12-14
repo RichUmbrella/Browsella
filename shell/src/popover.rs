@@ -268,6 +268,8 @@ impl Shell {
         if kind.is_some() && self.page_fullscreen.get().is_some() { return None; }
         if kind.as_ref().is_some_and(|name| !POPOVER_KINDS.contains(&name.as_str()) && tab_menu_anchor(name).is_none()
             && asks::kind().as_ref() != Some(name)) { return None; }
+        // Never had the keyboard (the fill offer): the page may be typed in right now.
+        let quiet = self.popover_quiet.get() && self.tab_focused();
         let was_ask = self.popover_kind.as_ref().is_some_and(|name| name.starts_with("ask:"));
         if asks::kind() != kind { asks::cancel(); }
         if self.popover_kind.as_deref() != kind.as_deref() {
@@ -286,7 +288,7 @@ impl Shell {
                 if let Some(ext) = self.ext_popup.as_ref().filter(|_| was_ask) { ext.request_focus(); }
                 // The page that asked gets it, unless a click on a page closed the card.
                 else if let Some(page) = asks::other_page().filter(|_| was_ask) { if !self.tab_focused() { page.request_focus(); } }
-                else if was_ask { self.refocus(); }
+                else if was_ask { if !quiet { self.refocus(); } }
                 else if self.popover.as_ref().is_some_and(|view| View::from(view).has_focus() != 0) {
                     self.chrome.request_focus();
                 }

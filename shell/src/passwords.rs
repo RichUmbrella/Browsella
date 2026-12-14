@@ -68,6 +68,8 @@ thread_local! {
 /// The page on screen shows an empty password field: offer its site's saved logins, unless something else is open.
 pub(super) fn offer_fill(shell: &Shell, tab: i32) {
     if shell.private || asks::kind().is_some() || shell.popover_kind.is_some() || shell.ext_popup.is_some() { return; }
+    // In another program: the card would take the keyboard there. The next probe tries again.
+    if shell.window.is_active() == 0 { return; }
     // Settings or another full page covers the tab.
     if HEADER_HEIGHT.load(Ordering::Relaxed) >= shell.window.size().height { return; }
     let Some(frame) = shell.tabs.iter().filter_map(|t| t.browser()).find(|b| b.identifier() == tab).and_then(|b| b.main_frame()) else { return };

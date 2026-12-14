@@ -189,8 +189,8 @@ thread_local! { static POPUP_SIZE: std::cell::Cell<Option<(i32, i32)>> = const {
 
 /// A pop-up (window.open with a size: sign-in, payment) shown as a card inside the browser window:
 /// a header Browsella draws, naming the site, over the page. `overlay` is the header, `page` the page.
-/// Shown only while `opener`'s tab is on screen.
-struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayController, page: OverlayController,
+/// Shown only while `opener`'s tab is on screen. `page` is None for a pop-up in a window of its own (`PopupWindow`).
+struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayController, page: Option<OverlayController>,
     opener: i32, width: i32, height: i32, scale: f64, url: String, shown: std::cell::Cell<i32> }
 /// Browser ids of those headers: pages are served on the IO thread.
 static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::collections::BTreeSet::new());
@@ -218,12 +218,12 @@ fn popup_address(url: &str, room: f64) -> String {
 
 /// The tab that opened pop-up card `id`.
 pub(crate) fn popup_opener(id: i32) -> Option<i32> {
-    POPUP_ADDRESSES.with(|cell| cell.try_borrow().ok()?.iter().find(|e| e.popup.browser().is_some_and(|b| b.identifier() == id)).map(|e| e.opener))
+    POPUP_ADDRESSES.with(|cell| cell.try_borrow().ok()?.iter().find(|e| e.popup.browser().is_some_and(|b| b.identifier() == id)).filter(|e| e.page.is_some()).map(|e| e.opener))
 }
 
-/// True for a browser in a pop-up window rather than a tab.
+/// True for a browser in a pop-up card.
 fn is_popup(id: i32) -> bool {
-    POPUP_ADDRESSES.with_borrow(|all| all.iter().any(|entry| entry.popup.browser().is_some_and(|b| b.identifier() == id)))
+    POPUP_ADDRESSES.with_borrow(|all| all.iter().any(|entry| entry.page.is_some() && entry.popup.browser().is_some_and(|b| b.identifier() == id)))
 }
 
 /// Redraws the header of every pop-up `pick` accepts; `pick` may update its URL.
@@ -320,7 +320,7 @@ fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32,
     let overlay = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0)?;
     let Some(page) = window.add_overlay_view(Some(&mut View::from(&popup)), DockingMode::CUSTOM, 1) else { overlay.destroy(); return None };
     let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
-    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page, opener, width, height, scale, url, shown: (-1).into() }));
+    POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: Some(page), opener, width, height, scale, url, shown: (-1).into() }));
     place_popup_cards(window, false);
     popup.request_focus();
     Some(())
@@ -335,16 +335,17 @@ fn place_popup_cards(window: &Window, raise: bool) {
     let split = asks::SPLIT_TAB.load(Ordering::Relaxed);
     let placed = POPUP_ADDRESSES.with(|cell| cell.try_borrow().is_ok_and(|all| {
         for entry in all.iter() {
+            let Some(page) = &entry.page else { continue };
             let (strip, frame) = ((44.0 * entry.scale).round() as i32, (6.0 * entry.scale).round() as i32);
             let w = (entry.width.max((240.0 * entry.scale) as i32) + 2 * frame).min((size.width - 32).max(1));
             let h = (entry.height + strip + frame).min((size.height - top - 32).max(strip + frame + 1));
             let (x, y) = ((size.width - w) / 2, top + (size.height - top - h) / 2);
             entry.overlay.set_bounds(Some(&Rect { x, y, width: w, height: h }));
-            entry.page.set_bounds(Some(&Rect { x: x + frame, y: y + strip, width: w - 2 * frame, height: h - strip - frame }));
+            page.set_bounds(Some(&Rect { x: x + frame, y: y + strip, width: w - 2 * frame, height: h - strip - frame }));
             let shown = (entry.opener == active || entry.opener == split) as i32;
             if raise || entry.shown.replace(shown) != shown {
                 entry.overlay.set_visible(shown);
-                entry.page.set_visible(shown);
+                page.set_visible(shown);
             }
         }
         !all.is_empty()
@@ -361,7 +362,79 @@ wrap_task! {
                 let at = all.iter().position(|e| e.popup.browser().is_none_or(|b| b.identifier() == self.id))?;
                 Some(all.remove(at))
             });
-            if let Some(entry) = gone { entry.overlay.destroy(); entry.page.destroy(); }
+            if let Some(entry) = gone {
+                entry.overlay.destroy();
+                if let Some(page) = entry.page { page.destroy(); }
+                // The page that opened it gets the keyboard back.
+                let _ = post_delayed_task(ThreadId::UI, Some(&mut Refocus::new()), 100);
+            }
+        }
+    }
+}
+
+wrap_window_delegate! {
+    // A pop-up that can't be a card: the same header over the page, in a window of its own.
+    struct PopupWindow { popup: BrowserView, opener: i32, width: i32, height: i32 }
+    impl ViewDelegate {
+        fn preferred_size(&self, _view: Option<&mut View>) -> Size { Size { width: self.width, height: self.height } }
+    }
+    impl PanelDelegate {}
+    impl WindowDelegate {
+        fn linux_window_properties(&self, _w: Option<&mut Window>, properties: Option<&mut LinuxWindowProperties>) -> i32 {
+            let Some(properties) = properties else { return 0 };
+            set_window_identity(properties);
+            1
+        }
+        fn can_resize(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        fn can_close(&self, _w: Option<&mut Window>) -> i32 { 1 }
+        fn on_window_created(&self, window: Option<&mut Window>) {
+            let Some(window) = window else { return };
+            if let Some(mut icon) = window_icon_image() {
+                window.set_window_icon(Some(&mut icon));
+                window.set_window_app_icon(Some(&mut icon));
+            }
+            let (parent, scale) = peek(|slot| slot.as_ref().map(|shell| (shell.window.bounds(), shell.ui_scale()))).unzip();
+            let scale = scale.unwrap_or(1.1);
+            let strip = (44.0 * scale).round() as i32;
+            let layout = window.set_to_box_layout(Some(&BoxLayoutSettings {
+                horizontal: 0,
+                cross_axis_alignment: cef::sys::cef_axis_alignment_t::CEF_AXIS_ALIGNMENT_STRETCH.into(),
+                inside_border_insets: Insets { top: strip, ..Default::default() },
+                ..Default::default()
+            }));
+            window.set_background_color(window_bg_color());
+            let popup = self.popup.clone();
+            window.add_child_view(Some(&mut View::from(&popup)));
+            if let Some(layout) = layout { layout.set_flex_for_view(Some(&mut View::from(&popup)), 1); }
+            window.set_title(Some(&"Browsella".into()));
+            let (w, h) = (self.width.max((240.0 * scale) as i32), self.height + strip);
+            match parent {
+                Some(p) if p.width > 0 && p.height > 0 =>
+                    window.set_bounds(Some(&Rect { x: p.x + (p.width - w) / 2, y: p.y + (p.height - h) / 2, width: w, height: h })),
+                _ => window.center_window(Some(&Size { width: w, height: h })),
+            }
+            // Not activatable: the page keeps the keyboard.
+            let bar = chrome_view(POPUP_BAR, PopupBarClient::new(popup.clone()));
+            if let Some(overlay) = window.add_overlay_view(Some(&mut View::from(&bar)), DockingMode::CUSTOM, 0) {
+                let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+                overlay.set_bounds(Some(&Rect { x: 0, y: 0, width: w, height: strip }));
+                overlay.set_visible(1);
+                POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: None,
+                    opener: self.opener, width: self.width, height: strip, scale, url, shown: 1.into() }));
+            }
+            window.show();
+            popup.request_focus();
+        }
+        fn on_window_bounds_changed(&self, window: Option<&mut Window>, _bounds: Option<&Rect>) {
+            let Some(width) = window.map(|w| w.client_area_bounds_in_screen().width.max(1)) else { return };
+            refresh_popup_addresses(|entry| {
+                let ours = entry.popup.is_same(Some(&mut View::from(&self.popup))) != 0;
+                if ours { entry.overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height: entry.height })); }
+                ours
+            });
+        }
+        fn on_window_destroyed(&self, _w: Option<&mut Window>) {
+            POPUP_ADDRESSES.with_borrow_mut(|all| all.retain(|entry| entry.popup.is_same(Some(&mut View::from(&self.popup))) == 0));
         }
     }
 }
@@ -499,6 +572,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             if shell.split_shown() != Some(id) { return; }
             shell.activate_half(id);
             shell.remember_tab(id);
+            shell.focused_for.set(Some(id)); // the click gave it the keyboard
             shell.show_active();
             changed();
         }
@@ -1261,13 +1335,19 @@ wrap_find_handler! {
     }
 }
 
+thread_local! {
+    /// When tabs were last shown again: each takes the focus as it appears, and that is no click.
+    static TABS_SHOWN: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
 wrap_focus_handler! {
     // The half of a split view the user clicks is the one the toolbar works on.
     struct PageFocus;
     impl FocusHandler {
         fn on_got_focus(&self, browser: Option<&mut Browser>) {
             let Some(id) = browser.map(|b| b.identifier()) else { return };
-            if asks::SPLIT_TAB.load(Ordering::Relaxed) == id { defer(Pending::HalfFocused(id)); }
+            let shown = TABS_SHOWN.get().is_some_and(|at| at.elapsed().as_millis() < 150);
+            if !shown && asks::SPLIT_TAB.load(Ordering::Relaxed) == id { defer(Pending::HalfFocused(id)); }
             post_delayed_task(ThreadId::UI, Some(&mut PageKeepsFocus::new()), 150);
         }
     }
@@ -1746,6 +1826,10 @@ wrap_browser_view_delegate! {
             let (Some(view), Some(popup), 0) = (view, popup, is_devtools) else { return 0 };
             let (width, height) = POPUP_SIZE.with(|cell| cell.take()).unwrap_or((800, 600));
             let opener = view.browser().map_or(-1, |b| b.identifier());
+            // The first tab is Chrome-style, and so are its pop-ups: CEF crashes when one is put in an overlay.
+            if self.style == RuntimeStyle::CHROME {
+                return window_create_top_level(Some(&mut PopupWindow::new(popup.clone(), opener, width, height))).is_some() as i32;
+            }
             let Some(window) = view.window() else { return 0 };
             open_popup_card(&window, popup.clone(), opener, width, height).is_some() as i32
         }
@@ -2135,6 +2219,14 @@ impl Shell {
         // Cards hold the keyboard themselves, except suggestions: the address bar keeps it.
         let card = self.popover_shown.get() && !self.popover_quiet.get() && !self.popover_kind.as_deref().is_some_and(passive_popover);
         if self.ext_popup.is_some() || card || self.window.is_active() == 0 { return; }
+        // A sign-in pop-up keeps it.
+        let popup = POPUP_ADDRESSES.with(|cell| cell.try_borrow().ok()?.iter().find(|e| e.page.is_some() && View::from(&e.popup).has_focus() != 0).map(|e| e.popup.clone()));
+        if let Some(popup) = popup {
+            self.drop_page_focus();
+            popup.request_focus();
+            if let Some(host) = popup.browser().and_then(|b| b.host()) { host.set_focus(1); }
+            return;
+        }
         // A full page (Settings, History) covers the tab.
         if HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height { self.focus_chrome(); return; }
         self.give_keyboard(self.chrome_focus);
@@ -2258,7 +2350,8 @@ impl Shell {
         let split = self.split_shown().unwrap_or(-1);
         if (asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier())
             | (asks::SPLIT_TAB.swap(split, Ordering::Relaxed) != split) { place_popup_cards(&self.window, false); }
-        if asks::tab().is_some_and(|tab| !asks::on_screen(tab)) { let _ = self.set_popover(None); }
+        let covered = asks::filling().is_some() && HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height;
+        if covered || asks::tab().is_some_and(|tab| !asks::on_screen(tab)) { let _ = self.set_popover(None); }
         // A restored tab still opening has its address nowhere else: Stop and Reload keep it.
         if matches!(command, Command::Reload) && wake_again(&active) { return self.state(); }
         if matches!(command, Command::Stop) { doze(active.identifier()); }
