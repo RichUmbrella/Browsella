@@ -205,7 +205,7 @@ pub(super) fn raster_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     use std::io::Write;
     if bytes.starts_with(b"\x89PNG") { return Some(bytes.to_vec()); }
     let mut child = std::process::Command::new("python3")
-        .args(["-c", "import sys;from PIL import Image;import io;im=Image.open(io.BytesIO(sys.stdin.buffer.read()));im.convert('RGBA').save(sys.stdout.buffer,'PNG')"])
+        .args(["-c", "import sys;from PIL import Image;import io;Image.MAX_IMAGE_PIXELS=16777216;im=Image.open(io.BytesIO(sys.stdin.buffer.read()));im.convert('RGBA').save(sys.stdout.buffer,'PNG')"])
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .spawn().ok()?;
     child.stdin.as_mut()?.write_all(bytes).ok()?;
@@ -217,11 +217,21 @@ pub(super) fn raster_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
 /// capped. Runs on the install worker thread, never the UI thread.
 pub(super) fn fetch_icon_bytes(url: &str) -> Option<Vec<u8>> {
     if !url.starts_with("https://") && !url.starts_with("http://") { return None; }
+    if url::Url::parse(url).ok().is_none_or(|u| u.host().is_none_or(|h| is_local_host(&h))) { return None; }
     let out = std::process::Command::new("curl")
         .args(["-fsSL", "--max-time", "6", "--max-filesize", "4000000", "--max-redirs", "4", "--proto", "=http,https", "--", url])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .output().ok()?;
     (out.status.success() && !out.stdout.is_empty() && out.stdout.len() <= 4_000_000).then_some(out.stdout)
+}
+
+/// This machine or the local network: a site's icon address must not reach in there.
+fn is_local_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => { let name = name.trim_end_matches('.').to_ascii_lowercase(); name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local") || name.ends_with(".internal") || !name.contains('.') }
+        url::Host::Ipv4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64,
+        url::Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local() || ip.to_ipv4_mapped().is_some_and(|v4| is_local_host(&url::Host::Ipv4(v4))),
+    }
 }
 
 pub(super) fn looks_like_svg(bytes: &[u8]) -> bool {
@@ -474,5 +484,17 @@ impl Shell {
         self.web_apps.retain(|a| a.slug != slug);
         self.save_session(false);
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    #[test]
+    fn icons_never_come_from_this_machine_or_the_lan() {
+        let local = |u: &str| url::Url::parse(u).unwrap().host().is_none_or(|h| super::is_local_host(&h));
+        for u in ["http://127.0.0.1/a.png", "http://192.168.1.1/a.png", "http://[::1]/x", "http://router/x", "http://nas.local/x", "http://10.0.0.5/x", "http://100.64.1.1/x", "http://[::ffff:10.0.0.1]/x"] {
+            assert!(local(u), "{u}");
+        }
+        for u in ["https://cdn.example.com/icon.png", "https://8.8.8.8/i.png"] { assert!(!local(u), "{u}"); }
     }
 }

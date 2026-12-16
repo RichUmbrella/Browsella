@@ -23,7 +23,7 @@ pub fn apply(command: &CommandLine) {
     // and exposes `navigator.globalPrivacyControl`. `GlobalPrivacyControlForce`
     // turns it on without the user setting that CEF has no UI for.
     command.append_switch_with_value(Some(&"enable-features".into()), Some(&"GlobalPrivacyControl,GlobalPrivacyControlForce".into()));
-    let rules = BLOCKLIST.lines()
+    let rules = BLOCKLIST.lines().map(str::trim)
         .filter(|host| !host.is_empty() && !host.starts_with('#'))
         .map(|host| format!("MAP {host} ~NOTFOUND"))
         .collect::<Vec<_>>()

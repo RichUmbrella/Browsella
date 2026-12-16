@@ -12,6 +12,9 @@ static ALLOWED: std::sync::RwLock<Option<std::collections::BTreeSet<String>>> = 
 /// Bumped when the user's own filters change; the IO thread then takes the rebuilt rules.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static SETTINGS: OnceLock<PathBuf> = OnceLock::new();
+/// A private window reads the user's settings but saves nothing back.
+static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn saved_settings() -> Option<&'static PathBuf> { SETTINGS.get().filter(|_| !READ_ONLY.load(Ordering::Relaxed)) }
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static BLOCKED: AtomicU64 = AtomicU64::new(0);
 static BLOCKED_BY: std::sync::Mutex<std::collections::BTreeMap<i32, u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -54,7 +57,7 @@ pub fn set_allowed(site: &str, allowed: bool) -> std::io::Result<()> {
         if allowed { if set.len() < 1000 { set.insert(site); } } else { set.remove(&site); }
         set.iter().cloned().collect::<Vec<_>>().join("\n")
     };
-    if let Some(profile) = SETTINGS.get() { fs::write(profile.join("blocking-allowed-sites.txt"), list)?; }
+    if let Some(profile) = saved_settings() { fs::write(profile.join("blocking-allowed-sites.txt"), list)?; }
     Ok(())
 }
 
@@ -70,7 +73,7 @@ pub fn custom_filters() -> String { CUSTOM.lock().map(|text| text.clone()).unwra
 pub fn set_custom_filters(text: &str) -> std::io::Result<()> {
     if text.len() > 1024 * 1024 { return Err(std::io::Error::other("too long")); }
     let Some(profile) = SETTINGS.get() else { return Ok(()) };
-    fs::write(profile.join("custom-filters.txt"), text)?;
+    if saved_settings().is_some() { fs::write(profile.join("custom-filters.txt"), text)?; }
     if let Ok(mut custom) = CUSTOM.lock() { *custom = text.to_owned(); }
     // Requests keep the old rules until the new ones are compiled; only the latest save counts.
     static SAVES: AtomicU64 = AtomicU64::new(0);
@@ -83,6 +86,12 @@ pub fn set_custom_filters(text: &str) -> std::io::Result<()> {
         GENERATION.fetch_add(1, Ordering::Relaxed);
     });
     Ok(())
+}
+
+/// A private window: the main profile's blocker settings, never written to.
+pub fn configure_read_only(profile: PathBuf) {
+    READ_ONLY.store(true, Ordering::Relaxed);
+    configure(profile);
 }
 
 pub fn configure(profile: PathBuf) {
@@ -103,7 +112,7 @@ fn engine() -> Blocker {
 }
 
 pub fn set_enabled(value: bool) -> std::io::Result<()> {
-    if let Some(profile) = SETTINGS.get() {
+    if let Some(profile) = saved_settings() {
         let path = profile.join("native-blocking-disabled");
         if value {
             match fs::remove_file(path) {

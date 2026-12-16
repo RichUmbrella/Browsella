@@ -4884,6 +4884,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exit = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if exit >= 0 { std::process::exit(exit); }
     let profile = profile.ok_or("Missing browser profile")?;
+    if private { if let Some(main) = profile.parent() { network_blocker::configure_read_only(main.to_path_buf()); } }
     if !private { network_blocker::configure(profile.clone()); tab_freezer::configure(profile.clone()); passwords::configure(&profile); content_requests::configure(profile.clone()); devtools_dock::configure(profile.clone()); }
     let settings = Settings {
         root_cache_path: profile.to_string_lossy().as_ref().into(),

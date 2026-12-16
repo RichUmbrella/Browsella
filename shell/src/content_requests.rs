@@ -151,8 +151,10 @@ pub fn external_scheme(url: &str) -> Option<&str> {
     let (scheme, _) = url.split_once(':')?;
     let plain = scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.len() <= 64
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-    const OURS: [&str; 22] = ["http", "https", "ws", "wss", "about", "data", "blob", "file", "filesystem", "javascript", "vbscript", "view-source",
-        "browsella", "chrome", "chrome-extension", "chrome-untrusted", "devtools", "shell", "afp", "nfs", "disk", "disks"];
+    // Ours, or a file manager's way into local or network files (KDE kio, GVfs).
+    const OURS: [&str; 31] = ["http", "https", "ws", "wss", "about", "data", "blob", "file", "filesystem", "javascript", "vbscript", "view-source",
+        "browsella", "chrome", "chrome-extension", "chrome-untrusted", "devtools", "shell", "afp", "nfs", "disk", "disks",
+        "smb", "sftp", "fish", "ftp", "trash", "desktop", "applications", "remote", "kio"];
     (plain && url.len() <= 8192 && !OURS.iter().any(|own| scheme.eq_ignore_ascii_case(own))).then_some(scheme)
 }
 
@@ -318,12 +320,16 @@ pub fn default_dir() -> Option<PathBuf> {
 // Only the chosen directory receives downloads; names are sanitized and
 // collisions get a numeric suffix so an existing file is never overwritten.
 fn sanitize_name(name: &str) -> String {
-    let cleaned: String = name.chars().map(|c| match c {
-        '/' | '\\' | '\0' => '_',
-        c => c,
-    }).take(200).collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." { "Download".into() } else { cleaned }
+    let cleaned: String = name.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '_' } else { c }).collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." { return "Download".into(); }
+    // Linux allows 255 bytes; leave room for " (127)". Keep a short extension.
+    const MAX: usize = 240;
+    if cleaned.len() <= MAX { return cleaned.to_owned(); }
+    let ext = cleaned.rfind('.').map(|i| &cleaned[i..]).filter(|e| e.len() <= 16).unwrap_or("");
+    let mut end = MAX - ext.len();
+    while !cleaned.is_char_boundary(end) { end -= 1; }
+    format!("{}{ext}", cleaned[..end].trim_end())
 }
 
 fn collision_path(dir: &std::path::Path, name: &str, kept: impl Fn(&std::path::Path) -> bool) -> PathBuf {
@@ -665,8 +671,16 @@ pub fn downloads() -> Vec<Value> {
 pub fn open_download(id: u32, reveal_dir: bool) -> Option<()> {
     let path = DOWNLOADS.with_borrow(|items| items.get(&id)?.saved_path.clone())?;
     if !path.exists() { return None; }
-    let target = if reveal_dir { path.parent()?.to_path_buf() } else { path };
+    // A program, script or launcher would run, not open: show it in its folder instead.
+    let target = if reveal_dir || runs_when_opened(&path) { path.parent()?.to_path_buf() } else { path };
     super::spawn_detached(std::process::Command::new("xdg-open").arg(&target)).then_some(())
+}
+
+fn runs_when_opened(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    const RUNS: [&str; 14] = ["desktop", "sh", "bash", "run", "bin", "appimage", "py", "pl", "jar", "exe", "msi", "bat", "cmd", "command"];
+    path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        || path.extension().is_some_and(|ext| RUNS.iter().any(|r| ext.eq_ignore_ascii_case(r)))
 }
 
 pub fn clear_downloads() {
@@ -1469,6 +1483,29 @@ wrap_task! {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn download_names_fit_the_disk() {
+        let long = format!("{}.pdf", "文".repeat(200));
+        let name = super::sanitize_name(&long);
+        assert!(name.len() <= 240 && name.ends_with(".pdf"), "{}", name.len());
+        assert_eq!(super::sanitize_name("a\nb/c.txt"), "a_b_c.txt");
+        assert_eq!(super::sanitize_name(".."), "Download");
+    }
+
+    #[test]
+    fn launchers_and_scripts_open_their_folder() {
+        let dir = std::env::temp_dir().join(format!("browsella-runs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (doc, launcher) = (dir.join("notes.pdf"), dir.join("Game.DESKTOP"));
+        std::fs::write(&doc, "x").unwrap();
+        std::fs::write(&launcher, "x").unwrap();
+        assert!(!super::runs_when_opened(&doc) && super::runs_when_opened(&launcher));
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&doc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(super::runs_when_opened(&doc));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

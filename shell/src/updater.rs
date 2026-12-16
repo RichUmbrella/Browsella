@@ -53,10 +53,15 @@ pub fn spawn() {
     });
 }
 
+/// "v1.2.3" or "1.2": digits and dots only, since the version ends up in file names.
 fn version(text: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = text.trim_start_matches('v').split('.').map(|p| p.parse().ok());
-    Some((parts.next()??, parts.next()??, parts.next().unwrap_or(Some(0))?))
+    let text = text.strip_prefix('v').unwrap_or(text);
+    let parts: Vec<u32> = text.split('.').map(|p| (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse().ok()).flatten()).collect::<Option<_>>()?;
+    match parts[..] { [a, b] => Some((a, b, 0)), [a, b, c] => Some((a, b, c)), _ => None }
 }
+
+/// Release files come only from this project's GitHub releases.
+const DOWNLOADS: &str = "https://github.com/RichUmbrella/Browsella/releases/download/";
 
 fn fetch(url: &str, out: Option<&Path>) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("curl");
@@ -90,7 +95,8 @@ fn update(install: &Install, running: Option<(u32, u32, u32)>) -> Result<Option<
     let ver = tag.trim_start_matches('v');
     let name = format!("Browsella-{ver}-x86_64.AppImage");
     let asset = |file: &str| release["assets"].as_array().into_iter().flatten()
-        .find(|a| a["name"].as_str() == Some(file)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_owned);
+        .find(|a| a["name"].as_str() == Some(file)).and_then(|a| a["browser_download_url"].as_str())
+        .filter(|url| url.starts_with(DOWNLOADS)).map(str::to_owned);
     let (image_url, sums_url) = (asset(&name).ok_or("no AppImage asset")?, asset("SHA256SUMS").ok_or("no SHA256SUMS asset")?);
     let expected = String::from_utf8_lossy(&fetch(&sums_url, None)?).lines()
         .find_map(|line| line.split_once("  ").filter(|(_, f)| *f == name).map(|(sum, _)| sum.to_owned()))
@@ -212,5 +218,8 @@ mod tests {
         assert!(version("v0.3.0") > version("0.2.99"));
         assert_eq!(version("v1.2"), Some((1, 2, 0)));
         assert_eq!(version("vx"), None);
+        assert_eq!(version("1.2.3/../../x"), None);
+        assert_eq!(version("1.2.3.4"), None);
+        assert_eq!(version("1..2"), None);
     }
 }
