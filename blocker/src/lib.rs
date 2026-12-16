@@ -204,12 +204,22 @@ fn preprocess(list: &str) -> String {
     out
 }
 
+/// A whole ad or tracker domain (`||ads.example^`, maybe `$third-party`): a new window there is only an ad.
+fn ad_domain(line: &str) -> Option<&str> {
+    let (pattern, options) = line.split_once('$').map_or((line, ""), |(p, o)| (p, o));
+    let host = pattern.strip_prefix("||")?.strip_suffix('^')?;
+    let plain = !host.is_empty() && host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    (plain && matches!(options, "" | "third-party" | "3p")).then_some(pattern)
+}
+
 fn popup_rules(list: &str) -> String {
     preprocess(list).lines().filter(|line| !line.starts_with('!')).filter_map(|line| {
+        if let Some(pattern) = ad_domain(line) { return Some(format!("{pattern}$document,third-party\n")); }
         let (pattern, options) = line.rsplit_once('$')?;
         let options: Vec<&str> = options.split(',').collect();
-        if !options.contains(&"popup") { return None; }
-        let kept: Vec<&str> = options.into_iter().filter(|o| !matches!(*o, "popup" | "doc" | "document")).collect();
+        // uBO's `$all` includes pop-ups.
+        if !options.iter().any(|o| matches!(*o, "popup" | "all")) { return None; }
+        let kept: Vec<&str> = options.into_iter().filter(|o| !matches!(*o, "popup" | "all" | "doc" | "document")).collect();
         Some(format!("{pattern}${}\n", kept.into_iter().chain(["document"]).collect::<Vec<_>>().join(",")))
     }).collect()
 }
@@ -259,11 +269,14 @@ mod tests {
 
     #[test]
     fn popup_rules_block_new_windows_only() {
-        let lists = "||pop.example^$popup,third-party\n&popunder=$popup\n@@||pop.example/ok$popup\n||net.example^\n!#if env_firefox\n||ff.example^$popup\n!#endif";
+        let lists = "||pop.example^$popup,third-party\n&popunder=$popup\n@@||pop.example/ok$popup\n||net.example/path.js\n||ads.example^$third-party\n||all.example^$all\n||swap.example^$doc,removeparam=x\n!#if env_firefox\n||ff.example^$popup\n!#endif";
         let blocker = Blocker::popups(&[(lists, false)]);
         let open = |url: &str| blocker.matches(url, "https://news.example/", "document", "GET").unwrap();
         assert!(open("https://pop.example/x") && open("https://a.example/?x=1&popunder=1"));
-        assert!(!open("https://pop.example/ok") && !open("https://net.example/") && !open("https://ff.example/"));
+        // A whole ad domain, or `$all`: a new window there is an ad too.
+        assert!(open("https://ads.example/click?id=1") && open("https://all.example/"));
+        assert!(!open("https://pop.example/ok") && !open("https://net.example/path.js") && !open("https://ff.example/") && !open("https://swap.example/"));
+        assert!(!blocker.matches("https://ads.example/x", "https://ads.example/", "document", "GET").unwrap());
         assert!(!blocker.matches("https://pop.example/x", "https://pop.example/", "document", "GET").unwrap());
     }
 

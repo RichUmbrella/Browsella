@@ -2,7 +2,15 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Button, Glass, Input } from 'glisse';
 import { KeyRound } from 'lucide-react';
-import type { Ask, BrowserBridge } from './bridge';
+import { SITE_PERMISSIONS, type Ask, type BrowserBridge } from './bridge';
+
+/** What a permission lets a site do, as the end of "<site> wants to …". */
+export function permissionText(kind: string): string {
+  return kind === 'files' ? 'view and change files or folders you picked'
+    : kind === 'screen' ? 'see your screen'
+    : kind === 'screen with sound' ? 'see your screen and hear its sound'
+    : kind.split(' and ').map(one => SITE_PERMISSIONS[one as keyof typeof SITE_PERMISSIONS]?.[1] ?? one).join(' and ');
+}
 
 const PAGE_DIALOG = {alert: 'OK', confirm: 'OK', prompt: 'OK', leave: 'Leave', reload: 'Reload'} as const;
 
@@ -74,6 +82,21 @@ export function AskCard({ask, closing, bridge, focus}: {
       <div className="actions">
         <Button type="button" onClick={() => answer(true, 0)}>Not now</Button>
       </div>
+    </div>
+  </Glass>;
+  if (ask.type === 'permission') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
+    aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
+    <div ref={body}>
+      {/* Blocking is the safe answer, so it has the focus and Enter. */}
+      <form onSubmit={event => { event.preventDefault(); answer(true, 0); }}>
+        <strong id="page-dialog-title">{ask.origin}</strong>
+        <p id="page-dialog-text">wants to {permissionText(ask.kind)}.</p>
+        <div className="actions">
+          <Button type="button" onClick={() => answer(true, 1)}>Allow</Button>
+          <Button type="submit" variant="filled">Block</Button>
+        </div>
+      </form>
     </div>
   </Glass>;
   if (ask.type === 'external') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"

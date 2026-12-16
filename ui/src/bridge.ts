@@ -33,11 +33,13 @@ export type Ask = { id: number } & (
   /** A page wants to open a link in another app (mailto: and the like): ok with item 1 opens it. */
   | { type: 'external'; site: string; scheme: string; app?: string }
   | { type: 'savePassword'; site: string; username: string; stored?: string }
+  /** A site asks for a permission: item 1 allows, item 0 blocks. */
+  | { type: 'permission'; origin: string; kind: string }
   /** A sign-in page with saved logins: answer item N fills usernames[N-1]. */
   | { type: 'fillPassword'; site: string; usernames: readonly string[] }
   | { type: 'menu'; items: readonly ({ id: number; label: string; enabled: boolean } | null)[] });
 
-export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo'
+export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo' | 'find'
   | `tabmenu:${number}:${number}:${number}` | `tabpreview:${number}:${number}:${number}` | `ask:${string}`;
 export interface Tab {
   id: number;
@@ -119,7 +121,8 @@ export interface BrowserState {
   maximized?: boolean;
   zoomPercent?: number;
   findMatches?: readonly [number, number] | null;
-  permission?: { id: string; origin: string; kind: string } | null;
+  /** `card`: shown as a card in the popover layer, so the toolbar bar stays hidden. */
+  permission?: { id: string; origin: string; kind: string; card?: boolean } | null;
   ask?: Ask | null;
   blockingEnabled?: boolean;
   /** Minutes a background tab stays hidden before it is frozen; 0 = never. */

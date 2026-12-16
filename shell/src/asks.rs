@@ -27,7 +27,9 @@ enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, 
     /// Open this address in another program.
     External(String),
     /// A website's or proxy's own login (HTTP authentication).
-    SignIn(AuthCallback) }
+    SignIn(AuthCallback),
+    /// A site asks for a permission (camera, location...): item 1 allows, item 0 blocks, Escape dismisses.
+    Permission(Browser, String) }
 
 /// Cards that leave the keyboard in the page and give way to any other.
 fn passive(reply: &Reply) -> bool { matches!(reply, Reply::FillPassword(..)) }
@@ -77,6 +79,8 @@ wrap_task! {
                 // `external_scheme` made sure it starts with a plain scheme, so it can't be read as an option.
                 (Reply::External(url), Some(_)) => { super::spawn_detached(std::process::Command::new("xdg-open").arg(url)); }
                 (Reply::External(_), None) => {}
+                (Reply::Permission(page, id), Some(a)) => { super::content_requests::resolve_permission(page, id, a.item == 1); }
+                (Reply::Permission(page, _), None) => super::content_requests::dismiss(page.identifier()),
                 (Reply::SignIn(login), Some(a)) => login.cont(Some(&a.text.as_str().into()), Some(&a.secret.as_str().into())),
                 (Reply::SignIn(login), None) => login.cancel(), // the page shows its own "not allowed" text
             }
@@ -261,6 +265,16 @@ pub fn external(browser: &Browser, site: &str, url: String) {
     if open() { return; }
     let (Some(tab), Some(scheme)) = (owner(browser), super::content_requests::external_scheme(&url).map(str::to_ascii_lowercase)) else { return };
     show(tab, browser.identifier(), json!({"type": "external", "site": site, "scheme": scheme}), None, Reply::External(url));
+}
+
+/// A permission question as a card. Returns true while its card is the one open.
+pub fn permission(browser: &Browser, id: &str, origin: &str, kind: &str) -> bool {
+    let shown = ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(&ask.reply, Reply::Permission(_, open) if open == id)));
+    if shown { return true; }
+    if open() { return false; }
+    let Some(tab) = owner(browser) else { return false };
+    show(tab, browser.identifier(), json!({"type": "permission", "origin": origin, "kind": kind}), None, Reply::Permission(browser.clone(), id.to_owned()));
+    true
 }
 
 /// The same from Chromium, which reports it only for pages without a DevTools observer (pop-up cards).

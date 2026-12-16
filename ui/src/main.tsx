@@ -10,6 +10,8 @@ import { ReaderDisplay } from './reader-display';
 import { createMockBridge } from './mock';
 import { BANG_DATA, DEFAULT_ENGINE, ENGINES, allEngines, isValidEngineUrl, loadCustomEngines, looksLikeUrl, resolveBang, saveCustomEngines, searchUrl } from './bangs';
 import type { Engine } from './bangs';
+import { inlineCompletion } from './autocomplete';
+import type { Visited } from './autocomplete';
 import { SHORTCUTS, comboFromEvent, defaultBindings, formatCombo, loadBindings, matchesBinding, normalizeBindings, sameBindings, saveBindings } from './shortcuts';
 import type { Bindings, ShortcutAction } from './shortcuts';
 import { THEMES, applyAccent, applyAppearance, bindGlisseTheme, loadAppearance, noPageMenu, saveAppearance } from './appearance';
@@ -18,7 +20,7 @@ import { backgroundLayers, loadBackground, loadCustomBackground, quantizedDisp, 
 import type { BackgroundSettings } from './backgrounds';
 import { AppearancePanel, BackgroundPanel, GlassPanel, ThemePanel } from './appearance-settings';
 import { createCefBridge } from './cef';
-import { AskCard } from './ask';
+import { AskCard, permissionText } from './ask';
 import { DownloadActions, dlStateLabel } from './download-row';
 import { LibraryPage } from './library-pages';
 import { Sidebar } from './sidebar';
@@ -252,9 +254,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     : native && preview ? `tabpreview:${preview.id}:${preview.x}:${preview.y}` : null;
   const tabMenuKind = tabMenuId === null ? null : isSurface ? surfaceTabMenu
     : native && tabMenuPos ? `tabmenu:${tabMenuId}:${Math.round(tabMenuPos.x)}:${Math.round(tabMenuPos.y)}` as const : null;
+  const [finding, setFinding] = useState(() => isSurface && location.hash === '#find');
+  const [findText, setFindText] = useState('');
   const popoverKind: PopoverKind | null = tabMenuKind ?? surfaceAsk ??
     (showMore ? 'more' : showExtensions ? 'extensions' : showBookmarks ? 'bookmarks'
     : showHistory ? 'history' : showDownloads ? 'downloads' : showSiteInfo ? 'siteinfo'
+    : native && finding ? 'find'
     : (isSurface ? showSuggestions : suggestionsOpen) ? 'suggestions' : null) ?? previewKind;
   const morePopover = usePresence(showMore);
   // More's child lists replace the card's contents in place (spec section 1).
@@ -272,6 +277,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const extensionsPopover = usePresence(showExtensions);
   const bookmarksPopover = usePresence(showBookmarks);
   const historyPopover = usePresence(showHistory);
+  const findPopover = usePresence(native && finding);
   const downloadsPopover = usePresence(showDownloads);
   const suggestionsPopover = usePresence(isSurface ? showSuggestions : suggestionsOpen);
   const siteinfoPopover = usePresence(showSiteInfo);
@@ -672,6 +678,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       setShowDownloads(kind === 'downloads');
       setShowSuggestions(kind === 'suggestions');
       setShowSiteInfo(kind === 'siteinfo');
+      setFinding(kind === 'find');
       const menu = kind.startsWith('tabmenu:') ? kind as PopoverKind : null;
       setSurfaceTabMenu(menu);
       setSurfaceAsk(surfaceAskHash());
@@ -732,6 +739,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       setShowHistory(kind === 'history');
       setShowDownloads(kind === 'downloads');
       setShowSiteInfo(kind === 'siteinfo');
+      if (kind !== 'find') setFinding(false);
       if (!kind?.startsWith('tabmenu:')) { setTabMenuId(null); setTabMenuPos(null); }
       if (!kind?.startsWith('tabpreview:')) { clearTimeout(previewTimer.current); setPreview(null); }
     };
@@ -803,9 +811,13 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (document.activeElement !== address.current || !addressTyped.current) setEditText(isStartUrl(active.url) ? '' : active.url);
     bridge.dispatch({type: 'reload'});
   }
-  const [finding, setFinding] = useState(false);
-  const [findText, setFindText] = useState('');
   const findInput = useRef<HTMLInputElement>(null);
+  // The Find card closed another way (another card, a click elsewhere): clear the highlights with it.
+  const wasFinding = useRef(false);
+  useEffect(() => {
+    if (isSurface && wasFinding.current && !finding) { setFindText(''); bridge.dispatch({type: 'stopFind'}); }
+    wasFinding.current = finding;
+  }, [isSurface, finding, bridge]);
   function showFind() {
     if (settingsSearch.current) {
       settingsSearch.current.focus({preventScroll: true});
@@ -813,8 +825,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       return;
     }
     setFinding(true);
-    // Ctrl+F arrives from the page too: the chrome view must own keyboard focus.
-    if (native) bridge.dispatch({type: 'chromeFocus', owned: true});
+    // In the app Find is a card in the popover layer, which takes the keyboard itself.
+    if (native) { setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false); return; }
     // Already open: Ctrl+F again re-selects the query (the effect below only runs on open).
     findInput.current?.focus({preventScroll: true});
     findInput.current?.select();
@@ -828,15 +840,58 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     findInput.current?.focus({preventScroll: true});
     findInput.current?.select();
   }, [finding]);
+  function findBody() {
+    return <>
+          <form onSubmit={event => {
+            event.preventDefault();
+            if (findText.trim()) bridge.dispatch({type: 'find', text: findText, direction: 'next'});
+          }}>
+            <input ref={findInput} aria-label="Find in page" placeholder="Find in page" value={findText} maxLength={512}
+              onKeyDown={event => {
+                if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopFind(true); }
+                if (event.key === 'Enter' && event.shiftKey && findText.trim()) {
+                  event.preventDefault();
+                  bridge.dispatch({type: 'find', text: findText, direction: 'previous'});
+                }
+              }}
+              onChange={event => {
+                const text = event.target.value;
+                setFindText(text);
+                if (text.trim()) bridge.dispatch({type: 'find', text, direction: 'initial'});
+                else bridge.dispatch({type: 'stopFind'});
+              }} />
+          </form>
+          <span role="status" className={findText.trim() && !browser.findMatches?.[0] ? 'find-none' : undefined}>{
+            !findText.trim() ? '' : !browser.findMatches?.[0] ? 'No matches'
+            : browser.findMatches[1] > 0 ? `${browser.findMatches[1]} of ${browser.findMatches[0]}`
+            : `${browser.findMatches[0]} ${browser.findMatches[0] === 1 ? 'match' : 'matches'}`}</span>
+          <Tool label="Previous match" hint="Shift+Enter" icon={<ChevronUp />} disabled={!findText.trim()}
+            onClick={() => bridge.dispatch({type: 'find', text: findText, direction: 'previous'})} />
+          <Tool label="Next match" hint="Enter" icon={<ChevronDown />} disabled={!findText.trim()}
+            onClick={() => bridge.dispatch({type: 'find', text: findText, direction: 'next'})} />
+          <Tool label="Close find" icon={<X />} onClick={() => stopFind(true)} />
+    </>;
+  }
   function stopFind(restoreFocus = false) {
     setFinding(false);
     setFindText('');
     bridge.dispatch({type: 'stopFind'});
     // Escape returns focus to the page that was being searched.
-    if (restoreFocus && native) { bridge.dispatch({type: 'chromeFocus', owned: false}); bridge.dispatch({type: 'activate', id: active.id}); }
+    if (restoreFocus && isSurface) bridge.dispatch({type: 'activate', id: active.id});
+    else if (restoreFocus && native) { bridge.dispatch({type: 'chromeFocus', owned: false}); bridge.dispatch({type: 'activate', id: active.id}); }
     else if (restoreFocus) address.current?.focus();
   }
   const address = useRef<HTMLInputElement>(null);
+  // Inline completion: what the user typed (without the completed rest) and the selection to apply after render.
+  const typedAddress = useRef('');
+  const completionSelect = useRef<[number, number] | null>(null);
+  // The completed text is often the same as before the key (lo|calhost -> loc|alhost): count changes so the selection is still set.
+  const [completionTick, setCompletionTick] = useState(0);
+  useLayoutEffect(() => {
+    const range = completionSelect.current;
+    completionSelect.current = null;
+    if (range && address.current && address.current.value.length === range[1]) address.current.setSelectionRange(range[0], range[1]);
+  }, [editText, completionTick]);
   // Closing Settings or a full page removes whatever had focus: hand it to the toolbar button that opens Settings
   // (or More, which holds it). Not the address bar: Escape there would stop closing the next full page.
   const pageOpen = !!settings || !!fullPage;
@@ -986,7 +1041,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       downloads: () => openFullPage('downloads'),
       bookmarks: () => openFullPage('bookmarks'),
       sidebar: toggleSidebar,
-      find: () => { if (isSurface) return; finding && !settings ? stopFind() : showFind(); },
+      find: () => { if (isSurface) return; !native && finding && !settings ? stopFind() : showFind(); },
       reader: () => {
         if (native) bridge.dispatch({type: 'openReader'});
         else setReader(value => !value);
@@ -1362,6 +1417,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const omniIsOpen = isSurface ? (browser.omni?.open ?? false) : omniOpen;
   const omniIdx = isSurface ? (browser.omni?.index ?? -1) : omniIndex;
   const trimmedOmni = omniQ.trim().toLowerCase();
+  const visitedSites = (): Visited[] => [
+    ...(browser.history ?? []).map(v => ({url: v.url, weight: 1 + Math.min(v.count ?? 0, 40)})),
+    ...(browser.bookmarks ?? []).map(b => ({url: b.url, weight: 5})),
+    ...browser.tabs.map(t => ({url: t.url, weight: 3})),
+  ];
   const suggestions = (() => {
     if (!omniIsOpen || !trimmedOmni) return [];
     const items: { key: string; kind: 'bang' | 'tab' | 'bookmark' | 'history' | 'search'; label: string; detail: string; title?: string; run: () => void }[] = [];
@@ -1466,6 +1526,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           run: () => { setOmniOpen(false); navigate(() => bridge.dispatch({type: 'navigate', input: target})); address.current?.blur(); } });
       }
     }
+    // The inline completion leads, so Enter opens the site that is filled in.
+    const completed = inlineCompletion(omniQ.trim(), visitedSites());
+    if (completed) items.unshift({ key: 'complete', kind: 'history', label: completed.replace(/^https?:\/\//i, ''), detail: 'Visited site',
+      run: () => { setOmniOpen(false); navigate(() => bridge.dispatch({type: 'navigate', input: completed})); address.current?.blur(); } });
     return items.slice(0, 6);
   })();
   const suggestionsRef = useRef(suggestions);
@@ -2187,7 +2251,16 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           }}>
             <Input ref={address} className="address-field" type="text" size={appearance.ui.omniboxHeight <= 33 ? 'md' : 'lg'} clearable={false}
               value={editText}
-              onValueChange={value => { addressTyped.current = true; setEditText(value); setOmniQuery(value); setOmniOpen(true); setOmniIndex(-1); captureOmniRect(); }}
+              onValueChange={value => {
+                // Typing forward at the end fills in the rest of a visited site, selected so the next key replaces it.
+                const field = address.current;
+                const grew = value.length > typedAddress.current.length && field?.selectionStart === value.length;
+                typedAddress.current = value;
+                const completed = grew ? inlineCompletion(value, visitedSites()) : null;
+                completionSelect.current = completed ? [value.length, completed.length] : null;
+                if (completed) setCompletionTick(n => n + 1);
+                addressTyped.current = true; setEditText(completed ?? value); setOmniQuery(value); setOmniOpen(true); setOmniIndex(-1); captureOmniRect();
+              }}
               // No site badge for an address whose page has not arrived.
               icon={isStartUrl(active.url) || active.pendingUrl ? <Search aria-hidden="true" />
                 : <button type="button" className={`site-shield${active.url.startsWith('http://') ? ' http' : ''}`} aria-label="Site information"
@@ -2236,12 +2309,14 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                 // Focusing the omnibox dismisses other popovers (their kind
                 // otherwise outranks suggestions and blocks the dropdown).
                 setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
+                if (native) setFinding(false);
                 // Glisse focuses the inner input itself when the field's padding is
                 // clicked (no pointerdown reaches it): claim chrome focus here too.
                 if (native) bridge.dispatch({type: 'chromeFocus', owned: true});
                 // Keep a half-typed query when focus returns (window refocus, CEF focus
                 // moves): selecting it all made the next keystroke wipe it.
                 if (!addressTyped.current) event.currentTarget.select();
+                typedAddress.current = event.currentTarget.value;
                 setOmniQuery(event.currentTarget.value); setOmniOpen(true); setOmniIndex(-1); captureOmniRect();
               }}
               onBlur={() => {
@@ -2266,6 +2341,16 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                     setEditText(active.failedUrl ?? active.url);
                     setOmniQuery(active.failedUrl ?? active.url);
                   }
+                  return;
+                }
+                // Tab (or Right at the end) accepts the filled-in rest and leaves the caret after it.
+                const field = event.currentTarget;
+                const completing = field.selectionEnd === field.value.length && (field.selectionStart ?? 0) < field.value.length && field.value !== typedAddress.current;
+                if (completing && (event.key === 'Tab' || event.key === 'ArrowRight' || event.key === 'End') && !event.shiftKey) {
+                  event.preventDefault();
+                  field.setSelectionRange(field.value.length, field.value.length);
+                  typedAddress.current = field.value;
+                  setOmniQuery(field.value); setOmniIndex(-1);
                   return;
                 }
                 if (event.key === 'ArrowDown' && !omniOpen) { setOmniOpen(true); setOmniIndex(0); return; }
@@ -2491,7 +2576,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         style={omniRect ? {left: omniRect.left / UI_SCALE, width: omniRect.width / UI_SCALE, top: omniRect.top / UI_SCALE} : undefined}>
         {suggestions.map((item, idx) => <button key={item.key} id={`suggestion-${idx}`} type="button" role="option" aria-selected={idx === omniIndex}
           data-kind={item.kind} title={item.title}
-          className={idx === omniIndex || (omniIndex < 0 && idx === 0 && item.kind === 'search') ? 'suggestion active' : 'suggestion'}
+          className={idx === omniIndex || (omniIndex < 0 && idx === 0 && (item.kind === 'search' || item.key === 'complete')) ? 'suggestion active' : 'suggestion'}
           onMouseEnter={() => setOmniIndex(idx)}
           onMouseDown={event => { event.preventDefault(); item.run(); }}>
           {item.kind === 'bookmark' ? <Star size={14} aria-hidden="true" /> : item.kind === 'history' ? <History size={14} aria-hidden="true" /> : item.kind === 'tab' ? <ArrowRight size={14} aria-hidden="true" /> : <Search size={14} aria-hidden="true" />}
@@ -2508,7 +2593,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <Glass id="popover-suggestions" className={`chrome-popover omnibox-suggestions omnibox-suggestions-card${cardClosing(suggestionsPopover) ? ' closing' : ''}`} variant="regular" role="listbox" aria-label="Omnibox suggestions" style={{position: 'fixed', '--rows': suggestions.length} as CSSProperties}>
         {suggestions.map((item, idx) => <button key={item.key} id={`suggestion-${idx}`} type="button" role="option" aria-selected={idx === omniIdx}
           data-kind={item.kind} title={item.title}
-          className={idx === omniIdx || (omniIdx < 0 && idx === 0 && item.kind === 'search') ? 'suggestion active' : 'suggestion'}
+          className={idx === omniIdx || (omniIdx < 0 && idx === 0 && (item.kind === 'search' || item.key === 'complete')) ? 'suggestion active' : 'suggestion'}
           onMouseEnter={() => bridge.dispatch({type: 'omniQuery', query: browser.omni?.query ?? '', open: true, index: idx})}
           onMouseDown={event => { event.preventDefault(); bridge.dispatch({type: 'suggestionRun', index: idx}); }}>
           {item.kind === 'bookmark' ? <Star size={14} aria-hidden="true" /> : item.kind === 'history' ? <History size={14} aria-hidden="true" /> : item.kind === 'tab' ? <ArrowRight size={14} aria-hidden="true" /> : <Search size={14} aria-hidden="true" />}
@@ -2611,46 +2696,17 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           </button>
         </div>
       </Glass>}
-      {finding && <Glass className="find-bar" variant="regular" role="search">
-        <form onSubmit={event => {
-          event.preventDefault();
-          if (findText.trim()) bridge.dispatch({type: 'find', text: findText, direction: 'next'});
-        }}>
-          <input ref={findInput} aria-label="Find in page" placeholder="Find in page" value={findText} maxLength={512}
-            onKeyDown={event => {
-              if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopFind(true); }
-              if (event.key === 'Enter' && event.shiftKey && findText.trim()) {
-                event.preventDefault();
-                bridge.dispatch({type: 'find', text: findText, direction: 'previous'});
-              }
-            }}
-            onChange={event => {
-              const text = event.target.value;
-              setFindText(text);
-              if (text.trim()) bridge.dispatch({type: 'find', text, direction: 'initial'});
-              else bridge.dispatch({type: 'stopFind'});
-            }} />
-        </form>
-        <span role="status" className={findText.trim() && !browser.findMatches?.[0] ? 'find-none' : undefined}>{
-          !findText.trim() ? '' : !browser.findMatches?.[0] ? 'No matches'
-          : browser.findMatches[1] > 0 ? `${browser.findMatches[1]} of ${browser.findMatches[0]}`
-          : `${browser.findMatches[0]} ${browser.findMatches[0] === 1 ? 'match' : 'matches'}`}</span>
-        <Tool label="Previous match" hint="Shift+Enter" icon={<ChevronUp />} disabled={!findText.trim()}
-          onClick={() => bridge.dispatch({type: 'find', text: findText, direction: 'previous'})} />
-        <Tool label="Next match" hint="Enter" icon={<ChevronDown />} disabled={!findText.trim()}
-          onClick={() => bridge.dispatch({type: 'find', text: findText, direction: 'next'})} />
-        <Tool label="Close find" icon={<X />} onClick={() => stopFind(true)} />
+      {finding && !native && <Glass className="find-bar" variant="regular" role="search">
+        {findBody()}
       </Glass>}
       {active.crashed && <Glass className="chrome-prompt" variant="regular" role="alert" aria-label="Page stopped working">
         <span>This page stopped working.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'reload'})}>Reload</Button>
       </Glass>}
       {/* Always present, so screen readers announce a prompt when its text arrives. */}
-      <div className="visually-hidden" role="status" aria-live="polite">{permission ? `${permission.origin} asks for permission: ${permission.kind}. Allow or Block buttons are in the toolbar.` : ''}</div>
-      {permission && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Site permission">
-        <span><strong>{permission.origin}</strong> wants to {permission.kind === 'files' ? 'view and change files or folders you picked'
-          : permission.kind === 'screen' ? 'see your screen'
-          : permission.kind === 'screen with sound' ? 'see your screen and hear its sound' : permission.kind.split(' and ').map(kind => SITE_PERMISSIONS[kind as keyof typeof SITE_PERMISSIONS]?.[1] ?? kind).join(' and ')}.</span>
+      <div className="visually-hidden" role="status" aria-live="polite">{permission ? `${permission.origin} asks for permission: ${permission.kind}. Choose Allow or Block.` : ''}</div>
+      {permission && !(native && permission.card) && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Site permission">
+        <span><strong>{permission.origin}</strong> wants to {permissionText(permission.kind)}.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: false})}>Block</Button>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: true})}>Allow</Button>
       </Glass>}
@@ -2768,6 +2824,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             title={armedDelete === `bm:${item.url}` ? 'Click again to remove' : 'Remove bookmark'}
             onClick={() => armDelete(`bm:${item.url}`, () => bridge.dispatch({type: 'removeBookmark', url: item.url}))}><X aria-hidden="true" /></button>
         </li>)}</ul>}
+      </Glass>}
+      {isSurface && cardShown('find', findPopover) && <Glass id="popover-find" className={`chrome-popover find-card${cardClosing(findPopover) ? ' closing' : ''}`} variant="regular" role="search" aria-label="Find in page" style={{position: 'fixed'}}>
+        {findBody()}
       </Glass>}
       {cardShown('history', historyPopover) && <Glass className={`chrome-popover download-list${cardClosing(historyPopover) ? ' closing' : ''}`} variant="regular" role="region" aria-label="Browsing history" style={{position: 'fixed'}}>
         <div className="extensions-head">

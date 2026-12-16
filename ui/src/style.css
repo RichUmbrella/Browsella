@@ -362,15 +362,15 @@ html[data-theme] .browser.native[data-sidebar="true"] { background: var(--surfac
 /* Native sidebar uses the same full-height column as preview. */
 html:has(.browser.native), body:has(.browser.native) { overflow: hidden; height: 100%; background: transparent; }
 .find-bar { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; margin-top: 5px; padding: 5px 8px; border-radius: var(--r-card); }
-.find-bar form { flex: 0 1 340px; min-width: 0; }
-.find-bar input { width: 100%; height: 28px; padding: 4px 10px; font-size: 13px; color: inherit; background: color-mix(in srgb, var(--field) 55%, transparent);
+:is(.find-bar, .find-card) form { flex: 0 1 340px; min-width: 0; }
+:is(.find-bar, .find-card) input { width: 100%; height: 28px; padding: 4px 10px; font-size: 13px; color: inherit; background: color-mix(in srgb, var(--field) 55%, transparent);
   border: 1px solid var(--glass-edge); border-radius: var(--r-control); }
-.find-bar input:hover { border-color: color-mix(in srgb, currentColor 35%, transparent); }
-.find-bar input:focus-visible{box-shadow:inset 0 0 0 2px color-mix(in srgb, var(--accent) 75%, transparent)}
-.find-bar .lg-button > svg { width: 15px; height: 15px; }
-.find-bar .lg-button:last-child { margin-left: 6px; }
-.find-bar span { white-space: nowrap; min-width: 56px; text-align: left; font-size: 12px; opacity: .75; font-variant-numeric: tabular-nums; }
-.find-bar span:empty { display: none; }
+:is(.find-bar, .find-card) input:hover { border-color: color-mix(in srgb, currentColor 35%, transparent); }
+:is(.find-bar, .find-card) input:focus-visible{box-shadow:inset 0 0 0 2px color-mix(in srgb, var(--accent) 75%, transparent)}
+:is(.find-bar, .find-card) .lg-button > svg { width: 15px; height: 15px; }
+:is(.find-bar, .find-card) .lg-button:last-child { margin-left: 6px; }
+:is(.find-bar, .find-card) span { white-space: nowrap; min-width: 56px; text-align: left; font-size: 12px; opacity: .75; font-variant-numeric: tabular-nums; }
+:is(.find-bar, .find-card) span:empty { display: none; }
 .chrome-prompt, .download-list { margin-top: 5px; border-radius: var(--r-card); }
 .chrome-prompt { display: flex; align-items: center; gap: 6px; padding: 5px 8px; }
 .chrome-prompt > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -572,6 +572,10 @@ html[data-surface="popover"] .chrome-popover {
   backdrop-filter: none; -webkit-backdrop-filter: none;
 }
 html[data-surface="popover"] .chrome-popover.more-popover { width: 260px; max-height: 620px; }
+/* Find in page: one row, top right under the toolbar like the other cards. */
+.find-card { display: flex; align-items: center; gap: 6px; }
+html[data-surface="popover"] .chrome-popover.find-card { width: 400px; padding: 8px 10px; overflow: visible; }
+.find-card form { flex: 1 1 auto; min-width: 0; }
 /* The hover card keeps its own width: its position (main.tsx showPreview) assumes 280px. */
 html[data-surface="popover"] .chrome-popover.tab-preview { width: 280px; max-height: none; }
 html[data-surface="popover"] .chrome-popover.omnibox-suggestions-card { width: 100%; right: auto; max-height: none; }

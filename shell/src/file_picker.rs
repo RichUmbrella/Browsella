@@ -5,6 +5,8 @@
 use cef::*;
 use std::{os::unix::process::{CommandExt, ExitStatusExt}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex};
 
+/// The picker's size in scaled pixels, shrunk to fit a smaller window.
+const DIALOG: (f64, f64) = (880.0, 600.0);
 static LAST_SAVE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 unsafe extern "C" { fn prctl(option: i32, ...) -> i32; }
@@ -53,7 +55,9 @@ wrap_dialog_handler! {
                 callback: Option<&mut FileDialogCallback>) -> i32 {
             let Some(callback) = callback.cloned() else { return 0 };
             let installed = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("kdialog").is_file()));
-            let window = browser_view_get_for_browser(browser).and_then(|view| view.window()).map_or(0, |window| window.window_handle());
+            let host = browser_view_get_for_browser(browser).and_then(|view| view.window());
+            let window = host.as_ref().map_or(0, |window| window.window_handle());
+            let dip_width = host.as_ref().map_or(0, |window| window.size().width);
             if !super::is_plasma() || !installed || window == 0 { return 0; }
             let save = mode == FileDialogMode::SAVE;
             let verb = if save { "--getsavefilename" } else if mode == FileDialogMode::OPEN_FOLDER { "--getexistingdirectory" } else { "--getopenfilename" };
@@ -65,6 +69,14 @@ wrap_dialog_handler! {
             // xcb: only an X11 window can be attached to ours.
             kdialog.env("QT_QPA_PLATFORM", "xcb").stdin(Stdio::null()).stderr(Stdio::null())
                 .arg(format!("--attach={window}")).arg(format!("--title={title}")).arg("--icon=browsella");
+            // Over the middle of Browsella's window, on its screen: left alone, KWin could put it on another monitor.
+            if let Some((x, y, w, h)) = super::window_shape::screen_rect(window) {
+                // Qt takes the geometry in its own (scaled) pixels, which match CEF's.
+                let scale = super::window_shape::scale_for(window, dip_width).max(0.5);
+                let (dw, dh) = (DIALOG.0.min(w as f64 / scale), DIALOG.1.min(h as f64 / scale));
+                let (left, top) = ((x as f64 / scale + (w as f64 / scale - dw) / 2.0).round(), (y as f64 / scale + (h as f64 / scale - dh) / 2.0).round());
+                kdialog.arg("--geometry").arg(format!("{}x{}+{left}+{top}", dw.round(), dh.round()));
+            }
             if mode == FileDialogMode::OPEN_MULTIPLE { kdialog.args(["--multiple", "--separate-output"]); }
             let downloads = super::content_requests::default_dir();
             std::thread::spawn(move || {

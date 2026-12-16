@@ -85,6 +85,39 @@ fn blank_popup_goes_to_ad(browser: &Browser, frame: &Frame, url: &str) -> bool {
     true
 }
 
+thread_local! {
+    /// Tabs a page just opened as pop-ups: (opener's address, when). Their first page may redirect to an ad.
+    static FRESH_POPUPS: RefCell<BTreeMap<i32, (String, Instant)>> = const { RefCell::new(BTreeMap::new()) };
+}
+const FRESH_FOR: Duration = Duration::from_secs(20);
+
+/// Watches a tab opened as a pop-up for a while: if it is sent on to an ad, it closes.
+pub fn watch_popup(tab: i32, opener_url: String) {
+    FRESH_POPUPS.with_borrow_mut(|all| {
+        all.retain(|_, (_, at)| at.elapsed() < FRESH_FOR);
+        all.insert(tab, (opener_url, Instant::now()));
+    });
+}
+
+/// A fresh pop-up tab redirected (not clicked) to an ad: the tab closes instead.
+fn popup_tab_goes_to_ad(browser: &Browser, url: &str, gesture: bool) -> bool {
+    let id = browser.identifier();
+    let Some(opener) = FRESH_POPUPS.with_borrow(|all| all.get(&id).filter(|(_, at)| at.elapsed() < FRESH_FOR).map(|(from, _)| from.clone())) else { return false };
+    if gesture { FRESH_POPUPS.with_borrow_mut(|all| all.remove(&id)); return false; }
+    if !super::network_blocker::popup_blocked(url, &opener, id) { return false; }
+    FRESH_POPUPS.with_borrow_mut(|all| all.remove(&id));
+    // Not now: closing the tab inside this navigation check destroys the check mid-call.
+    post_task(ThreadId::UI, Some(&mut CloseAdTab::new(id)));
+    true
+}
+
+wrap_task! {
+    struct CloseAdTab { id: i32 }
+    impl Task {
+        fn execute(&self) { super::defer(super::Pending::CloseTab(self.id)); }
+    }
+}
+
 /// New windows and tabs a page opens: only on a click, unless the site may always (or never) open them.
 fn popup_allowed(opener: Option<&Browser>, gesture: bool, scripted: bool) -> bool {
     match opener.and_then(browser_origin).and_then(|origin| remembered(&origin, "popups")) {
@@ -312,7 +345,7 @@ fn browser_origin(browser: &Browser) -> Option<String> {
     Some(super::web_url(&url)?.origin().ascii_serialization())
 }
 
-fn dismiss(tab: i32) {
+pub fn dismiss(tab: i32) {
     let prompt = PROMPTS.with_borrow_mut(|prompts| prompts.remove(&tab));
     if let Some(prompt) = prompt {
         prompt.callback.give(PermissionRequestResult::DISMISS);
@@ -330,7 +363,9 @@ pub fn prompts(browser: &Browser) -> Value {
     PROMPTS.with_borrow_mut(|prompts| {
         prompts.get_mut(&tab).map_or(Value::Null, |p| {
             p.expires.get_or_insert_with(|| Instant::now() + Duration::from_secs(45));
-            json!({"id": p.id.to_string(), "origin": p.origin, "kind": p.kind})
+            // Shown as a card when no other card is open; the toolbar bar is only the fallback.
+            let card = super::asks::permission(browser, &p.id.to_string(), &p.origin, p.kind);
+            json!({"id": p.id.to_string(), "origin": p.origin, "kind": p.kind, "card": card})
         })
     })
 }
@@ -454,7 +489,7 @@ wrap_request_handler! {
             let url = request.as_ref().map(|request| CefString::from(&request.url()).to_string()).unwrap_or_default();
             if offer_external(browser.as_deref(), &url, gesture != 0) { return 1; }
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
-            if browser.as_deref().is_some_and(|browser| blank_popup_goes_to_ad(browser, &frame, &url)) { return 1; }
+            if browser.as_deref().is_some_and(|browser| blank_popup_goes_to_ad(browser, &frame, &url) || popup_tab_goes_to_ad(browser, &url, gesture != 0)) { return 1; }
             if let Some(browser) = browser {
                 GOING_TO.with_borrow_mut(|all| all.insert(browser.identifier(), url.clone()));
                 if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }

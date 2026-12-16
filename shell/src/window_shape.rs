@@ -45,6 +45,7 @@ unsafe extern "C" {
     fn XOpenDisplay(display_name: *const c_char) -> *mut c_void;
     fn XGetWindowAttributes(display: *mut c_void, window: c_ulong, attrs: *mut XWindowAttributes) -> c_int;
     fn XFlush(display: *mut c_void) -> c_int;
+    fn XTranslateCoordinates(display: *mut c_void, src: c_ulong, dest: c_ulong, x: c_int, y: c_int, dest_x: *mut c_int, dest_y: *mut c_int, child: *mut c_ulong) -> c_int;
     fn XSetErrorHandler(handler: Option<unsafe extern "C" fn(*mut c_void) -> c_int>) -> Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
     fn XGetImage(display: *mut c_void, window: c_ulong, x: c_int, y: c_int, width: c_int, height: c_int, plane_mask: c_ulong, format: c_int) -> *mut c_void;
     fn XGetPixel(image: *mut c_void, x: c_int, y: c_int) -> c_ulong;
@@ -73,6 +74,17 @@ fn channel(pixel: c_ulong, mask: c_ulong) -> u8 {
 }
 
 const Z_PIXMAP: c_int = 2;
+
+/// The window's position and size on the screen in X pixels: (x, y, width, height).
+pub fn screen_rect(handle: c_ulong) -> Option<(i32, i32, i32, i32)> {
+    if handle == 0 { return None; }
+    let display = display_or_none()?;
+    let mut attrs: XWindowAttributes = unsafe { std::mem::zeroed() };
+    if unsafe { XGetWindowAttributes(display, handle, &mut attrs) } == 0 || attrs.width <= 0 { return None; }
+    let (mut x, mut y, mut child) = (0, 0, 0);
+    if unsafe { XTranslateCoordinates(display, handle, attrs.root, 0, 0, &mut x, &mut y, &mut child) } == 0 { return None; }
+    Some((x, y, attrs.width, attrs.height))
+}
 
 /// DIP->px scale for a window (from its X attributes), or 1.0 if unknown.
 pub fn scale_for(handle: c_ulong, dip_width: i32) -> f64 {

@@ -67,7 +67,7 @@ const WEBSTORE_PREFIX: &str = "__BROWSELLA_WEBSTORE_INSTALL__";
 /// Popovers that never take the keyboard: suggestions (the address bar keeps typing) and tab hover cards.
 fn passive_popover(kind: &str) -> bool { kind == "suggestions" || kind.starts_with("tabpreview:") }
 
-const POPOVER_KINDS: [&str; 7] = ["more", "extensions", "bookmarks", "history", "downloads", "suggestions", "siteinfo"];
+const POPOVER_KINDS: [&str; 8] = ["more", "extensions", "bookmarks", "history", "downloads", "suggestions", "siteinfo", "find"];
 static CHROME_HEIGHT: AtomicI32 = AtomicI32::new(112);
 /// Window close passes; can_close closes the browsers first (see there).
 static CLOSE_ATTEMPTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -974,6 +974,8 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 let new_id = shell.tabs[index].browser().map(|b| b.identifier());
                 if let Some(id) = new_id {
                     shell.openers.insert(id, opener);
+                    let from = shell.tabs[from].browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+                    content_requests::watch_popup(id, from);
                     // Into the opener's workspace, which may not be the one on screen.
                     match shell.tab_workspace.get(&opener).copied() {
                         Some(space) => { shell.tab_workspace.insert(id, space); }
@@ -2998,7 +3000,11 @@ impl Shell {
                     let _ = frame.execute_java_script(Some(&script.as_str().into()), Some(&CHROME.into()), 0);
                 }
             }
-            Command::FocusFind => { let _ = self.set_popover(None); self.chrome_event("find")?; }
+            Command::FocusFind => {
+                // Find is itself a card: Ctrl+F while it is open must not close it first.
+                if self.popover_kind.as_deref() != Some("find") { let _ = self.set_popover(None); }
+                self.chrome_event("find")?;
+            }
             Command::ToggleSidebar => { let _ = self.set_popover(None); self.chrome_event("sidebar")?; }
             Command::ChromeFocus { owned } => {
                 let rising = owned && !self.chrome_focus;

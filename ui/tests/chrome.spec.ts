@@ -758,3 +758,22 @@ test('Settings → Passwords: the password manager can be turned off and on', as
   await toggle.click();
   await expect(section.getByText('reader@fieldnotes.example')).toBeVisible();
 });
+
+test('inline address completion fills in visited sites', async () => {
+  const { inlineCompletion } = await import('../src/autocomplete');
+  const seen = [
+    {url: 'https://example.com/', weight: 5},
+    {url: 'https://example.com/docs/start/', weight: 2},
+    {url: 'http://localhost:3000/#projects', weight: 1},
+    {url: 'https://www.example.org/a?b=1', weight: 1},
+  ];
+  expect(inlineCompletion('exa', seen)).toBe('example.com');
+  expect(inlineCompletion('Exa', seen)).toBe('Example.com');
+  expect(inlineCompletion('example.com/d', seen)).toBe('example.com/docs/start/');
+  expect(inlineCompletion('www.exa', seen)).toBe('www.example.com');
+  expect(inlineCompletion('https://loc', seen)).toBe('https://localhost:3000');
+  expect(inlineCompletion('example.com', seen)).toBeNull();
+  expect(inlineCompletion('ever ett', seen)).toBeNull();
+  expect(inlineCompletion('!g', seen)).toBeNull();
+  expect(inlineCompletion('zzz', seen)).toBeNull();
+});
