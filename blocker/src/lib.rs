@@ -42,6 +42,10 @@ pub struct Cosmetic {
     pub procedural_actions: Vec<String>,
     /// Scriptlet JavaScript to run in the page's main world before page scripts.
     pub injected_script: String,
+    /// The site turned generic rules off (`$generichide`): skip [`Blocker::generic_selectors`].
+    pub generichide: bool,
+    /// Selectors this site exempts from generic rules; pass back to [`Blocker::generic_selectors`].
+    pub exceptions: std::collections::HashSet<String>,
 }
 
 impl Blocker {
@@ -108,15 +112,20 @@ impl Blocker {
     }
 
     /// Hostname-specific cosmetic filters and scriptlets for `url`.
-    // shortcut: generic class/id rules (`##.ad`) need a DOM-to-engine round trip
-    // (`hidden_class_id_selectors`); not wired yet, so only site-specific hiding applies.
     pub fn cosmetic(&self, url: &str) -> Cosmetic {
         let resources = self.engine.url_cosmetic_resources(url);
         Cosmetic {
             hide_selectors: resources.hide_selectors.into_iter().collect(),
             procedural_actions: resources.procedural_actions.into_iter().collect(),
             injected_script: resources.injected_script,
+            generichide: resources.generichide,
+            exceptions: resources.exceptions,
         }
+    }
+
+    /// Generic rules (`##.ad`, `###banner`) that match class names and ids seen on a page.
+    pub fn generic_selectors(&self, classes: &[String], ids: &[String], exceptions: &std::collections::HashSet<String>) -> Vec<String> {
+        self.engine.hidden_class_id_selectors(classes, ids, exceptions)
     }
 }
 
@@ -265,6 +274,22 @@ mod tests {
         assert!(!blocker.matches("https://ads.example/checkout.js", page, "script", "GET").unwrap());
         assert!(!blocker.matches("https://ads.example/ad.js", page, "image", "GET").unwrap());
         assert!(!blocker.matches("https://ads.example/ad.js", "https://ads.example/", "script", "GET").unwrap());
+    }
+
+    #[test]
+    fn generic_rules_match_seen_classes_and_ids() {
+        let blocker = Blocker::from_list("##.ad-box\n###top-banner\nquiet.example#@#.ad-box\n@@||plain.example^$generichide");
+        let page = blocker.cosmetic("https://news.example/");
+        let found = blocker.generic_selectors(&["ad-box".into(), "story".into()], &["top-banner".into()], &page.exceptions);
+        assert!(!page.generichide && found.contains(&".ad-box".into()) && found.contains(&"#top-banner".into()) && found.len() == 2);
+        let quiet = blocker.cosmetic("https://quiet.example/");
+        assert!(blocker.generic_selectors(&["ad-box".into()], &[], &quiet.exceptions).is_empty());
+        assert!(blocker.cosmetic("https://plain.example/").generichide);
+        let restored = Blocker::restore_rules(&blocker.serialized_rules()).unwrap();
+        assert_eq!(restored.generic_selectors(&["ad-box".into()], &[], &page.exceptions), vec![".ad-box".to_string()]);
+        let bundled = Blocker::bundled();
+        assert!(!bundled.cosmetic("https://news.example/").generichide);
+        assert!(bundled.generic_selectors(&["a-sponsor".into()], &["above-fold-ad".into()], &bundled.cosmetic("https://news.example/").exceptions).len() == 2);
     }
 
     #[test]

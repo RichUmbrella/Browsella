@@ -118,6 +118,16 @@ wrap_task! {
     }
 }
 
+/// A page sends its own tab to an ad without a click (a script or meta redirect): stays put instead.
+/// Typed addresses, bookmarks and reloads are not links, so they always go.
+fn page_sent_to_ad(browser: Option<&Browser>, frame: &Frame, request: &Request, url: &str, gesture: bool) -> bool {
+    // The binding hands the C value through as is; read it as the number it is (source | qualifier flags).
+    let transition = unsafe { *(request.transition_type().as_ref() as *const _ as *const u32) };
+    if gesture || transition & 0xff != 0 { return false; }
+    let from = CefString::from(&frame.url()).to_string();
+    http_url(&from) && super::network_blocker::popup_blocked(url, &from, browser.map_or(-1, |b| b.identifier()))
+}
+
 /// New windows and tabs a page opens: only on a click, unless the site may always (or never) open them.
 fn popup_allowed(opener: Option<&Browser>, gesture: bool, scripted: bool) -> bool {
     match opener.and_then(browser_origin).and_then(|origin| remembered(&origin, "popups")) {
@@ -474,13 +484,15 @@ wrap_request_handler! {
     pub struct ContentNavigation;
     impl RequestHandler {
         fn resource_request_handler(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
-            _request: Option<&mut Request>, _navigation: i32, download: i32,
+            _request: Option<&mut Request>, navigation: i32, download: i32,
             initiator: Option<&CefString>, _disable_default: Option<&mut i32>) -> Option<ResourceRequestHandler> {
             // Always a handler (it also reads sign-ins to offer saving); blocking is checked inside it.
             if download != 0 { return None; }
             let origin = initiator.map(CefString::to_string)
                 .filter(|origin| !origin.is_empty() && origin != "null")
-                .or_else(|| frame.map(|frame| CefString::from(&frame.url()).to_string()))
+                // A frame being navigated still shows its old page: the page embedding it asked.
+                .or_else(|| frame.map(|frame| if navigation != 0 { frame.parent().unwrap_or_else(|| frame.clone()) } else { frame.clone() })
+                    .map(|frame| CefString::from(&frame.url()).to_string()))
                 .unwrap_or_default();
             let top = browser.and_then(|browser| browser.main_frame())
                 .map(|main| CefString::from(&main.url()).to_string())
@@ -496,6 +508,7 @@ wrap_request_handler! {
             if offer_external(browser.as_deref(), &url, gesture != 0) { return 1; }
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
             if browser.as_deref().is_some_and(|browser| blank_popup_goes_to_ad(browser, &frame, &url) || popup_tab_goes_to_ad(browser, &url, gesture != 0)) { return 1; }
+            if request.as_deref().is_some_and(|request| page_sent_to_ad(browser.as_deref(), &frame, request, &url, gesture != 0)) { return 1; }
             if let Some(browser) = browser {
                 GOING_TO.with_borrow_mut(|all| all.insert(browser.identifier(), url.clone()));
                 if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }
@@ -539,6 +552,11 @@ wrap_request_handler! {
                                user_gesture: i32) -> i32 {
             if target_disposition == WindowOpenDisposition::CURRENT_TAB { return 0; }
             if offer_external(browser.as_deref(), &target_url.map(|url| url.to_string()).unwrap_or_default(), user_gesture != 0) { return 1; }
+            // Middle-click and Ctrl-click on an ad link: the same check as a pop-up.
+            if let (Some(browser), Some(url)) = (browser.as_deref(), target_url) {
+                let opener = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+                if super::network_blocker::popup_blocked(&url.to_string(), &opener, browser.identifier()) { return 1; }
+            }
             if let (Some(app), Some(url)) = (super::APP_IDENTITY.get(), target_url) {
                 let url = url.to_string();
                 if super::app_leaves_scope(&app.scope, "", &url, user_gesture != 0, false) && super::open_in_browser(&url) {
@@ -1163,6 +1181,7 @@ wrap_load_handler! {
     impl LoadHandler {
         fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
                         _transition_type: TransitionType) {
+            if let Some(frame) = frame.as_deref() { super::network_blocker::profile_cosmetic(frame); }
             if frame.as_ref().is_some_and(|f| f.is_main() != 0) {
                 if let Some(browser) = browser {
                     super::url_arrived(browser.identifier());

@@ -1234,6 +1234,10 @@ wrap_render_process_handler! {
                 network_blocker::receive_allowed(&list);
                 return 1;
             }
+            if let (Some(message), Some(frame)) = (m.as_deref().filter(|m| source == ProcessId::BROWSER && CefString::from(&m.name()).to_string() == network_blocker::COSMETIC_MESSAGE), f.as_deref()) {
+                network_blocker::apply_profile_css(frame, &CefString::from(&message.argument_list().map(|args| args.string(0)).unwrap_or_default()).to_string());
+                return 1;
+            }
             self.router.on_process_message_received(b.cloned(), f.cloned(), Some(source), m.cloned()) as i32
         }
     }

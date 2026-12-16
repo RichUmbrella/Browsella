@@ -6,6 +6,11 @@ use std::{cell::OnceCell, fs, path::PathBuf, sync::{Arc, Mutex, OnceLock, atomic
 const NO_COSMETIC: &str = "browsella-no-cosmetic-filtering";
 const ALLOWED_SWITCH: &str = "browsella-blocking-allowed";
 pub const ALLOWED_MESSAGE: &str = "browsella-blocking-allowed";
+pub const COSMETIC_MESSAGE: &str = "browsella-profile-cosmetic";
+/// The network engine uses the profile's lists (custom filters, updated copies), which renderers can't read.
+static PROFILE_RULES: AtomicBool = AtomicBool::new(false);
+/// The profile's hiding CSS for pages being loaded (address, CSS), waiting for their frame to start.
+static PROFILE_CSS: Mutex<std::collections::VecDeque<(String, String)>> = Mutex::new(std::collections::VecDeque::new());
 /// Sites (host names, without "www.") where the user turned blocking off. Browser process:
 /// loaded from the profile; renderer: from its launch switch, then updated by message.
 static ALLOWED: std::sync::RwLock<Option<std::collections::BTreeSet<String>>> = std::sync::RwLock::new(None);
@@ -143,7 +148,41 @@ fn bundled_engine() -> Blocker {
 
 fn build_engine() -> Blocker { profile_engine().unwrap_or_else(bundled_engine) }
 
-fn profile_engine() -> Option<Blocker> { profile_lists(Blocker::from_lists) }
+fn profile_engine() -> Option<Blocker> {
+    let engine = profile_lists(Blocker::from_lists);
+    PROFILE_RULES.store(engine.is_some(), Ordering::Relaxed);
+    engine
+}
+
+/// IO thread: notes the profile's site hiding rules for a page or frame about to load.
+// shortcut: keyed by the requested address, so a page reached by a server redirect gets only the
+// bundled rules; the profile's scriptlets and generic rules are not sent.
+fn note_profile_css(url: &str) {
+    if !PROFILE_RULES.load(Ordering::Relaxed) || !enabled() || allowed_on(url) || !(url.starts_with("https://") || url.starts_with("http://")) { return; }
+    let selectors = with_network(|engine| engine.cosmetic(url).hide_selectors);
+    if selectors.is_empty() { return; }
+    if let Ok(mut all) = PROFILE_CSS.lock() {
+        all.push_back((url.to_string(), hide_css(&selectors)));
+        while all.len() > 32 { all.pop_front(); }
+    }
+}
+
+/// UI thread: a frame started loading; hand it the profile's hiding rules noted for its address.
+pub fn profile_cosmetic(frame: &Frame) {
+    let url = CefString::from(&frame.url()).to_string();
+    let Some(css) = PROFILE_CSS.lock().ok().and_then(|mut all| { let at = all.iter().position(|(u, _)| *u == url)?; all.remove(at) }).map(|(_, css)| css) else { return };
+    if let Some(mut message) = process_message_create(Some(&COSMETIC_MESSAGE.into())) {
+        if let Some(args) = message.argument_list() { args.set_string(0, Some(&css.as_str().into())); }
+        frame.send_process_message(ProcessId::RENDERER, Some(&mut message));
+    }
+}
+
+/// Renderer process: adds the profile's hiding CSS the browser sent for this frame.
+pub fn apply_profile_css(frame: &Frame, css: &str) {
+    let css = serde_json::to_string(css).unwrap_or_default();
+    let script = format!("(()=>{{try{{const s=new CSSStyleSheet();s.replaceSync({css});document.adoptedStyleSheets=[...document.adoptedStyleSheets,s]}}catch(e){{}}}})()");
+    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+}
 
 /// Is `url`, opened in a new window or tab by a page at `opener`, an ad pop-up?
 pub fn popup_blocked(url: &str, opener: &str, browser_id: i32) -> bool {
@@ -202,8 +241,9 @@ pub fn announce_allowed(frames: impl Iterator<Item = Frame>) {
 /// Renderer process: hides ad elements and runs uBlock Origin scriptlets in a new web page
 /// context, before any page script. Runs through V8 directly (no `<script>`/`<style>` element),
 /// so the page's CSP and Trusted Types stay intact; constructed stylesheets are not CSP-gated.
-// shortcut: renderers are sandboxed and cannot read the profile, so they use the bundled
-// lists, not profile copies from update-filters.sh; generic class/id rules and procedural
+/// Generic rules (`##.ad`) go by the class names and ids the page uses, asked of the engine as they appear.
+// shortcut: renderers are sandboxed and cannot read the profile, so scriptlets and generic rules come
+// from the bundled lists; the profile's site rules arrive by message (`profile_cosmetic`). Procedural
 // (`:has-text`, `:remove()`) filters are not applied.
 pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     let (Some(frame), Some(context)) = (frame, context) else { return };
@@ -216,16 +256,45 @@ pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     }
     if allowed_on(&url) { return; }
     let cosmetic = ENGINE.with(|engine| engine.get_or_init(bundled_engine).cosmetic(&url));
-    let css: String = cosmetic.hide_selectors.iter()
-        .map(|selector| format!("{selector}{{display:none!important}}\n")).collect();
-    if css.is_empty() && cosmetic.injected_script.is_empty() { return; }
-    let css = serde_json::to_string(&css).unwrap_or_default();
-    // uBO scriptlets expect a `scriptletGlobals` object; the IIFE keeps it and helpers off `window`.
-    let script = format!("(()=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s]}};a();document.addEventListener('DOMContentLoaded',a)}}catch(e){{}}}})();",
+    let css = serde_json::to_string(&hide_css(&cosmetic.hide_selectors)).unwrap_or_default();
+    // uBO scriptlets expect a `scriptletGlobals` object; the function keeps it, `hide` and helpers off `window`.
+    let script = format!("(hide)=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet(),g=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s,g]}};a();document.addEventListener('DOMContentLoaded',a);{GENERIC_SCRIPT}}}catch(e){{}}}}",
         cosmetic.injected_script);
     // CEF's Eval does nothing unless both out-params are supplied.
     let (mut result, mut exception) = (None, None);
     context.eval(Some(&script.as_str().into()), None, 0, Some(&mut result), Some(&mut exception));
+    let Some(run) = result.filter(|f| f.is_function() != 0) else { return };
+    let hide = if cosmetic.generichide { v8_value_create_null() } else {
+        v8_value_create_function(Some(&"hide".into()), Some(&mut GenericHide::new(Arc::new(cosmetic.exceptions))))
+    };
+    run.execute_function_with_context(Some(&mut context.clone()), None, Some(&[hide]));
+}
+
+fn hide_css(selectors: &[String]) -> String { selectors.iter().map(|selector| format!("{selector}{{display:none!important}}\n")).collect() }
+
+/// Watches the page for class names and ids, a batch at a time, and adds the generic rules that match to `g`.
+const GENERIC_SCRIPT: &str = "if(hide){const seen=new Set();let C=[],I=[],q=0,all='';\
+const take=e=>{if(seen.size>20000)return;if(e.id&&!seen.has('#'+e.id)){seen.add('#'+e.id);I.push(e.id)}for(const c of e.classList||[])if(!seen.has('.'+c)){seen.add('.'+c);C.push(c)}};\
+const flush=()=>{q=0;if(!C.length&&!I.length)return;const css=hide(C,I);C=[];I=[];if(css){all+=css;g.replaceSync(all)}};\
+const walk=n=>{if(n.nodeType!==1)return;take(n);for(const e of n.querySelectorAll('[class],[id]'))take(e)};\
+new MutationObserver(ms=>{for(const m of ms){if(m.type==='attributes')take(m.target);else for(const n of m.addedNodes)walk(n)}if(!q)q=setTimeout(flush,50)}).observe(document,{childList:true,subtree:true,attributes:true,attributeFilter:['class','id']});\
+document.addEventListener('DOMContentLoaded',()=>{walk(document.documentElement);flush()})}";
+
+wrap_v8_handler! {
+    struct GenericHide { exceptions: Arc<std::collections::HashSet<String>> }
+    impl V8Handler {
+        fn execute(&self, _name: Option<&CefString>, _object: Option<&mut V8Value>, arguments: Option<&[Option<V8Value>]>,
+                   retval: Option<&mut Option<V8Value>>, _exception: Option<&mut CefString>) -> i32 {
+            let strings = |at: usize| -> Vec<String> {
+                let Some(list) = arguments.and_then(|args| args.get(at)).and_then(Option::as_ref).filter(|v| v.is_array() != 0) else { return Vec::new() };
+                (0..list.array_length().min(5000)).filter_map(|i| list.value_byindex(i)).filter(|v| v.is_string() != 0)
+                    .map(|v| CefString::from(&v.string_value()).to_string()).collect()
+            };
+            let selectors = ENGINE.with(|engine| engine.get_or_init(bundled_engine).generic_selectors(&strings(0), &strings(1), &self.exceptions));
+            if let Some(retval) = retval { *retval = v8_value_create_string(Some(&hide_css(&selectors).as_str().into())); }
+            1
+        }
+    }
 }
 
 fn resource_type(kind: ResourceType) -> &'static str {
@@ -264,13 +333,18 @@ impl ThirdPartyCookies {
     }
 }
 
-/// The rules' answer for one request, from the IO thread's own engine.
-fn verdict(url: &str, initiator: &str, kind: &str, method: &str) -> Verdict {
+/// The IO thread's own engine, rebuilt when the user's filters changed.
+fn with_network<T>(read: impl FnOnce(&Blocker) -> T) -> T {
     let generation = GENERATION.load(Ordering::Relaxed);
     NETWORK.with_borrow_mut(|slot| {
         if slot.as_ref().is_none_or(|(built, _)| *built != generation) { *slot = Some((generation, engine())); }
-        slot.as_ref().and_then(|(_, engine)| engine.check(url, initiator, kind, method).ok()).unwrap_or_default()
+        read(&slot.as_ref().expect("just built").1)
     })
+}
+
+/// The rules' answer for one request.
+fn verdict(url: &str, initiator: &str, kind: &str, method: &str) -> Verdict {
+    with_network(|engine| engine.check(url, initiator, kind, method).ok().unwrap_or_default())
 }
 
 /// Sends the request on without its tracking parameters. Only a GET can go again as it was.
@@ -291,6 +365,7 @@ wrap_resource_request_handler! {
             let Some(request) = request else { return ReturnValue::CONTINUE; };
             let kind = request.resource_type();
             if let Some(browser) = b.as_ref() { super::passwords::capture(request, &self.top, &self.initiator, browser.identifier()); }
+            if matches!(kind, ResourceType::MAIN_FRAME | ResourceType::SUB_FRAME) { note_profile_css(&CefString::from(&request.url()).to_string()); }
             if matches!(kind, ResourceType::MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME) {
                 // Reset here, not in OnLoadStart: that arrives after the new page's first
                 // subresources may already be blocked. shortcut: back/forward-cache restores
