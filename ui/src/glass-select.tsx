@@ -45,7 +45,7 @@ export function GlassSelect<T extends string | number>({value, options, onChange
       setOpen({...open, top: undefined, bottom: (window.innerHeight - at.top + 4) / uiZoom()});
       return;
     }
-    list.current?.querySelector<HTMLElement>('[aria-selected="true"], [role="option"]')?.focus();
+    (list.current?.querySelector<HTMLElement>('[aria-selected="true"]') ?? list.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
   }, [open]);
   const choose = (next: T) => { close(true); if (next !== value) onChange(next); };
   return <>

@@ -27,7 +27,7 @@ export type SitePermissionKind = keyof typeof SITE_PERMISSIONS | keyof typeof SI
 /** A page dialog or page menu the shell wants drawn and answered. */
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
-  | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'hung' }
+  | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'hung' } | { type: 'crashed' }
   /** A site or proxy asks for a username and password (HTTP authentication). */
   | { type: 'signIn'; site: string; realm: string | null; proxy: boolean }
   /** A page wants to open a link in another app (mailto: and the like): ok with item 1 opens it. */

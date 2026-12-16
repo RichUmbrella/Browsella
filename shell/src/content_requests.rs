@@ -537,6 +537,7 @@ wrap_request_handler! {
             let Some(browser) = browser else { return };
             eprintln!("Browsella: page process ended ({status:?}, {code})");
             CRASHED.with_borrow_mut(|tabs| { tabs.insert(browser.identifier()); });
+            super::asks::crashed(browser);
         }
 
         fn on_render_process_unresponsive(&self, browser: Option<&mut Browser>, callback: Option<&mut UnresponsiveProcessCallback>) -> i32 {

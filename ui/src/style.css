@@ -39,7 +39,7 @@ html[data-theme=night]{--lightningcss-light: ;--lightningcss-dark:initial;color-
 /* Viewport units through the UI zoom (main.tsx UI_SCALE sets --ui-scale):
    under CSS zoom 100vh would render 1.2 window heights. */
 :root { --ui-scale: 1; --vh: calc(1vh / var(--ui-scale)); --vw: calc(1vw / var(--ui-scale)); }
-:root { --r-card: 14px; --r-control: 8px; --r-pill: 999px; --r-icon: 4px; --shadow-popover: 0 12px 32px rgba(0,0,0,.22); --dur: 150ms; --ease-decel: cubic-bezier(.05,.7,.1,1); --ease-emph: cubic-bezier(.2,0,0,1); }
+:root { --card-pad: 14px; --r-card: 14px; --r-control: 8px; --r-pill: 999px; --r-icon: 4px; --shadow-popover: 0 12px 32px rgba(0,0,0,.22); --dur: 150ms; --ease-decel: cubic-bezier(.05,.7,.1,1); --ease-emph: cubic-bezier(.2,0,0,1); }
 * { box-sizing: border-box; }
 body { margin: 0; }
 button, input, select { font: inherit; }
@@ -333,7 +333,7 @@ html[data-theme] .browser.native[data-sidebar="true"] { background: var(--surfac
 .reader-status p { margin: 0 0 12px; }
 [data-reduced="true"] :is(.tab-row,.tab-row > button,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); }
 [data-reduced="true"] *, [data-reduced="true"] *::before, [data-reduced="true"] *::after { backdrop-filter: none !important; transition: none !important; animation: none !important; }
-@media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce), (forced-colors: active) {
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   :is(.tab-row,.tab-row > button,.omnibox,.sidebar,.tab,.settings-page) { background: var(--surface); }
   *, *::before, *::after { backdrop-filter: none !important; transition: none !important; animation: none !important; }
 }
@@ -373,7 +373,7 @@ html:has(.browser.native), body:has(.browser.native) { overflow: hidden; height:
 :is(.find-bar, .find-card) span:empty { display: none; }
 .chrome-prompt, .download-list { margin-top: 5px; border-radius: var(--r-card); }
 .chrome-prompt { display: flex; align-items: center; gap: 6px; padding: 5px 8px; }
-.chrome-prompt > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chrome-prompt > span { flex: 1; min-width: 0; overflow-wrap: anywhere; } /* a permission sentence wraps instead of losing its end */
 .download-list { overflow-y: auto; }
 .download-list ul { margin: 0; padding: 0; list-style: none; }
 .download-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 5px 8px; gap: 10px; }
@@ -537,7 +537,7 @@ html[data-theme="night"] .private-pill { color: #c0bbfa; }
 .more-menu button { display: inline-flex; align-items: center; gap: 5px; }
 @keyframes popover-content-in { from { opacity: 0; transform: translateY(-4px); } }
 .chrome-popover { position: fixed; top: 96px; right: 10px; z-index: 40; width: min(350px, calc(calc(100 * var(--vw)) - 20px));
-  max-height: min(360px, calc(calc(100 * var(--vh)) - 110px)); overflow-y: auto; scrollbar-gutter: auto; overscroll-behavior: contain; padding: 10px 12px; border-radius: var(--r-card);
+  max-height: min(360px, calc(calc(100 * var(--vh)) - 110px)); overflow-y: auto; scrollbar-gutter: auto; overscroll-behavior: contain; padding: var(--card-pad); border-radius: var(--r-card);
   background: radial-gradient(300px 150px at 12% -40px, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
     linear-gradient(180deg, color-mix(in srgb, var(--surface) 90%, #fff), var(--surface) 58%);
   backdrop-filter: blur(16px) saturate(1.5); -webkit-backdrop-filter: blur(16px) saturate(1.5);
@@ -574,7 +574,7 @@ html[data-surface="popover"] .chrome-popover {
 html[data-surface="popover"] .chrome-popover.more-popover { width: 260px; max-height: 620px; }
 /* Find in page: one row, top right under the toolbar like the other cards. */
 .find-card { display: flex; align-items: center; gap: 6px; }
-html[data-surface="popover"] .chrome-popover.find-card { width: 400px; padding: 8px 10px; overflow: visible; }
+html[data-surface="popover"] .chrome-popover.find-card { width: 400px; overflow: visible; }
 .find-card form { flex: 1 1 auto; min-width: 0; }
 /* The hover card keeps its own width: its position (main.tsx showPreview) assumes 280px. */
 html[data-surface="popover"] .chrome-popover.tab-preview { width: 280px; max-height: none; }
@@ -658,6 +658,11 @@ html[data-theme=night] .window-controls .window-close:hover{color:#141114}
 html[data-theme="light"], html[data-theme="sepia"], html[data-theme="gray"] {
   --lg2-fill-pop: color-mix(in srgb, var(--surface) calc(var(--k-alpha) * 94.5%), transparent);
 }
+/* Busy bars that cannot move: a still, half-strength full bar instead of a frozen 40% that reads as progress. */
+@media (prefers-reduced-motion: reduce) { :is(.dl-progress-fill, .ext-progress-fill).indeterminate { width: 100% !important; opacity: .5; } }
+[data-reduced="true"] :is(.dl-progress-fill, .ext-progress-fill).indeterminate { width: 100% !important; opacity: .5; }
+/* Windows-style high contrast drops box-shadow focus rings: draw a real outline. */
+@media (forced-colors: active) { :focus-visible { outline: 2px solid CanvasText !important; outline-offset: 2px; } }
 @media (prefers-reduced-motion: reduce) {
   :root { --anim-scale: .001; }
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
@@ -1522,7 +1527,7 @@ html[data-theme="night"] .browser .window-controls .window-close:hover { color: 
 
 /* Reduced transparency / no backdrop support: opaque surface, no blur —
    the control glass must not come back through the shared recipe above. */
-@media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce), (forced-colors: active) {
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   .browser .toolbar .lg-button, .browser .tab-row > .lg-button, .browser .omnibox,
   .browser .zoom-pill, .browser .pinned-ext-chip, .browser .tab,
   .browser .window-controls button:hover {
@@ -1695,7 +1700,7 @@ html body :is(.chrome-popover, .omnibox-suggestions, .tab-menu, .chrome-prompt).
   border-radius: calc(16px + var(--g-radius-d, 0px));
 }
 html body :is(.chrome-popover, .omnibox-suggestions, .tab-menu, .chrome-prompt).lg-glass[data-rim] { box-shadow: var(--float-shadow); }
-html body :is(.more-popover, .omnibox-suggestions).lg-glass { border-radius: 22px; padding: 12px; gap: 2px; }
+html body :is(.more-popover, .omnibox-suggestions).lg-glass { padding: var(--card-pad); gap: 2px; }
 /* Native card view: the card owns every pixel of a rectangular view, so the
    exterior drop shadow has no room (spec "native bounded fallback"). */
 html[data-surface="popover"] body :is(.chrome-popover, .omnibox-suggestions, .tab-menu).lg-glass { box-shadow: inset 0 0 0 .5px var(--lg-edge); }
@@ -1778,8 +1783,8 @@ html body .browser.native :is(.chrome, .sidebar) { border: 0; box-shadow: none; 
 /* User request (2026-12-11): one corner language everywhere. The older rules
    all read these tokens, so remapping them here makes Settings, library pages,
    prompts, Find and cards follow the spec scale: 16px cards/popovers (offset
-   by the Roundness setting), 10px items/controls, capsules stay capsules,
-   22px for the major floating faces (More, suggestions). */
+   by the Roundness setting), 10px items/controls, capsules stay capsules.
+   (2026-12-15: More and suggestions use the card radius too: one look for every card.) */
 html body {
   --r-card: calc(16px + var(--g-radius-d, 0px));
   --r-control: 10px;
@@ -1876,11 +1881,10 @@ html body .address-field button:not(.site-shield):not(.zoom-pill):not([aria-pres
 html[data-surface="popover"] body .browser[data-reduced="true"] :is(.chrome-popover, .omnibox-suggestions, .tab-menu, .chrome-prompt).lg-glass {
   background: var(--surface-pop) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
 }
-/* One radius per popover kind (22px More/suggestions, 16px otherwise). */
+/* Every card has the same radius. */
 /* The shell supplies four lossless corner crops from the hidden overlay's
    position. Keep every wrapper clear, including in solid themes. */
-html[data-surface="popover"] { background: var(--under, var(--page)) !important; --card-r: 16px; }
-html[data-surface="popover"]:has(.more-popover, .omnibox-suggestions) { --card-r: 22px; }
+html[data-surface="popover"] { background: var(--under, var(--page)) !important; --card-r: calc(16px + var(--g-radius-d, 0px)); }
 /* The real page pixels behind the overlay (four 24 DIP crops from the shell)
    show only OUTSIDE the card's rounded corners: each mask layer reveals its
    corner square minus the card's arc. Inside the card the glass sits on one
@@ -1900,7 +1904,7 @@ html[data-surface="popover"]::before {
 }
 html[data-surface="popover"] :is(body, .browser.native, .browser.native .chrome) { background: transparent !important; }
 html[data-surface="popover"] body :is(.chrome-popover, .tab-menu, .chrome-prompt) { border-radius: var(--card-r, 16px) !important; }
-html[data-surface="popover"] body :is(.more-popover, .omnibox-suggestions) { border-radius: var(--card-r, 22px) !important; }
+html[data-surface="popover"] body :is(.more-popover, .omnibox-suggestions) { border-radius: var(--card-r) !important; }
 /* Bar material behind the whole window (the page covers it): the shell
    snapshots it to fill rounded page/popover corners with the real pixels. */
 html body .browser.native:not([data-zen="true"]) .chrome > .wall-clip,
@@ -2044,7 +2048,7 @@ html body .tab-row .tab:not([data-selected="true"]):not([data-pinned="true"]):is
   mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent calc(100% - 14px));
 }
 /* Page dialogs and the page's right-click menu (ask.tsx). */
-html[data-surface="popover"] .chrome-popover.page-dialog { width: 380px; max-height: none; padding: 18px; box-sizing: border-box; }
+html[data-surface="popover"] .chrome-popover.page-dialog { width: 380px; max-height: none; box-sizing: border-box; }
 /* minmax(0): a long name shortens instead of widening the card, which then
    scrolled sideways to the focused button and hid the question. */
 .page-dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
@@ -2072,9 +2076,9 @@ html[data-surface="popover"] .chrome-popover.page-menu { width: 230px; }
 html[data-surface="popover"][data-under-photo]::before { display: none; }
 /* Suggestions: rows swap in place and only the card's height moves. */
 html[data-surface="popover"] { --row: calc(var(--omnibox-h) + 4px); }
-html[data-surface="popover"] body .browser .suggestions-room { display: block !important; position: fixed; inset: 0 0 auto; z-index: 1; height: calc(6 * (var(--row) + 2px) + 22px); }
+html[data-surface="popover"] body .browser .suggestions-room { display: block !important; position: fixed; inset: 0 0 auto; z-index: 1; height: calc(6 * (var(--row) + 2px) + 2 * var(--card-pad) - 2px); }
 html[data-surface="popover"] body .chrome-popover.omnibox-suggestions-card { box-sizing: border-box; overflow: hidden;
-  height: calc(var(--rows) * (var(--row) + 2px) + 22px); transition: height .12s cubic-bezier(.2, .8, .2, 1); }
+  height: calc(var(--rows) * (var(--row) + 2px) + 2 * var(--card-pad) - 2px); transition: height .12s cubic-bezier(.2, .8, .2, 1); }
 html[data-surface="popover"] body .omnibox-suggestions-card > .suggestion { flex: none; height: var(--row); animation: none; }
 @media (prefers-reduced-motion: reduce) { html[data-surface="popover"] body .chrome-popover.omnibox-suggestions-card { transition: none; } }
 /* Settings and full pages share a view with the toolbar, and a glass filter is
@@ -2167,7 +2171,7 @@ form.bookmark-edit-main .bookmark-edit-actions { grid-column: 3; grid-row: 1; }
 /* Glass dropdown (replaces <select>, whose list is Chromium's own pop-up) */
 .glass-select { gap: 6px; justify-content: space-between; min-width: 140px; }
 .glass-select svg { width: 14px; height: 14px; opacity: .7; flex: none; }
-.glass-select-list { position: fixed; z-index: 1000; padding: 5px; display: flex; flex-direction: column; max-height: min(320px, 60vh); overflow-y: auto; }
+.glass-select-list { position: fixed; z-index: 1000; padding: 5px; display: flex; flex-direction: column; max-height: min(320px, calc(60 * var(--vh))); overflow-y: auto; }
 .glass-select-list [role="option"] { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: start; cursor: pointer; }
 .glass-select-list [role="option"]:hover, .glass-select-list [role="option"]:focus-visible { background: color-mix(in srgb, currentColor 14%, transparent); outline: none; }
 .glass-select-list [role="option"] svg { width: 14px; height: 14px; }

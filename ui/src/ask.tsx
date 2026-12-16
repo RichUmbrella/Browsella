@@ -72,7 +72,7 @@ export function AskCard({ask, closing, bridge, focus}: {
     <div ref={body}>
       <strong id="fill-password-title"><KeyRound aria-hidden="true" /> Sign in to {ask.site}?</strong>
       <div className="fill-logins" role="group" aria-label="Saved logins">
-        {ask.usernames.map((username, at) => <button key={username} type="button" className="fill-login save-password-login"
+        {ask.usernames.map((username, at) => <button key={at} type="button" className="fill-login save-password-login"
           aria-label={`Fill login for ${username || 'no username'}`} onClick={() => answer(true, at + 1)}>
           <span>{username || 'No username'}</span>
           <span aria-hidden="true">••••••••</span>
@@ -115,6 +115,20 @@ export function AskCard({ask, closing, bridge, focus}: {
     </div>
   </Glass>;
   if (ask.type === 'signIn') return <SignInCard ask={ask} card={card} body={body} bridge={bridge} />;
+  if (ask.type === 'crashed') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
+    aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
+    <div ref={body}>
+      <form onSubmit={event => { event.preventDefault(); answer(true); }}>
+        <strong id="page-dialog-title">This page stopped working</strong>
+        <p id="page-dialog-text">Reload it to try again.</p>
+        <div className="actions">
+          <Button type="button" onClick={() => answer(false)}>Not now</Button>
+          <Button type="submit" variant="filled">Reload</Button>
+        </div>
+      </form>
+    </div>
+  </Glass>;
   if (ask.type === 'hung') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
     aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
     onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
@@ -136,7 +150,8 @@ export function AskCard({ask, closing, bridge, focus}: {
     : ask.type === 'reload' ? ['Reload this page?', 'Changes you made may not be saved.']
     : [`${ask.site} says`, ask.text];
   return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role={ask.type === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="true"
-    aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}>
+    aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(ask.type === 'alert'); } }}>
     <div ref={body}>
       <form onSubmit={event => { event.preventDefault(); answer(true); }}>
         <strong id="page-dialog-title">{title}</strong>

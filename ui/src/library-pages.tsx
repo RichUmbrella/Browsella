@@ -85,7 +85,7 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
         : browser.downloads.map(item => <div key={item.id} className="page-row">
           <span className="page-row-main" title={item.url ?? item.name}>
             <span className="page-row-title">{item.name}</span>
-            <span className={`dl-progress${item.state === 'downloading' ? '' : ' hidden-slot'}`} role="progressbar"
+            <span className={`dl-progress${item.state === 'downloading' ? '' : ' hidden-slot'}`} role="progressbar" aria-label={`Downloading ${item.name}`}
               aria-hidden={item.state !== 'downloading' ? true : undefined}
               aria-valuenow={item.state === 'downloading' && item.percent >= 0 ? item.percent : undefined} aria-valuemin={0} aria-valuemax={100}>
               <span className={`dl-progress-fill${item.state === 'downloading' && item.percent < 0 ? ' indeterminate' : ''}`}

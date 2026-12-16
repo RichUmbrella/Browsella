@@ -39,18 +39,20 @@ export function ReaderDisplay({article, standalone = false, appTheme = 'light'}:
   // it, and focus returns to the Aa button.
   useEffect(() => {
     if (!settings) return;
+    // A choice list opened from the panel lives outside it (in the body): it is part of the panel.
+    const inList = (target: EventTarget | null) => target instanceof Element && !!target.closest('.glass-select-list');
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || inList(event.target)) return;
       event.stopPropagation();
       setSettings(false);
       appearanceButton.current?.focus();
     };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (settingsPanel.current?.contains(target) || appearanceButton.current?.contains(target)) return;
+      if (settingsPanel.current?.contains(target) || appearanceButton.current?.contains(target) || inList(target)) return;
       setSettings(false);
     };
-    const onScroll = () => setSettings(false);
+    const onScroll = (event: Event) => { if (!inList(event.target)) setSettings(false); };
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('scroll', onScroll, true);

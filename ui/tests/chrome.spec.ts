@@ -57,6 +57,11 @@ test('Reader opens by keyboard, extracts content, and follows app theme', async 
   await page.getByRole('button', {name: 'Reader appearance'}).click();
   await expect(page.getByRole('button', {name: 'sepia theme'})).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('main')).toHaveClass(/sepia/);
+  // The font list opens outside the panel; choosing from it keeps the panel open.
+  await page.getByRole('dialog', {name: 'Reader appearance'}).getByRole('button', {name: /Font/}).click();
+  await page.getByRole('option', {name: 'Monospace'}).click();
+  await expect(page.getByRole('dialog', {name: 'Reader appearance'})).toBeVisible();
+  await expect(page.getByRole('dialog', {name: 'Reader appearance'}).getByRole('button', {name: /Monospace/})).toBeVisible();
   await page.reload();
   await page.getByRole('button', {name: 'Reader', exact: true}).click();
   await expect(page.locator('main')).toHaveClass(/sepia/);
@@ -732,6 +737,27 @@ test('website sign-in card: username has the keyboard, Sign in sends both, Escap
   await expect(card.getByLabel('Password')).toHaveValue('');
   await page.reload();
   await page.getByRole('dialog', {name: 'Sign in to intranet.example'}).getByRole('textbox', {name: 'Username'}).press('Escape');
+  await expect(page.locator('html')).toHaveAttribute('data-answered', 'cancel');
+});
+
+test('a choice list opens on the chosen item, not the first', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Settings'}).click();
+  await page.getByRole('button', {name: 'Background position: Center'}).click();
+  await page.getByRole('option', {name: 'Top', exact: true}).click();
+  await page.getByRole('button', {name: 'Background position: Top'}).click();
+  await expect(page.getByRole('option', {name: 'Top', exact: true})).toBeFocused();
+});
+
+test('a crashed page asks as a card: Reload answers yes, Escape answers no', async ({page}) => {
+  await popoverSurface(page);
+  await page.goto('/?ask=crashed#ask:1');
+  const card = page.getByRole('alertdialog', {name: 'This page stopped working'});
+  await expect(card.getByRole('button', {name: 'Reload'})).toBeVisible();
+  await card.getByRole('button', {name: 'Reload'}).click();
+  await expect(page.locator('html')).toHaveAttribute('data-answered', 'open 0');
+  await page.reload();
+  await page.getByRole('alertdialog', {name: 'This page stopped working'}).press('Escape');
   await expect(page.locator('html')).toHaveAttribute('data-answered', 'cancel');
 });
 

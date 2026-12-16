@@ -155,7 +155,8 @@ export function BackgroundPanel({background, custom, onChange, onCustom}: {
     }
   }
 
-  const tile = (id: string, name: string, pressed: boolean, onClick: () => void,
+  // `pressed` undefined: the tile is an action (upload), not a choice.
+  const tile = (id: string, name: string, pressed: boolean | undefined, onClick: () => void,
     art?: string, solid?: string, note?: string) => <button type="button" key={id} className="bg-tile"
       aria-pressed={pressed} onClick={onClick}>
       <span className={`bg-thumb${art ? '' : ' empty'}${solid ? ' solid' : ''}`}
@@ -173,7 +174,7 @@ export function BackgroundPanel({background, custom, onChange, onCustom}: {
     <div className="bg-grid bg-grid-small" role="group" aria-label="Your background">
       {tile('none', 'No background', background.mode === 'none', () => set('mode', 'none'))}
       {tile('solid', 'Solid colour', background.mode === 'solid', () => set('mode', 'solid'), undefined, background.solid)}
-      {tile('custom', custom ? 'Custom image' : 'Upload image', background.mode === 'custom',
+      {tile('custom', custom ? 'Custom image' : 'Upload image', custom ? background.mode === 'custom' : undefined,
         () => { if (custom) set('mode', 'custom'); else fileInput.current?.click(); }, custom ?? undefined)}
     </div>
     <div className="bg-gallery-head">

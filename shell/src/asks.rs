@@ -29,7 +29,9 @@ enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, 
     /// A website's or proxy's own login (HTTP authentication).
     SignIn(AuthCallback),
     /// A site asks for a permission (camera, location...): item 1 allows, item 0 blocks, Escape dismisses.
-    Permission(Browser, String) }
+    Permission(Browser, String),
+    /// This page's process ended: reload it?
+    Crashed(i32) }
 
 /// Cards that leave the keyboard in the page and give way to any other.
 fn passive(reply: &Reply) -> bool { matches!(reply, Reply::FillPassword(..)) }
@@ -83,6 +85,8 @@ wrap_task! {
                 (Reply::Permission(page, _), None) => super::content_requests::dismiss(page.identifier()),
                 (Reply::SignIn(login), Some(a)) => login.cont(Some(&a.text.as_str().into()), Some(&a.secret.as_str().into())),
                 (Reply::SignIn(login), None) => login.cancel(), // the page shows its own "not allowed" text
+                (Reply::Crashed(page), Some(_)) => { if let Some(browser) = browser_host_get_browser_by_identifier(*page) { browser.reload(); } }
+                (Reply::Crashed(_), None) => {}
             }
         }
     }
@@ -138,9 +142,9 @@ fn show_next() {
     }
 }
 
-/// A question closed unanswered: "cancel", but a login waits for the user to come back to its tab.
+/// A question closed unanswered: "cancel", but a login or a crash waits for the user to come back to its tab.
 fn put_down(tab: i32, page: i32, card: Value, reply: Reply) {
-    if matches!(reply, Reply::SignIn(_)) && !on_screen(tab) { HELD.with_borrow_mut(|held| held.push((page, card, reply))); }
+    if matches!(reply, Reply::SignIn(_) | Reply::Crashed(_)) && !on_screen(tab) { HELD.with_borrow_mut(|held| held.push((page, card, reply))); }
     else { give(reply, None); }
 }
 
@@ -243,10 +247,11 @@ pub fn signing_in() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|
 
 /// Another page is in this tab: the login it was asked for is over.
 pub fn page_arrived(id: i32) {
-    let (gone, kept): (Vec<_>, _) = HELD.take().into_iter().partition(|held| held.0 == id && matches!(held.2, Reply::SignIn(_)));
+    let (gone, kept): (Vec<_>, _) = HELD.take().into_iter().partition(|held| held.0 == id && matches!(held.2, Reply::SignIn(_) | Reply::Crashed(_)));
     HELD.set(kept);
     for (.., reply) in gone { give(reply, None); }
     if signing_in() && page() == Some(id) { defer(Pending::SignInGone(id)); }
+    if page() == Some(id) && ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Crashed(_)))) { defer(Pending::AskGone(id)); }
 }
 
 /// Closing this tab or the window would lose what the user typed here.
@@ -292,6 +297,9 @@ pub fn hung(browser: Option<&mut Browser>, callback: Option<&mut UnresponsivePro
     show(tab, browser.identifier(), json!({"type": "hung"}), None, Reply::Hung(callback.clone()));
     1
 }
+/// A page's process ended: a card offers to reload it, now or when its tab is next on screen.
+pub fn crashed(browser: &Browser) { ask(browser, json!({"type": "crashed"}), Reply::Crashed(browser.identifier())); }
+
 /// The page answers again: its card goes.
 pub fn recovered(browser: Option<&mut Browser>) {
     if !ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Hung(_) | Reply::Stuck(_)))) { return; }

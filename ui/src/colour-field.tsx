@@ -91,7 +91,8 @@ export function ColourField({value, onChange, label}: {value: string; onChange: 
       {channel(1, 'Saturation', 100)}
       {channel(2, 'Lightness', 100)}
       <Input size="sm" aria-label={`${label}: hex code`} value={text} maxLength={7} spellCheck={false}
-        onValueChange={next => { setText(next); if (HEX.test(next)) { setHsl(hexToHsl(next)); onChange(next.toLowerCase()); } }} />
+        // "8fb8ff" counts too: the # is easy to leave out when pasting.
+        onValueChange={next => { setText(next); const hex = next.trim().replace(/^(?!#)/, '#'); if (HEX.test(hex)) { setHsl(hexToHsl(hex)); onChange(hex.toLowerCase()); } }} />
     </Glass>, document.body)}
   </span>;
 }

@@ -968,7 +968,6 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const frame = requestAnimationFrame(() => { focusedByStart.current = true; address.current?.focus(); address.current?.select(); claim(10); });
     return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [active.id, active.url]);
-  const pendingDownload = browser.downloads?.find(item => item.state === 'pending');
   const permission = browser.permission;
   const isSidebar = sidebar || layout === 'sidebar';
   // Shortcut/shell listeners are registered once: read the live value, not a stale closure.
@@ -1583,7 +1582,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         </span>
         <span className="ext-stage">{stageLabel}</span>
       </div>
-      <div className="ext-progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+      <div className="ext-progress-track" role="progressbar" aria-label={`Installing ${job.name}`} aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={ariaNow}>
         <div className={`ext-progress-fill${job.stage === 'downloading' && pct === null ? ' indeterminate' : ''}${job.stage === 'failed' ? ' failed' : ''}${job.stage === 'cancelled' ? ' cancelled' : ''}`}
           style={{width: `${fillWidth}%`}} />
@@ -2699,7 +2698,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       {finding && !native && <Glass className="find-bar" variant="regular" role="search">
         {findBody()}
       </Glass>}
-      {active.crashed && <Glass className="chrome-prompt" variant="regular" role="alert" aria-label="Page stopped working">
+      {active.crashed && !native && <Glass className="chrome-prompt" variant="regular" role="alert" aria-label="Page stopped working">
         <span>This page stopped working.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'reload'})}>Reload</Button>
       </Glass>}
@@ -2709,11 +2708,6 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <span><strong>{permission.origin}</strong> wants to {permissionText(permission.kind)}.</span>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: false})}>Block</Button>
         <Button size="sm" onClick={() => bridge.dispatch({type: 'resolvePermission', id: permission.id, allow: true})}>Allow</Button>
-      </Glass>}
-      {pendingDownload && <Glass className="chrome-prompt" variant="regular" role="region" aria-label="Download request">
-        <span>Save <strong>{pendingDownload.name}</strong>{pendingDownload.isPdf ? ' (PDF — open in system viewer after download)' : ''}?</span>
-        <Button size="sm" onClick={() => bridge.dispatch({type: 'resolveDownload', id: pendingDownload.id, allow: false})}>Cancel</Button>
-        <Button size="sm" onClick={() => bridge.dispatch({type: 'resolveDownload', id: pendingDownload.id, allow: true})}>{browser.downloadsDir ? 'Save download' : 'Choose location'}</Button>
       </Glass>}
       {cardShown('extensions', extensionsPopover) && <Glass id="popover-extensions" className={`chrome-popover download-list${cardClosing(extensionsPopover) ? ' closing' : ''}`} variant="regular" role="region" aria-label="Extensions" style={{position: 'fixed'}}>
         <div className="extensions-head">
@@ -2990,6 +2984,7 @@ createRoot(document.getElementById('root')!).render(
 
 /** More → Workspaces: switch, add, and rename or remove the one on screen. */
 function WorkspaceMenu({spaces, current, tabs, bridge, close}: {spaces: readonly Workspace[]; current: number; tabs: readonly Tab[]; bridge: BrowserBridge; close: () => void}) {
+  const [armed, setArmed] = useState(false);
   const field = (label: string, value: string, submit: (name: string) => void) =>
     <input key={label} className="tab-group-input" aria-label={label} placeholder={label} maxLength={40} defaultValue={value} spellCheck={false}
       onKeyDown={event => {
@@ -3007,8 +3002,10 @@ function WorkspaceMenu({spaces, current, tabs, bridge, close}: {spaces: readonly
     <div className="more-group" role="presentation" />
     {current !== 0 && field('Rename this workspace', spaces.find(w => w.id === current)?.name ?? '', name => bridge.dispatch({type: 'renameWorkspace', id: current, name}))}
     {spaces.length <= 16 && field('New workspace name', '', name => bridge.dispatch({type: 'newWorkspace', name}))}
-    {current !== 0 && <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'deleteWorkspace', id: current}); close(); }}>
-      <X size={14} aria-hidden="true" /> Remove (tabs move to Main)
+    {/* Two clicks, like the other removals: the first only asks. */}
+    {current !== 0 && <button type="button" role="menuitem" className={armed ? 'armed' : undefined}
+      onClick={() => { if (!armed) { setArmed(true); return; } bridge.dispatch({type: 'deleteWorkspace', id: current}); close(); }}>
+      <X size={14} aria-hidden="true" /> {armed ? 'Sure? Click again to remove' : 'Remove (tabs move to Main)'}
     </button>}
   </>;
 }
@@ -3028,7 +3025,8 @@ function TabGroupMenu({tab, groups, bridge, close}: {tab: Tab; groups: readonly 
   return <div className="tab-menu-group tab-group-editor" data-color={group.color}>
     <input key={group.id} className="tab-group-input" aria-label="Group name" placeholder="Name this group" maxLength={40}
       defaultValue={group.name} autoFocus={!group.name} spellCheck={false}
-      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); rename(event.currentTarget.value); close(); } }}
+      // Enter renames through the blur, once: closing the menu blurs the field too.
+      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); close(); } }}
       onBlur={event => rename(event.currentTarget.value)} />
     <div className="tab-group-colors" role="radiogroup" aria-label="Group colour">
       {GROUP_COLORS.map(color => <button key={color} type="button" role="radio" className="tab-group-swatch" data-color={color}

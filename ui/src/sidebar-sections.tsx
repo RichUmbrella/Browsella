@@ -58,7 +58,7 @@ export function SidebarSections({sections, browser, bridge, open, openAll}: {
   const row = (key: string | number, title: string, hint: string, onClick: () => void, icon?: ReactNode) =>
     <li key={key}><button type="button" title={hint} onClick={onClick}>{icon}<span>{title}</span></button></li>;
   const rows: Record<SidebarSection, () => ReactNode[]> = {
-    bookmarks: () => (browser.bookmarks ?? []).map(b => row(b.url, b.title || b.url, b.url, () => open(b.url))),
+    bookmarks: () => (browser.bookmarks ?? []).slice(0, 10).map(b => row(b.url, b.title || b.url, b.url, () => open(b.url))),
     history: () => (browser.history ?? []).slice(0, 10).map(v => row(v.url, v.title || v.url, v.url, () => open(v.url))),
     downloads: () => (browser.downloads ?? []).slice(0, 5).map(d => row(d.id, d.name, dlStateLabel(d),
       () => d.state === 'complete' && d.hasPath ? bridge.dispatch({type: 'openDownload', id: d.id}) : openAll('downloads'))),

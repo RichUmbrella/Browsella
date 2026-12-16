@@ -70,7 +70,8 @@ export function createMockBridge(): BrowserBridge {
       // ?ask=external: that card, for tests.
       : askParam === 'external' ? {id: 1, type: 'external', site: 'fieldnotes.example', scheme: 'mailto', app: 'Mail'}
       : askParam === 'savepassword' ? {id: 1, type: 'savePassword', site: 'accounts.a-rather-long-name.fieldnotes.example', username: 'a.very.long.username.indeed@fieldnotes.example', stored: 'keyring'}
-      : askParam === 'signin' ? {id: 1, type: 'signIn', site: 'intranet.example', realm: 'Staff area', proxy: false} : undefined,
+      : askParam === 'signin' ? {id: 1, type: 'signIn', site: 'intranet.example', realm: 'Staff area', proxy: false}
+      : askParam === 'crashed' ? {id: 1, type: 'crashed'} : undefined,
     // ?ask=permission: a camera request waiting in the toolbar.
     permission: askParam === 'permission' ? {id: 'p1', origin: 'https://one.example', kind: 'camera'} : null,
   });
