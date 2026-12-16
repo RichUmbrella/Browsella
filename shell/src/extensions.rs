@@ -152,7 +152,7 @@ pub fn start_webstore_install(
         let temporary = transfer.join(format!("{id}.crx"));
         let headers_tmp = transfer.join(format!("{id}.headers"));
         let _cleanup = TransferDir(transfer.clone());
-        let Ok(mut child) = std::process::Command::new("curl")
+        let Ok(mut child) = crate::command("curl")
             .arg("-fsSL").arg("--max-time").arg("120")
             .arg("-D").arg(&headers_tmp)
             .arg("-o").arg(&temporary)

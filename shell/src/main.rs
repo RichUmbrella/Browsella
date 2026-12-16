@@ -719,7 +719,7 @@ fn app_leaves_scope(scope: &str, from: &str, to: &str, gesture: bool, redirect: 
 fn open_in_browser(url: &str) -> bool {
     let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
         .or_else(|| std::env::current_exe().ok()) else { return false };
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = crate::command(exe);
     cmd.arg("--ozone-platform=x11").arg(url)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     spawn_detached(&mut cmd)
@@ -3404,7 +3404,7 @@ impl Shell {
                 let exe = std::env::var_os("APPIMAGE").map(PathBuf::from)
                     .filter(|path| path.is_absolute() && path.is_file())
                     .or_else(|| std::env::current_exe().ok())?;
-                let mut cmd = std::process::Command::new(exe);
+                let mut cmd = crate::command(exe);
                 cmd.arg("--ozone-platform=x11");
                 cmd.arg(format!("--browsella-relaunch-wait={}", std::process::id()));
                 for arg in std::env::args().skip(1) {
@@ -3417,14 +3417,14 @@ impl Shell {
                 cmd.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null());
-                if own_fds_only(&mut cmd).spawn().is_err() { leave::stay(); return None; }
+                if cmd.spawn().is_err() { leave::stay(); return None; }
                 post_task(ThreadId::UI, Some(&mut PerformWindowAction::new(self.window.clone(), WindowAction::Close)));
                 return Some(r#"{"ok":true}"#.into());
             }
             Command::OpenExtensionsDir => {
                 let dir = self.extensions_dir.as_ref()?;
                 let _ = std::fs::create_dir_all(dir);
-                if !spawn_detached(std::process::Command::new("xdg-open").arg(dir)) { return None; }
+                if !spawn_detached(crate::command("xdg-open").arg(dir)) { return None; }
             }
             Command::PinExtension { dir, pinned } => {
                 let target = dir.trim().to_owned();
@@ -3540,7 +3540,7 @@ impl Shell {
             Command::RemoveWebApp { slug } => { self.remove_web_app(&slug)?; }
             Command::NewPrivateWindow => {
                 let exe = std::env::current_exe().ok()?;
-                let mut cmd = std::process::Command::new(exe);
+                let mut cmd = crate::command(exe);
                 cmd.arg("--ozone-platform=x11").arg("--incognito");
                 if self.style == RuntimeStyle::CHROME { cmd.arg("--browsella-style=chrome"); }
                 if !self.frameless { cmd.arg("--browsella-decorated"); }
@@ -3872,6 +3872,13 @@ pub(crate) fn own_fds_only(cmd: &mut std::process::Command) -> &mut std::process
     unsafe { cmd.pre_exec(|| { close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC); Ok(()) }) }
 }
 
+/// Every program Browsella starts goes through here, so none gets Chromium's files.
+pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    own_fds_only(&mut cmd);
+    cmd
+}
+
 pub(crate) fn spawn_detached(cmd: &mut std::process::Command) -> bool {
     match own_fds_only(cmd).spawn() {
         Ok(mut child) => {
@@ -3913,7 +3920,7 @@ fn stop_helpers() {
 fn stop_processes(pids: &[i32], grace: std::time::Duration) {
     let alive = |pid: &i32| std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')));
-    let signal = |sig: &str, pid: &i32| { let _ = std::process::Command::new("kill").args([sig, &pid.to_string()])
+    let signal = |sig: &str, pid: &i32| { let _ = crate::command("kill").args([sig, &pid.to_string()])
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); };
     pids.iter().filter(|p| alive(p)).for_each(|p| signal("-TERM", p));
     let deadline = std::time::Instant::now() + grace;

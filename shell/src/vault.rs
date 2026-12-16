@@ -106,8 +106,20 @@ fn finish(mut child: std::process::Child, wait: std::time::Duration) -> Option<s
     }
 }
 
+/// secret-tool can wait minutes for a keyring prompt: it must not outlive Browsella (seen left behind).
+fn keyring_command() -> Command {
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" { fn prctl(option: i32, ...) -> i32; } // as in file_picker.rs (kdialog does the same)
+    const PR_SET_PDEATHSIG: i32 = 1;
+    let mut cmd = crate::command("secret-tool");
+    // Safety: one async-signal-safe system call. The spawning thread waits for the child in `finish`,
+    // so its exit (which sends the signal) means Browsella is going.
+    unsafe { cmd.pre_exec(|| { prctl(PR_SET_PDEATHSIG, 15usize); Ok(()) }); }
+    cmd
+}
+
 fn keyring_lookup(id: &str) -> Option<Vec<u8>> {
-    let child = super::own_fds_only(&mut Command::new("secret-tool")).args(["lookup", "application", "browsella", "vault", id])
+    let child = keyring_command().args(["lookup", "application", "browsella", "vault", id])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let output = finish(child, KEYRING_WAIT)?;
     if !output.status.success() { return None; }
@@ -117,7 +129,7 @@ fn keyring_lookup(id: &str) -> Option<Vec<u8>> {
 }
 
 fn keyring_store(id: &str, raw: &[u8]) -> bool {
-    let Ok(mut child) = super::own_fds_only(&mut Command::new("secret-tool")).args(["store", "--label=Browsella saved passwords", "application", "browsella", "vault", id])
+    let Ok(mut child) = keyring_command().args(["store", "--label=Browsella saved passwords", "application", "browsella", "vault", id])
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     let written = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(hex.as_bytes()).is_ok());

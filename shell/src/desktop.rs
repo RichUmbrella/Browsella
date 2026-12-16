@@ -36,15 +36,15 @@ pub(super) fn web_app_slug(url: &str) -> String {
 /// without a re-login. All best-effort, detached.
 pub(super) fn refresh_desktop_databases(data_home: &PathBuf) {
     let apps_dir = data_home.join("applications");
-    let mut cmd = std::process::Command::new("update-desktop-database");
+    let mut cmd = crate::command("update-desktop-database");
     cmd.arg(&apps_dir).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     spawn_detached(&mut cmd);
     for tool in ["kbuildsycoca6", "kbuildsycoca5"] {
-        let mut cmd = std::process::Command::new(tool);
+        let mut cmd = crate::command(tool);
         cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         if spawn_detached(&mut cmd) { break; }
     }
-    let mut cmd = std::process::Command::new("gtk-update-icon-cache");
+    let mut cmd = crate::command("gtk-update-icon-cache");
     cmd.args(["-f", "-t"]).arg(data_home.join("icons/hicolor"))
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     spawn_detached(&mut cmd);
@@ -54,7 +54,7 @@ pub(super) fn desktop_command(tool: &str, args: &[&str]) -> Option<String> {
     let executable = if tool == "browsella-kde" {
         std::env::current_exe().ok()?.parent()?.join(tool)
     } else { PathBuf::from(tool) };
-    let out = std::process::Command::new(executable).args(args).env("LC_MESSAGES", "C")
+    let out = crate::command(executable).args(args).env("LC_MESSAGES", "C")
         .stdin(std::process::Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
@@ -204,7 +204,7 @@ pub(super) fn user_data_home() -> Option<PathBuf> {
 pub(super) fn raster_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     use std::io::Write;
     if bytes.starts_with(b"\x89PNG") { return Some(bytes.to_vec()); }
-    let mut child = std::process::Command::new("python3")
+    let mut child = crate::command("python3")
         .args(["-c", "import sys;from PIL import Image;import io;Image.MAX_IMAGE_PIXELS=16777216;im=Image.open(io.BytesIO(sys.stdin.buffer.read()));im.convert('RGBA').save(sys.stdout.buffer,'PNG')"])
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .spawn().ok()?;
@@ -218,7 +218,7 @@ pub(super) fn raster_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
 pub(super) fn fetch_icon_bytes(url: &str) -> Option<Vec<u8>> {
     if !url.starts_with("https://") && !url.starts_with("http://") { return None; }
     if url::Url::parse(url).ok().is_none_or(|u| u.host().is_none_or(|h| is_local_host(&h))) { return None; }
-    let out = std::process::Command::new("curl")
+    let out = crate::command("curl")
         .args(["-fsSL", "--max-time", "6", "--max-filesize", "4000000", "--max-redirs", "4", "--proto", "=http,https", "--", url])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .output().ok()?;
@@ -415,7 +415,7 @@ impl Shell {
         // The AppImage itself when running from one (not its mount copy).
         let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
             .or_else(|| std::env::current_exe().ok()) else { return false };
-        let mut cmd = std::process::Command::new(exe);
+        let mut cmd = crate::command(exe);
         cmd.arg("--ozone-platform=x11")
             .arg(format!("--browsella-app-id={slug}"))
             .arg(format!("--browsella-app-url={url}"))

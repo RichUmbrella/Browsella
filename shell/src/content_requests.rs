@@ -692,7 +692,7 @@ pub fn open_download(id: u32, reveal_dir: bool) -> Option<()> {
     if !path.exists() { return None; }
     // A program, script or launcher would run, not open: show it in its folder instead.
     let target = if reveal_dir || runs_when_opened(&path) { path.parent()?.to_path_buf() } else { path };
-    super::spawn_detached(std::process::Command::new("xdg-open").arg(&target)).then_some(())
+    super::spawn_detached(crate::command("xdg-open").arg(&target)).then_some(())
 }
 
 fn runs_when_opened(path: &std::path::Path) -> bool {
@@ -771,7 +771,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 fn openssl(args: &[std::ffi::OsString]) -> Option<std::process::Output> {
-    std::process::Command::new("openssl").args(args).stdin(std::process::Stdio::null()).output().ok()
+    crate::command("openssl").args(args).stdin(std::process::Stdio::null()).output().ok()
 }
 
 fn extension_id_from_crx_id(crx_id: &[u8]) -> Option<String> {
@@ -865,7 +865,7 @@ pub fn unpack_crx(crx_path: &std::path::Path, ext_dir: &std::path::Path) -> Opti
     std::fs::create_dir_all(&dest).ok()?;
     let zip_path = crx_path.with_extension("zip");
     std::fs::write(&zip_path, &bytes[zip_start..]).ok()?;
-    let status = std::process::Command::new("unzip")
+    let status = crate::command("unzip")
         .arg("-q").arg("-o").arg(&zip_path).arg("-d").arg(&dest)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1244,7 +1244,7 @@ wrap_load_handler! {
                 if cached.is_none() && super::favicon_for(tab).is_none() {
                     std::thread::spawn(move || {
                         let url = format!("{origin}/favicon.ico");
-                        let Ok(output) = std::process::Command::new("curl")
+                        let Ok(output) = crate::command("curl")
                             .args(["-fsSL", "--max-time", "5", "--max-filesize", "65536", "--proto", "=http,https", "--max-redirs", "3", "-A", "Mozilla/5.0 (X11; Linux x86_64) Browsella", &url])
                             .output() else { return };
                         if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > 65536 { return; }

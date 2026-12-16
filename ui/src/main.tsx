@@ -388,8 +388,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   }, [browser.zoomPercent]);
   const lastFillRef = useRef(35);
   // Two-step confirm for destructive actions (clears): first click arms the
-  // button ("Sure?") for 3s, second click runs it.
-  function confirmAction(key: string, label: string, action: () => void, confirmLabel = 'Sure?') {
+  // button ("Click again") for 3s, second click runs it.
+  function confirmAction(key: string, label: string, action: () => void, confirmLabel = 'Click again') {
     const armed = confirming === key;
     return {
       children: armed ? confirmLabel : label,
@@ -613,10 +613,15 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     const observer = new ResizeObserver(fit);
     document.querySelectorAll('.chrome, .workspace, .sidebar, .omnibox-suggestions, .tab-menu, .find-bar')
       .forEach(node => observer.observe(node));
-    // Re-query targets as conditional panels/sidebar contents mount/unmount.
-    const mutation = new MutationObserver(fit);
+    const targets = '.chrome, .workspace, .sidebar, .omnibox-suggestions, .tab-menu, .find-bar';
+    // Panels mount and unmount: watch the new ones, at most once a frame (typing and tab titles change the DOM constantly).
+    let queued = 0;
+    const mutation = new MutationObserver(() => {
+      if (queued) return;
+      queued = requestAnimationFrame(() => { queued = 0; document.querySelectorAll(targets).forEach(node => observer.observe(node)); fit(); });
+    });
     mutation.observe(root, {childList: true, subtree: true});
-    return () => { live = false; observer.disconnect(); mutation.disconnect(); };
+    return () => { live = false; cancelAnimationFrame(queued); observer.disconnect(); mutation.disconnect(); };
   }, [settings, fullPage, setupOpen, zen, native, isSurface, bridge, omniOpen,
     sidebar, sidebarMounted, sidebarClosing, sidebarRail, sidebarRight, layout, browser.tabs, browser.activeId]);
 
@@ -723,9 +728,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       if (card) { observer.observe(card); report(); }
     };
     attach();
-    const mutations = new MutationObserver(attach);
+    let queued = 0;
+    const mutations = new MutationObserver(() => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; attach(); }); });
     mutations.observe(document.body, {childList: true, subtree: true});
-    return () => { observer.disconnect(); mutations.disconnect(); };
+    return () => { cancelAnimationFrame(queued); observer.disconnect(); mutations.disconnect(); };
   }, [isSurface, native, bridge, popoverKind]);
 
   // The header view follows kinds that the popover view switches on its own.
@@ -3005,7 +3011,7 @@ function WorkspaceMenu({spaces, current, tabs, bridge, close}: {spaces: readonly
     {/* Two clicks, like the other removals: the first only asks. */}
     {current !== 0 && <button type="button" role="menuitem" className={armed ? 'armed' : undefined}
       onClick={() => { if (!armed) { setArmed(true); return; } bridge.dispatch({type: 'deleteWorkspace', id: current}); close(); }}>
-      <X size={14} aria-hidden="true" /> {armed ? 'Sure? Click again to remove' : 'Remove (tabs move to Main)'}
+      <X size={14} aria-hidden="true" /> {armed ? 'Click again to remove' : 'Remove (tabs move to Main)'}
     </button>}
   </>;
 }

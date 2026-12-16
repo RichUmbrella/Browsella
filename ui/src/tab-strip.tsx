@@ -98,6 +98,9 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
         data-drop={dropTab === tab.id ? 'true' : undefined}
         draggable={native && allTabs.length > 1}
         onPointerEnter={event => onPreview?.(tab, event.currentTarget.getBoundingClientRect())}
+        // Keyboard users get the same card (only for focus they can see, not a click).
+        onFocus={event => { if (event.currentTarget.matches(':focus-visible, :has(:focus-visible)')) onPreview?.(tab, event.currentTarget.getBoundingClientRect()); }}
+        onBlur={() => onPreview?.(null)}
         onPointerDown={() => onPreview?.(null)}
         onDragStart={event => { dragTab.current = tab.id; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/x-browsella-tab', String(tab.id)); }}
         onDragEnd={() => { dragTab.current = null; setDropTab(null); }}

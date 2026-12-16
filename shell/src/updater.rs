@@ -11,7 +11,6 @@
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const LATEST: &str = "https://api.github.com/repos/RichUmbrella/Browsella/releases/latest";
 const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -64,7 +63,7 @@ fn version(text: &str) -> Option<(u32, u32, u32)> {
 const DOWNLOADS: &str = "https://github.com/RichUmbrella/Browsella/releases/download/";
 
 fn fetch(url: &str, out: Option<&Path>) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = crate::command("curl");
     cmd.args(["-fsSL", "--proto", "=https", "--retry", "2", "--max-time", "900",
         "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: Browsella-updater"]);
     if let Some(path) = out { cmd.arg("-o").arg(path); }
@@ -140,7 +139,7 @@ fn install_codec_dir(image: &Path, dir: &Path, ver: &str) -> Result<PathBuf, Str
     let staging = dir.join(format!(".Browsella-{ver}-codecs.part"));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    let done = Command::new(image).arg("--appimage-extract").current_dir(&staging)
+    let done = crate::command(image).arg("--appimage-extract").current_dir(&staging)
         .stdout(std::process::Stdio::null()).status().map_err(|e| e.to_string())?;
     let root = staging.join("squashfs-root");
     let new_runtime = root.join("opt/browsella");
@@ -185,7 +184,7 @@ fn repoint_launchers(old: &Path, new: &Path) {
             if std::fs::write(&tmp, text.replace(&old, &new)).is_ok() { let _ = std::fs::rename(&tmp, &path); }
         }
     }
-    let _ = Command::new("update-desktop-database").arg(&apps).status();
+    let _ = crate::command("update-desktop-database").arg(&apps).status();
 }
 
 #[cfg(test)]

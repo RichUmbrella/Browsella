@@ -48,6 +48,14 @@ const THEME_PREVIEW: Record<string, [string, string, string]> = {
   gray: ['#eef1f4', '#e6eaee', '#24414f'],
 };
 
+
+/** Dark or white ink, whichever has more contrast (WCAG) on this #rrggbb colour. */
+export const inkOn = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map(at => { const c = parseInt(hex.slice(at, at + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  // White gives 1.05 / (lum + .05); the dark ink (#0a0d16, luminance ≈ .004) gives (lum + .05) / .054.
+  return 1.05 / (lum + 0.05) > (lum + 0.05) / 0.054 ? '#fff' : '#0a0d16';
+};
 export function ThemePanel({theme, accent, onTheme, onAccent}: {
   theme: string; accent: string;
   onTheme: (id: string) => void;
@@ -76,7 +84,7 @@ export function ThemePanel({theme, accent, onTheme, onAccent}: {
           style={{background: swatch.colour}} aria-label={swatch.label} title={swatch.label}
           aria-pressed={accent.toLowerCase() === swatch.colour.toLowerCase()}
           onClick={() => onAccent(accent.toLowerCase() === swatch.colour.toLowerCase() ? '' : swatch.colour)}>
-          {accent.toLowerCase() === swatch.colour.toLowerCase() && <Check size={13} aria-hidden="true" style={{margin: 'auto', color: '#fff'}} />}
+          {accent.toLowerCase() === swatch.colour.toLowerCase() && <Check size={13} aria-hidden="true" style={{margin: 'auto', color: inkOn(swatch.colour)}} />}
         </button>)}
         <ColourField label="Custom accent colour" value={accent || '#8fb8ff'} onChange={onAccent} />
         <Button size="sm" disabled={!accent} onClick={() => onAccent('')}>Theme default</Button>
@@ -126,7 +134,7 @@ export function GlassPanel({appearance, onChange, reduced}: {
       isDefault={glass[spec.id] === DEFAULT_GLASS[spec.id]}
       onChange={next => set(spec.id, next)}
       onReset={() => set(spec.id, DEFAULT_GLASS[spec.id])} />)}
-    <p className="settings-note">CEF windowed views cannot show true per-pixel backdrop blur everywhere; these controls shape the layered gradients, translucency, rims, highlights and shadows that are technically achievable, and blur applies where a surface sits over the start page or a background.</p>
+    <p className="settings-note">These settings shape how see-through, shiny and deep the glass looks. The page behind only blurs where glass sits over the start page or a background picture.</p>
   </>;
 }
 

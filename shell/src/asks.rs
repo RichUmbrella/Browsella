@@ -79,7 +79,7 @@ wrap_task! {
                 // Closed by navigation, typing or another card: the page may offer again.
                 (Reply::FillPassword(..), None) => {}
                 // `external_scheme` made sure it starts with a plain scheme, so it can't be read as an option.
-                (Reply::External(url), Some(_)) => { super::spawn_detached(std::process::Command::new("xdg-open").arg(url)); }
+                (Reply::External(url), Some(_)) => { super::spawn_detached(crate::command("xdg-open").arg(url)); }
                 (Reply::External(_), None) => {}
                 (Reply::Permission(page, id), Some(a)) => { super::content_requests::resolve_permission(page, id, a.item == 1); }
                 (Reply::Permission(page, _), None) => super::content_requests::dismiss(page.identifier()),

@@ -3,7 +3,7 @@
 //! through the desktop portal, whose Wayland window can't belong to our X11 one,
 //! so a click on Browsella buried it. Without kdialog, Chromium's way stays.
 use cef::*;
-use std::{os::unix::process::{CommandExt, ExitStatusExt}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex};
+use std::{os::unix::process::{CommandExt, ExitStatusExt}, path::{Path, PathBuf}, process::Stdio, sync::Mutex};
 
 /// The picker's size in scaled pixels, shrunk to fit a smaller window.
 const DIALOG: (f64, f64) = (880.0, 600.0);
@@ -40,7 +40,7 @@ fn start_path(default: &str, save: bool, downloads: Option<PathBuf>) -> PathBuf 
     if default.is_absolute() { return default.into(); }
     let last = if save { LAST_SAVE_DIR.lock().ok().and_then(|dir| dir.clone()).or(downloads.filter(|dir| dir.is_dir())) } else { None };
     let dir = last.or_else(|| {
-        let out = Command::new("xdg-user-dir").arg("DOWNLOAD").output().ok()?;
+        let out = crate::command("xdg-user-dir").arg("DOWNLOAD").output().ok()?;
         Some(PathBuf::from(String::from_utf8(out.stdout).ok()?.trim())).filter(|dir| dir.is_dir())
     }).or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| "/".into());
     dir.join(default)
@@ -65,8 +65,7 @@ wrap_dialog_handler! {
             let title = title.map(|title| title.to_string()).filter(|title| !title.is_empty())
                 .unwrap_or_else(|| if save { "Save file" } else if mode == FileDialogMode::OPEN_FOLDER { "Choose folder" } else { "Open file" }.into());
             let extensions: Vec<String> = accept_extensions.map(std::mem::take).into_iter().flatten().collect();
-            let mut kdialog = Command::new("kdialog");
-            super::own_fds_only(&mut kdialog);
+            let mut kdialog = crate::command("kdialog");
             // xcb: only an X11 window can be attached to ours.
             kdialog.env("QT_QPA_PLATFORM", "xcb").stdin(Stdio::null()).stderr(Stdio::null())
                 .arg(format!("--attach={window}")).arg(format!("--title={title}")).arg("--icon=browsella");

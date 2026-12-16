@@ -5,6 +5,10 @@ use std::{cell::OnceCell, fs, path::PathBuf, sync::{Arc, Mutex, OnceLock, atomic
 
 const NO_COSMETIC: &str = "browsella-no-cosmetic-filtering";
 const ALLOWED_SWITCH: &str = "browsella-blocking-allowed";
+/// The user's own filters, handed to page processes at launch (they cannot read the profile).
+const CUSTOM_SWITCH: &str = "browsella-custom-filters";
+/// Linux refuses one argument over 128 KiB; longer custom filters stay browser-side only.
+const CUSTOM_SWITCH_MAX: usize = 100 * 1024;
 pub const ALLOWED_MESSAGE: &str = "browsella-blocking-allowed";
 pub const COSMETIC_MESSAGE: &str = "browsella-profile-cosmetic";
 /// The network engine uses the profile's lists (custom filters, updated copies), which renderers can't read.
@@ -31,6 +35,8 @@ thread_local! {
     /// Blocked requests about to be answered with harmless content instead, by request id (IO thread).
     static STAND_INS: std::cell::RefCell<std::collections::BTreeMap<u64, (String, Vec<u8>)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
     static ENGINE: OnceCell<Blocker> = const { OnceCell::new() };
+    /// Renderer: the user's custom filters from the launch switch, beside the bundled lists.
+    static CUSTOM_ENGINE: OnceCell<Option<Blocker>> = const { OnceCell::new() };
     /// The browser's network engine on the IO thread, with the generation it was built for.
     static NETWORK: std::cell::RefCell<Option<(u64, Blocker)>> = const { std::cell::RefCell::new(None) };
     /// The lists' pop-up rules (UI thread), built on the first new window, with their generation.
@@ -155,8 +161,7 @@ fn profile_engine() -> Option<Blocker> {
 }
 
 /// IO thread: notes the profile's site hiding rules for a page or frame about to load.
-// shortcut: keyed by the requested address, so a page reached by a server redirect gets only the
-// bundled rules; the profile's scriptlets and generic rules are not sent.
+/// Also called for each redirect, so the page's final address has its rules.
 fn note_profile_css(url: &str) {
     if !PROFILE_RULES.load(Ordering::Relaxed) || !enabled() || allowed_on(url) || !(url.starts_with("https://") || url.starts_with("http://")) { return; }
     let selectors = with_network(|engine| engine.cosmetic(url).hide_selectors);
@@ -225,6 +230,19 @@ pub fn child_process_launch(command_line: Option<&mut CommandLine>) {
     if !enabled() { command_line.append_switch(Some(&NO_COSMETIC.into())); }
     let sites = allowed_sites().join(",");
     if !sites.is_empty() { command_line.append_switch_with_value(Some(&ALLOWED_SWITCH.into()), Some(&sites.as_str().into())); }
+    // shortcut: like the switch above, a running page process keeps the filters it started with.
+    let custom = custom_filters();
+    if !custom.trim().is_empty() && custom.len() <= CUSTOM_SWITCH_MAX {
+        command_line.append_switch_with_value(Some(&CUSTOM_SWITCH.into()), Some(&custom.as_str().into()));
+    }
+}
+
+/// Renderer: the custom filters' engine, if this process was given any.
+fn with_custom<T>(read: impl FnOnce(&Blocker) -> T) -> Option<T> {
+    CUSTOM_ENGINE.with(|cell| cell.get_or_init(|| {
+        let text = command_line_get_global().map(|line| CefString::from(&line.switch_value(Some(&CUSTOM_SWITCH.into()))).to_string()).unwrap_or_default();
+        (!text.trim().is_empty()).then(|| Blocker::from_list(&text))
+    }).as_ref().map(read))
 }
 
 /// Browser process: running page processes learn a changed allow list (new ones get the switch).
@@ -242,9 +260,10 @@ pub fn announce_allowed(frames: impl Iterator<Item = Frame>) {
 /// context, before any page script. Runs through V8 directly (no `<script>`/`<style>` element),
 /// so the page's CSP and Trusted Types stay intact; constructed stylesheets are not CSP-gated.
 /// Generic rules (`##.ad`) go by the class names and ids the page uses, asked of the engine as they appear.
-// shortcut: renderers are sandboxed and cannot read the profile, so scriptlets and generic rules come
-// from the bundled lists; the profile's site rules arrive by message (`profile_cosmetic`). Procedural
-// (`:has-text`, `:remove()`) filters are not applied.
+// shortcut: renderers are sandboxed and cannot read the profile: they use the bundled lists plus the
+// custom filters from their launch switch; updated list copies' site rules arrive by message
+// (`profile_cosmetic`), their scriptlets and generic rules do not. Procedural (`:has-text`, `:remove()`)
+// filters are not applied.
 pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     let (Some(frame), Some(context)) = (frame, context) else { return };
     let url = CefString::from(&frame.url()).to_string();
@@ -255,7 +274,13 @@ pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
         receive_allowed(&line.map(|line| CefString::from(&line.switch_value(Some(&ALLOWED_SWITCH.into()))).to_string()).unwrap_or_default());
     }
     if allowed_on(&url) { return; }
-    let cosmetic = ENGINE.with(|engine| engine.get_or_init(bundled_engine).cosmetic(&url));
+    let mut cosmetic = ENGINE.with(|engine| engine.get_or_init(bundled_engine).cosmetic(&url));
+    if let Some(custom) = with_custom(|engine| engine.cosmetic(&url)) {
+        cosmetic.hide_selectors.extend(custom.hide_selectors);
+        cosmetic.injected_script.push_str(&custom.injected_script);
+        cosmetic.generichide |= custom.generichide;
+        cosmetic.exceptions.extend(custom.exceptions);
+    }
     let css = serde_json::to_string(&hide_css(&cosmetic.hide_selectors)).unwrap_or_default();
     // uBO scriptlets expect a `scriptletGlobals` object; the function keeps it, `hide` and helpers off `window`.
     let script = format!("(hide)=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet(),g=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s,g]}};a();document.addEventListener('DOMContentLoaded',a);{GENERIC_SCRIPT}}}catch(e){{}}}}",
@@ -290,7 +315,9 @@ wrap_v8_handler! {
                 (0..list.array_length().min(5000)).filter_map(|i| list.value_byindex(i)).filter(|v| v.is_string() != 0)
                     .map(|v| CefString::from(&v.string_value()).to_string()).collect()
             };
-            let selectors = ENGINE.with(|engine| engine.get_or_init(bundled_engine).generic_selectors(&strings(0), &strings(1), &self.exceptions));
+            let (classes, ids) = (strings(0), strings(1));
+            let mut selectors = ENGINE.with(|engine| engine.get_or_init(bundled_engine).generic_selectors(&classes, &ids, &self.exceptions));
+            selectors.extend(with_custom(|engine| engine.generic_selectors(&classes, &ids, &self.exceptions)).unwrap_or_default());
             if let Some(retval) = retval { *retval = v8_value_create_string(Some(&hide_css(&selectors).as_str().into())); }
             1
         }
@@ -399,6 +426,12 @@ wrap_resource_request_handler! {
                 });
             } else { clean(request, verdict); }
             ReturnValue::CONTINUE
+        }
+        fn on_resource_redirect(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>, request: Option<&mut Request>,
+            _response: Option<&mut Response>, new_url: Option<&mut CefString>) {
+            if request.is_some_and(|r| matches!(r.resource_type(), ResourceType::MAIN_FRAME | ResourceType::SUB_FRAME)) {
+                if let Some(url) = new_url { note_profile_css(&url.to_string()); }
+            }
         }
         fn resource_handler(&self, _b: Option<&mut Browser>, _f: Option<&mut Frame>, request: Option<&mut Request>) -> Option<ResourceHandler> {
             let (kind, body) = STAND_INS.with_borrow_mut(|all| all.remove(&request?.identifier()))?;

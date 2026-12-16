@@ -143,14 +143,14 @@ export function LibraryPage({page, browser, bridge, open, copy, confirmAction, a
           </button>
           <span className="page-row-actions bookmark-actions">
             {!query && <>
-              <button type="button" className="dl-copy" aria-label={`Move ${item.title} up`} title="Move up" disabled={at === 0}
+              <button type="button" className="dl-copy" aria-label={`Move ${item.title || item.url} up`} title="Move up" disabled={at === 0}
                 onClick={() => bridge.dispatch({type: 'moveBookmark', url: item.url, by: -1})}><ChevronUp aria-hidden="true" /></button>
-              <button type="button" className="dl-copy" aria-label={`Move ${item.title} down`} title="Move down" disabled={at === list.length - 1}
+              <button type="button" className="dl-copy" aria-label={`Move ${item.title || item.url} down`} title="Move down" disabled={at === list.length - 1}
                 onClick={() => bridge.dispatch({type: 'moveBookmark', url: item.url, by: 1})}><ChevronDown aria-hidden="true" /></button>
             </>}
             <Button size="sm" onClick={() => { setEditingBookmark(item.url); setBookmarkDraft(item.title); setFolderDraft(item.folder ?? ''); }}>Edit</Button>
             <button type="button" className={armedDelete === `bm:${item.url}` ? 'dl-copy armed' : 'dl-copy'}
-              aria-label={armedDelete === `bm:${item.url}` ? `Click again to remove ${item.title}` : `Remove bookmark ${item.title}`}
+              aria-label={armedDelete === `bm:${item.url}` ? `Click again to remove ${item.title || item.url}` : `Remove bookmark ${item.title || item.url}`}
               title={armedDelete === `bm:${item.url}` ? 'Click again to remove' : 'Remove bookmark'}
               onClick={() => armDelete(`bm:${item.url}`, () => bridge.dispatch({type: 'removeBookmark', url: item.url}))}><X aria-hidden="true" /></button>
           </span>
