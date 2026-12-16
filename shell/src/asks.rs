@@ -189,6 +189,12 @@ pub fn sign_in(browser: Option<&mut Browser>, origin: Option<&CefString>, proxy:
 /// A dialog that has to wait for the open one; every waiting callback is still answered exactly once.
 fn wait(tab: i32, page: i32, card: Value, reply: Reply) { WAITING.with_borrow_mut(|queue| queue.push_back((tab, page, card, reply))); }
 
+/// Waits for the open card, unless the same page already waits with a card of this type (it would only repeat).
+fn wait_once(tab: i32, page: i32, card: Value, reply: Reply) {
+    let repeat = WAITING.with_borrow(|queue| queue.iter().any(|w| w.1 == page && w.2["type"] == card["type"]));
+    if repeat { give(reply, None); } else { wait(tab, page, card, reply); }
+}
+
 /// `page` navigated or closed: its waiting dialogs are gone with it.
 fn forget_waiting(page: i32) {
     let gone = WAITING.with_borrow_mut(|queue| {
@@ -217,14 +223,16 @@ pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| 
 /// "Save password for this site?" after a sign-in. Shows the username only, never the password.
 /// `stored`: where a save goes (`vault::Store::label`), so the card doesn't promise more.
 pub fn save_password(tab: i32, site: &str, login: super::session::StoredPassword, stored: &str) {
-    // Only the fill offer gives way to it.
-    if open() || !on_screen(tab) { return; }
-    show(tab, tab, json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored}), None, Reply::SavePassword(login));
+    // Only the fill offer gives way to it; another card goes first.
+    if !on_screen(tab) { return; }
+    let card = json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored});
+    if open() { wait_once(tab, tab, card, Reply::SavePassword(login)); } else { show(tab, tab, card, None, Reply::SavePassword(login)); }
 }
 /// "Sign in to this site?" on a sign-in page with saved logins. Usernames only; the password stays in the vault until a click.
 pub fn fill_password(tab: i32, site: &str, origin: String, usernames: Vec<String>) {
-    if ASK.with_borrow(|slot| slot.is_some()) || !on_screen(tab) { return; }
-    show(tab, tab, json!({"type": "fillPassword", "site": site, "usernames": usernames}), None, Reply::FillPassword(tab, origin, usernames));
+    if quiet() || !on_screen(tab) { return; }
+    let card = json!({"type": "fillPassword", "site": site, "usernames": usernames});
+    if open() { wait_once(tab, tab, card, Reply::FillPassword(tab, origin, usernames)); } else { show(tab, tab, card, None, Reply::FillPassword(tab, origin, usernames)); }
 }
 /// The tab the open fill offer belongs to.
 pub fn filling() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().and_then(|ask| matches!(ask.reply, Reply::FillPassword(..)).then_some(ask.tab))) }
@@ -260,11 +268,11 @@ pub fn open() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !
 /// The open card leaves the keyboard in the page.
 pub fn quiet() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| passive(&ask.reply))) }
 
-/// "Open in Mail?" for a link another program handles. One question at a time: a page can't stack them.
+/// "Open in Mail?" for a link another program handles. Waits for an open card; a page can't stack them.
 pub fn external(browser: &Browser, site: &str, url: String) {
-    if open() { return; }
     let (Some(tab), Some(scheme)) = (owner(browser), super::content_requests::external_scheme(&url).map(str::to_ascii_lowercase)) else { return };
-    show(tab, browser.identifier(), json!({"type": "external", "site": site, "scheme": scheme}), None, Reply::External(url));
+    let card = json!({"type": "external", "site": site, "scheme": scheme});
+    if open() { wait_once(tab, browser.identifier(), card, Reply::External(url)); } else { show(tab, browser.identifier(), card, None, Reply::External(url)); }
 }
 
 /// A permission question as a card. Returns true while its card is the one open.

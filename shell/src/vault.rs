@@ -107,7 +107,7 @@ fn finish(mut child: std::process::Child, wait: std::time::Duration) -> Option<s
 }
 
 fn keyring_lookup(id: &str) -> Option<Vec<u8>> {
-    let child = Command::new("secret-tool").args(["lookup", "application", "browsella", "vault", id])
+    let child = super::own_fds_only(&mut Command::new("secret-tool")).args(["lookup", "application", "browsella", "vault", id])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let output = finish(child, KEYRING_WAIT)?;
     if !output.status.success() { return None; }
@@ -117,7 +117,7 @@ fn keyring_lookup(id: &str) -> Option<Vec<u8>> {
 }
 
 fn keyring_store(id: &str, raw: &[u8]) -> bool {
-    let Ok(mut child) = Command::new("secret-tool").args(["store", "--label=Browsella saved passwords", "application", "browsella", "vault", id])
+    let Ok(mut child) = super::own_fds_only(&mut Command::new("secret-tool")).args(["store", "--label=Browsella saved passwords", "application", "browsella", "vault", id])
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     let written = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(hex.as_bytes()).is_ok());

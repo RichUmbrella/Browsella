@@ -214,7 +214,15 @@ impl Shell {
         if index < self.tab_view_visible.len() { self.tab_view_visible.remove(index); }
         if index < self.tab_rects.len() { self.tab_rects.remove(index); }
         if index < self.tab_bg_colours.len() { self.tab_bg_colours.remove(index); }
-        let browser = view.browser()?;
+        // A view whose browser is already gone: nothing to close, only take it off screen.
+        let Some(browser) = view.browser() else {
+            match tab_overlay {
+                Some(overlay) => overlay.destroy(),
+                None => self.content_panel.remove_child_view(Some(&mut View::from(&view))),
+            }
+            self.settle_after_close(index, None);
+            return Some(());
+        };
         let id = browser.identifier();
         if reader_view::open_tab() == Some(id) { reader_view::close(); }
         super::devtools_dock::tab_closed(id);
@@ -274,9 +282,15 @@ impl Shell {
             self.closing_tabs.push((id, view, tab_overlay));
             if let Some(host) = browser.host() { host.close_browser(1); }
         }
+        self.settle_after_close(index, Some(id));
+        Some(())
+    }
+
+    /// After tab `index` (browser `id`) left the strip: pick the tab that is active now and show it.
+    fn settle_after_close(&mut self, index: usize, id: Option<i32>) {
         // One half of a split closed: the other half is what stays on screen.
-        let partner = if index == self.active { self.split_shown().filter(|p| *p != id) } else { None };
-        if self.split_id == Some(id) || partner.is_some() { self.split_id = None; self.split_left = None; }
+        let partner = if index == self.active { self.split_shown().filter(|p| Some(*p) != id) } else { None };
+        if id.is_some() && self.split_id == id || partner.is_some() { self.split_id = None; self.split_left = None; }
         let space = self.workspace.get();
         if let Some(i) = partner.and_then(|p| self.tab_index(p)) { self.active = i; }
         else if index < self.active { self.active -= 1; }
@@ -291,7 +305,6 @@ impl Shell {
             }
         }
         self.show_active();
-        Some(())
     }
 
     pub(super) fn remember_tab(&mut self, id: i32) {
@@ -378,7 +391,8 @@ impl Shell {
         if let (Some(overlay), Some(cell)) = (self.tab_overlays.get(self.active).and_then(Option::as_ref), self.tab_rects.get(self.active)) {
             if cell.get() >= 0 {
                 let (x, y, width, height) = unpack_rect(cell.get());
-                let x = x + 1 - self.window.size().width;
+                // The window may have changed size since the tab was parked: layout corrects it next.
+                let x = (x + 1 - self.window.size().width).max(0);
                 overlay.set_bounds(Some(&Rect { x, y, width, height }));
                 cell.set(rect_key(x, y, width, height));
             }

@@ -66,6 +66,7 @@ wrap_dialog_handler! {
                 .unwrap_or_else(|| if save { "Save file" } else if mode == FileDialogMode::OPEN_FOLDER { "Choose folder" } else { "Open file" }.into());
             let extensions: Vec<String> = accept_extensions.map(std::mem::take).into_iter().flatten().collect();
             let mut kdialog = Command::new("kdialog");
+            super::own_fds_only(&mut kdialog);
             // xcb: only an X11 window can be attached to ours.
             kdialog.env("QT_QPA_PLATFORM", "xcb").stdin(Stdio::null()).stderr(Stdio::null())
                 .arg(format!("--attach={window}")).arg(format!("--title={title}")).arg("--icon=browsella");

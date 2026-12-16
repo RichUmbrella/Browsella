@@ -41,7 +41,7 @@ pub fn place(page: Option<(i32, Rect)>, raise: bool) {
 
 wrap_task! {
     struct CloseReader;
-    impl Task { fn execute(&self) { close(); } }
+    impl Task { fn execute(&self) { close(); refocus(); } }
 }
 
 pub fn owns(browser: i32) -> bool {
@@ -91,9 +91,12 @@ pub fn set_theme(theme: &str) {
     frame.execute_java_script(Some(&script), None, 0);
 }
 
+/// The reader closed by the user: its page takes the keyboard back.
+fn refocus() { post_delayed_task(ThreadId::UI, Some(&mut super::Refocus::new()), 30); }
+
 pub fn open(browser: &Browser) -> Option<()> {
     // Toggle only for the same tab; a different tab replaces the reader.
-    if open_tab() == Some(browser.identifier()) { close(); return Some(()); }
+    if open_tab() == Some(browser.identifier()) { close(); refocus(); return Some(()); }
     close();
     let frame = browser.main_frame()?;
     let url = CefString::from(&frame.url()).to_string();
@@ -113,8 +116,9 @@ wrap_string_visitor! {
                 Some(active.identifier() == self.tab && url == self.url)
             })).unwrap_or(false);
             if !current { return; }
-            let source = source.to_string();
-            if source.len() > 2 * 1024 * 1024 { return; }
+            let mut source = source.to_string();
+            // Too big to extract: the reader opens anyway and says it could not read the page.
+            if source.len() > 2 * 1024 * 1024 { source.clear(); }
             let Ok(json) = serde_json::to_vec(&serde_json::json!({"html": source})) else { return };
             close();
             READER_TAB.with(|c| c.set(self.tab));

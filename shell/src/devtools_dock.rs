@@ -80,6 +80,7 @@ pub fn toggle(browser: &Browser, at: Option<(i32, i32)>) {
     if inspected() == Some(id) {
         if let Some(at) = at { return inspect(at); }
         close();
+        post_delayed_task(ThreadId::UI, Some(&mut super::Refocus::new()), 30);
         return;
     }
     close();

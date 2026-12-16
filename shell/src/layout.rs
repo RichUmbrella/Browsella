@@ -238,7 +238,7 @@ impl Shell {
         }
         super::devtools_dock::finish(relayout);
         // Over the tabs, under menus.
-        place_popup_cards(&self.window, relayout);
+        place_popup_cards(&self.window, relayout, page_full);
         let page = self.tab_overlays.get(self.active).and_then(Option::as_ref).map(OverlayController::bounds);
         reader_view::place(active_id.filter(|_| !covered).zip(page), relayout);
         if relayout {

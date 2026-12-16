@@ -131,6 +131,8 @@ thread_local! {
 
 pub(crate) enum Pending {
     DesktopLaunch(Vec<String>),
+    /// A page entered or left fullscreen while the shell was busy.
+    PageFullscreen(i32, bool),
     ShowDownloads,
     PopoverLoaded,
     /// The other half of a split view got the keyboard (a click in it).
@@ -348,15 +350,19 @@ fn open_popup_card(window: &Window, popup: BrowserView, opener: i32, width: i32,
     let Some(page) = window.add_overlay_view(Some(&mut View::from(&popup)), DockingMode::CUSTOM, 1) else { overlay.destroy(); return None };
     let url = popup.browser().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
     POPUP_ADDRESSES.with_borrow_mut(|all| all.push(PopupAddress { popup: popup.clone(), bar, overlay, page: Some(page), opener, width, height, scale, url, shown: (-1).into(), ending: false.into(), under: Default::default(), rect: Default::default(), photo: Default::default() }));
-    place_popup_cards(window, false);
+    place_popup_cards(window, false, peek(|slot| slot.as_ref().is_some_and(|shell| shell.page_fullscreen.get().is_some())));
     popup.request_focus();
     Some(())
 }
 
-/// Centres each pop-up card in the page area; only those of tabs on screen are shown.
-/// `raise` re-shows them over tabs a relayout re-showed (which takes focus: only then).
-fn place_popup_cards(window: &Window, raise: bool) {
+/// Centres each pop-up card in the page area; only those of tabs on screen are shown, and none
+/// while a page fills the screen. `raise` re-shows them over tabs a relayout re-showed (which takes focus: only then).
+fn place_popup_cards(window: &Window, raise: bool, fullscreen: bool) {
     let size = window.size();
+    // The page area: beside the sidebar, on whichever side it is.
+    let sidebar = SIDEBAR_WIDTH.load(Ordering::Relaxed).clamp(0, 400).min(size.width / 2);
+    let left = if SIDEBAR_RIGHT.load(Ordering::Relaxed) { 0 } else { sidebar };
+    let area = size.width - sidebar;
     let top = HEADER_HEIGHT.load(Ordering::Relaxed).clamp(0, size.height);
     let active = asks::ACTIVE_TAB.load(Ordering::Relaxed);
     let split = asks::SPLIT_TAB.load(Ordering::Relaxed);
@@ -367,18 +373,18 @@ fn place_popup_cards(window: &Window, raise: bool) {
                 // The first tab's pop-up, a window of its own: keep it over the page like a card, and hide it with its tab.
                 let Some(own) = entry.popup.window() else { continue };
                 let b = own.bounds();
-                let (x, y) = (client.x + (size.width - b.width) / 2, client.y + top + (size.height - top - b.height).max(0) / 2);
+                let (x, y) = (client.x + left + (area - b.width) / 2, client.y + top + (size.height - top - b.height).max(0) / 2);
                 if (b.x, b.y) != (x, y) { own.set_position(Some(&Point { x, y })); }
                 shape_popup_window(&own);
-                let shown = (entry.opener == active || entry.opener == split) as i32;
+                let shown = (!fullscreen && (entry.opener == active || entry.opener == split)) as i32;
                 if entry.shown.replace(shown) != shown { if shown != 0 { own.show(); } else { own.hide(); } }
                 continue;
             };
             // A hairline round the page, as in the pop-up window.
             let (strip, frame) = ((44.0 * entry.scale).round() as i32, 1);
-            let w = (entry.width.max((240.0 * entry.scale) as i32) + 2 * frame).min((size.width - 32).max(1));
+            let w = (entry.width.max((240.0 * entry.scale) as i32) + 2 * frame).min((area - 32).max(1));
             let h = (entry.height + strip + frame).min((size.height - top - 32).max(strip + frame + 1));
-            let (x, y) = ((size.width - w) / 2, top + (size.height - top - h) / 2);
+            let (x, y) = (left + (area - w) / 2, top + (size.height - top - h) / 2);
             if entry.rect.get() != (x, y, w, h) || entry.under.borrow().is_empty() {
                 // Without its shadow first: the screen round it is photographed once that is drawn.
                 entry.rect.set((x, y, w, h));
@@ -390,7 +396,7 @@ fn place_popup_cards(window: &Window, raise: bool) {
                 round_popup_page(entry);
             }
             page.set_bounds(Some(&Rect { x: x + frame, y: y + strip, width: w - 2 * frame, height: h - strip - frame }));
-            let shown = (entry.opener == active || entry.opener == split) as i32;
+            let shown = (!fullscreen && (entry.opener == active || entry.opener == split)) as i32;
             if raise || entry.shown.replace(shown) != shown {
                 entry.overlay.set_visible(shown);
                 page.set_visible(shown);
@@ -404,7 +410,12 @@ fn place_popup_cards(window: &Window, raise: bool) {
 wrap_task! {
     struct OpenWebCard { window: Window, popup: BrowserView }
     impl Task {
-        fn execute(&self) { let _ = open_popup_card(&self.window, self.popup.clone(), asks::ACTIVE_TAB.load(Ordering::Relaxed), 480, 640); }
+        fn execute(&self) {
+            // No card for it: its page would live on unseen.
+            if open_popup_card(&self.window, self.popup.clone(), asks::ACTIVE_TAB.load(Ordering::Relaxed), 480, 640).is_none() {
+                if let Some(host) = self.popup.browser().and_then(|b| b.host()) { host.close_browser(1); }
+            }
+        }
     }
 }
 
@@ -843,6 +854,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 }
             }
         }
+        Pending::PageFullscreen(id, on) => shell.set_page_fullscreen(id, on),
         Pending::CloseTab(id) => {
             if let Some(index) = shell.tab_index(id) {
                 let _ = shell.close_tab(index);
@@ -1539,10 +1551,11 @@ wrap_display_handler! {
         }
         fn on_fullscreen_mode_change(&self, browser: Option<&mut Browser>, fullscreen: i32) {
             let Some(id) = browser.map(|b| b.identifier()) else { return };
-            // Re-entered from our own exit_fullscreen call: state is already set.
-            SHELL.with(|cell| if let Ok(mut slot) = cell.try_borrow_mut() {
-                if let Some(shell) = slot.as_mut() { shell.set_page_fullscreen(id, fullscreen != 0); }
-            });
+            // Busy (or re-entered from our own exit_fullscreen call): applied once free; a repeat changes nothing.
+            match SHELL.with(|cell| cell.try_borrow_mut().map(|mut slot| { if let Some(shell) = slot.as_mut() { shell.set_page_fullscreen(id, fullscreen != 0); } })) {
+                Ok(()) => {}
+                Err(_) => defer(Pending::PageFullscreen(id, fullscreen != 0)),
+            }
         }
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             let (Some(browser), Some(frame), Some(url)) = (browser, frame, url) else { return };
@@ -2673,7 +2686,7 @@ impl Shell {
         let split = self.split_shown().unwrap_or(-1);
         let changed = (asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier())
             | (asks::SPLIT_TAB.swap(split, Ordering::Relaxed) != split);
-        if changed { place_popup_cards(&self.window, false); }
+        if changed { place_popup_cards(&self.window, false, self.page_fullscreen.get().is_some()); }
         let covered = asks::filling().is_some() && HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height;
         if covered || asks::tab().is_some_and(|tab| !asks::on_screen(tab)) { let _ = self.set_popover(None); }
         if changed { asks::tab_shown(); }
@@ -3401,10 +3414,10 @@ impl Shell {
                         cmd.arg(arg);
                     }
                 }
-                if cmd.stdin(std::process::Stdio::null())
+                cmd.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn().is_err() { leave::stay(); return None; }
+                    .stderr(std::process::Stdio::null());
+                if own_fds_only(&mut cmd).spawn().is_err() { leave::stay(); return None; }
                 post_task(ThreadId::UI, Some(&mut PerformWindowAction::new(self.window.clone(), WindowAction::Close)));
                 return Some(r#"{"ok":true}"#.into());
             }
@@ -3685,7 +3698,8 @@ impl Shell {
         }
         let maximized = self.window.is_maximized() != 0;
         let size = self.window.size();
-        let (width, height) = if maximized {
+        // Maximized or fullscreen: keep the last normal size, not the screen's.
+        let (width, height) = if maximized || self.window.is_fullscreen() != 0 {
             self.saved_session.as_ref().map_or((1080, 720), |s| (s.width, s.height))
         } else { (size.width, size.height) };
         // Saved tab urls for opt-in session restore (web tabs only).
@@ -3847,8 +3861,19 @@ fn private_temp_dir(tag: &str) -> Option<PathBuf> {
     None
 }
 
+/// Chromium's sockets and files (its DevTools port, for one) are not handed to a program we start:
+/// a child that outlives us would keep them open. They close when it starts (close-on-exec), so a
+/// failed start is still reported.
+pub(crate) fn own_fds_only(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" { fn close_range(first: u32, last: u32, flags: i32) -> i32; }
+    const CLOSE_RANGE_CLOEXEC: i32 = 4;
+    // Safety: close_range is a single async-signal-safe system call; failing (old kernel) changes nothing.
+    unsafe { cmd.pre_exec(|| { close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC); Ok(()) }) }
+}
+
 pub(crate) fn spawn_detached(cmd: &mut std::process::Command) -> bool {
-    match cmd.spawn() {
+    match own_fds_only(cmd).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || { let _ = child.wait(); });
             true
@@ -4938,6 +4963,19 @@ fn sweep_private_profiles(root: &std::path::Path, alive: impl Fn(u32) -> bool) -
 #[cfg(test)]
 mod import_decrypt_tests {
     use super::*;
+
+    #[test]
+    fn started_programs_get_none_of_our_files() {
+        unsafe extern "C" { fn dup(fd: i32) -> i32; }
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open("/proc/self/exe").unwrap();
+        let open = unsafe { dup(file.as_raw_fd()) }; // dup drops close-on-exec, as Chromium's sockets lack it
+        let sees = |cmd: &mut std::process::Command| String::from_utf8(cmd.args(["-c", "ls /proc/self/fd"]).output().unwrap().stdout).unwrap()
+            .split_whitespace().any(|fd| fd == open.to_string());
+        assert!(sees(&mut std::process::Command::new("sh")));
+        assert!(!sees(own_fds_only(&mut std::process::Command::new("sh"))));
+        assert!(own_fds_only(&mut std::process::Command::new("/nonexistent-program")).spawn().is_err());
+    }
 
     #[test]
     fn popup_address_keeps_the_end_of_the_host() {
