@@ -355,36 +355,10 @@ impl Shell {
         Some(())
     }
 
-    /// A card's first frames are blank (its page's root colour): keep it under the page
-    /// until the card page has drawn three frames (two left one blank frame now and then), as extension pop-ups wait. Only with no other
-    /// layer over the tabs, which raising them would bury.
-    pub(super) fn cover_popover_until_painted(&self) {
-        // Not suggestions: raising the tabs took the keyboard from the address bar for good
-        // (2026-12-14). Their blank frames keep the card's colour instead.
-        let others = self.popover_kind.as_deref() == Some("suggestions") || self.ext_popup.is_some() || reader_view::open_tab().is_some() || POPUP_ADDRESSES.with_borrow(|all| !all.is_empty());
-        let Some(frame) = self.popover.as_ref().and_then(|view| view.browser()).and_then(|b| b.main_frame()).filter(|_| !others) else { return self.popover_covered.set(false) };
-        self.popover_covered.set(true);
-        self.raise_tabs();
-        let generation = self.popover_gen.get();
-        let script = format!("requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>window.cefQuery({{request:'{{\"type\":\"popoverPainted\",\"generation\":{generation}}}',onSuccess(){{}},onFailure(){{}}}}))));"); // a query without callbacks is never sent
-        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
-        // shortcut: a fixed fallback in case the page never answers (renderer busy); 150 ms is ~9 frames.
-        post_delayed_task(ThreadId::UI, Some(&mut RevealPopover::new(generation)), 150);
-    }
-
-    pub(super) fn reveal_popover(&self, generation: u64) {
-        if generation != self.popover_gen.get() || !self.popover_shown.get() { return; }
-        self.popover_covered.set(false);
-        let (was_active, in_page) = (self.window.is_active() != 0, self.tab_focused());
-        if let Some(overlay) = &self.popover_overlay { overlay.set_visible(1); }
-        // Re-showing took the keyboard, as at show.
-        if self.popover_quiet.get() && was_active { self.give_keyboard(!in_page); }
-    }
-
     /// Puts the open extension pop-up's own menu or dialog above it again; false when it has none.
     pub(super) fn raise_ext_card(&self) -> bool {
         if !ext_asks(&self.popover_kind) { return false; }
-        if self.popover_shown.get() && !self.popover_covered.get() { if let Some(card) = &self.popover_overlay { card.set_visible(1); } }
+        if self.popover_shown.get() { if let Some(card) = &self.popover_overlay { card.set_visible(1); } }
         true
     }
 

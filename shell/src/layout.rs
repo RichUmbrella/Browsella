@@ -7,6 +7,7 @@ use super::*;
 // A DevTools clip can temporarily resize the live CEF surface. Concurrent
 // clips may restore each other's tiny bounds. Capture the unmodified chrome
 // viewport once and crop locally. Only corner pixels may enter a web page.
+#[derive(Clone)]
 pub(super) struct CornerCapture {
     pub(super) tab: i32,
     pub(super) rect: i64,
@@ -67,6 +68,62 @@ pub(super) fn bitmap_data(pixels: &[u8], w: i32, h: i32, fast: bool) -> Option<S
     let mut bytes = vec![0; png.size()];
     if png.data(Some(&mut bytes), 0) != bytes.len() { return None; }
     Some(CefString::from(&base64_encode(Some(&bytes))).to_string())
+}
+
+/// Cuts the wanted page-corner patches out of a whole-chrome JPEG capture, as base64 PNGs.
+/// Runs off the UI thread: decoding the full-window capture took ~65 ms there on every relayout.
+fn corner_crops(job: &CornerCapture, data: &str) -> Option<Vec<(usize, String)>> {
+    let jpeg = base64_decode(Some(&data.into()))?;
+    let mut bytes = vec![0; jpeg.size()];
+    if jpeg.data(Some(&mut bytes), 0) != bytes.len() { return None; }
+    let image = image_create()?;
+    if image.add_jpeg(1.0, Some(&bytes)) == 0 { return None; }
+    let (mut width, mut height) = (0, 0);
+    let bitmap = image.as_bitmap(1.0, ColorType::RGBA_8888, AlphaType::OPAQUE, Some(&mut width), Some(&mut height))?;
+    let (ww, wh) = job.window;
+    if ww <= 0 || wh <= 0 || width <= 0 || height <= 0 { return None; }
+    let (x, y, w, h) = unpack_rect(job.rect);
+    let r = PAGE_CORNER_RADIUS;
+    if w < r || h < r || x+w > ww || y+h > wh { return None; }
+    let scale = width as f64 / ww as f64;
+    if (scale * wh as f64 - height as f64).abs() > 3.0 { return None; }
+    let size = (r as f64 * scale).round() as i32;
+    if !(1..=256).contains(&size) || size > width.min(height) { return None; }
+    let mut crops = Vec::new();
+    for (n, (sx, sy)) in [(x,y), (x+w-r,y), (x,y+h-r), (x+w-r,y+h-r)].into_iter().enumerate() {
+        if !job.wanted[n] { continue; }
+        let left = ((sx as f64 * scale).round() as i32).min(width-size);
+        let top = ((sy as f64 * scale).round() as i32).min(height-size);
+        let mut buffer = vec![0; size as usize * 4];
+        let mut pixels = vec![0; (size * size * 4) as usize];
+        for (row, line) in pixels.chunks_exact_mut(size as usize * 4).enumerate() {
+            let offset = ((top as usize + row) * width as usize + left as usize) * 4;
+            if bitmap.data(Some(&mut buffer), offset) != line.len() { return None; }
+            line.copy_from_slice(&buffer);
+        }
+        crops.push((n, bitmap_png(&pixels, size, size)?));
+    }
+    Some(crops)
+}
+
+wrap_task! {
+    pub(super) struct DecodeCorners { job: CornerCapture, data: String }
+    impl Task {
+        fn execute(&self) {
+            let Some(crops) = corner_crops(&self.job, &self.data) else { return };
+            post_task(ThreadId::UI, Some(&mut PaintCorners::new(self.job.clone(), crops)));
+        }
+    }
+}
+
+wrap_task! {
+    struct PaintCorners { job: CornerCapture, crops: Vec<(usize, String)> }
+    impl Task {
+        fn execute(&self) {
+            if !current_corners(self.job.tab, self.job.generation) { return; }
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() { shell.paint_corners(&self.job, &self.crops); } });
+        }
+    }
 }
 
 impl Shell {
@@ -242,7 +299,7 @@ impl Shell {
         let page = self.tab_overlays.get(self.active).and_then(Option::as_ref).map(OverlayController::bounds);
         reader_view::place(active_id.filter(|_| !covered).zip(page), relayout);
         if relayout {
-            if self.popover_shown.get() && !self.popover_covered.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
+            if self.popover_shown.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
             if self.ext_shown.get() { if let Some(o) = &self.ext_popup_overlay { o.set_visible(1); } }
             self.raise_ext_card();
             TABS_SHOWN.set(Some(std::time::Instant::now()));
@@ -354,7 +411,8 @@ impl Shell {
         }
     }
 
-    // Use the adjacent colour only while the lossless capture is pending.
+    // Use the adjacent colour only while the capture is pending. JPEG at quality 100: a PNG of the
+    // whole window took Chromium ~110 ms to encode and convert on the UI thread at every tab switch.
     pub(super) fn apply_page_corners(&self, id: i32, generation: u64) {
         let Some(i) = self.tabs.iter().position(|t| t.browser().is_some_and(|b| b.identifier() == id)) else { return round_popup_page_of(id) };
         let Some(frame) = self.tabs[i].browser().and_then(|b| b.main_frame()) else { return };
@@ -384,8 +442,8 @@ impl Shell {
             if observer.is_none() { *observer = host.add_dev_tools_message_observer(Some(&mut SnapObserver::new())); }
         });
         let Some(mut params) = dictionary_value_create() else { return };
-        params.set_string(Some(&"format".into()), Some(&"png".into()));
-        params.set_bool(Some(&"optimizeForSpeed".into()), 1);
+        params.set_string(Some(&"format".into()), Some(&"jpeg".into()));
+        params.set_int(Some(&"quality".into()), 100);
         let message = host.execute_dev_tools_method(0, Some(&"Page.captureScreenshot".into()), Some(&mut params));
         if message != 0 {
             SNAPS.with_borrow_mut(|m| {
@@ -394,39 +452,13 @@ impl Shell {
         }
     }
 
-    pub(super) fn paint_corners(&self, job: CornerCapture, data: &str) -> Option<()> {
+    /// Paints the corner crops `corner_crops` cut, if the tab is still where it was captured.
+    pub(super) fn paint_corners(&self, job: &CornerCapture, crops: &[(usize, String)]) -> Option<()> {
         let i = find_after(&self.tabs, job.tab)?;
         if self.tab_rects.get(i)?.get() != job.rect || self.tab_visible.get(i)?.get() == 0 { return None; }
         let frame = self.tabs[i].browser()?.main_frame()?;
-        let png = base64_decode(Some(&data.into()))?;
-        let mut bytes = vec![0; png.size()];
-        if png.data(Some(&mut bytes), 0) != bytes.len() { return None; }
-        let image = image_create()?;
-        if image.add_png(1.0, Some(&bytes)) == 0 { return None; }
-        let (mut width, mut height) = (0, 0);
-        let bitmap = image.as_bitmap(1.0, ColorType::RGBA_8888, AlphaType::OPAQUE, Some(&mut width), Some(&mut height))?;
-        let (ww, wh) = job.window;
-        if ww <= 0 || wh <= 0 || width <= 0 || height <= 0 { return None; }
-        let (x, y, w, h) = unpack_rect(job.rect);
-        let r = PAGE_CORNER_RADIUS;
-        if w < r || h < r || x+w > ww || y+h > wh { return None; }
-        let scale = width as f64 / ww as f64;
-        if (scale * wh as f64 - height as f64).abs() > 3.0 { return None; }
-        let size = (r as f64 * scale).round() as i32;
-        if !(1..=256).contains(&size) || size > width.min(height) { return None; }
-        for (n, (sx, sy)) in [(x,y), (x+w-r,y), (x,y+h-r), (x+w-r,y+h-r)].into_iter().enumerate() {
-            if !job.wanted[n] { continue; }
-            let left = ((sx as f64 * scale).round() as i32).min(width-size);
-            let top = ((sy as f64 * scale).round() as i32).min(height-size);
-            let mut buffer = vec![0; size as usize * 4];
-            let mut pixels = vec![0; (size * size * 4) as usize];
-            for (row, line) in pixels.chunks_exact_mut(size as usize * 4).enumerate() {
-                let offset = ((top as usize + row) * width as usize + left as usize) * 4;
-                if bitmap.data(Some(&mut buffer), offset) != line.len() { return None; }
-                line.copy_from_slice(&buffer);
-            }
-            let data = bitmap_png(&pixels, size, size)?;
-            let (cx, cy) = [(1, 1), (0, 1), (1, 0), (0, 0)][n.min(3)];
+        for (n, data) in crops {
+            let (cx, cy) = [(1, 1), (0, 1), (1, 0), (0, 0)][(*n).min(3)];
             let script = format!("(()=>{{const h=document.getElementById('__browsella_corners');const d=h&&h.shadowRoot&&h.shadowRoot.children[{n}];if(!d||!d.style.background)return;\
 const b=atob('{data}'),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);\
 createImageBitmap(new Blob([u],{{type:'image/png'}})).then(img=>{{const r={PAGE_CORNER_RADIUS},s=devicePixelRatio,c=document.createElement('canvas');c.width=Math.round(r*s);c.height=Math.round(r*s);\
