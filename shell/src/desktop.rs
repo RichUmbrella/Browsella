@@ -129,6 +129,53 @@ pub(super) fn ensure_browser_entry() -> Option<()> {
     Some(())
 }
 
+/// This process's KWin script: one per process, so a `--browsella-decorated` one keeps its title bars.
+fn kwin_script() -> (String, PathBuf) {
+    let name = format!("browsella-frameless-{}", std::process::id());
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    (name.clone(), dir.join(format!("{name}.js")))
+}
+
+/// Calls a method of KWin's scripting service with string arguments (gdbus, else busctl).
+fn kwin_scripting(method: &str, args: &[&str]) -> bool {
+    let gdbus = crate::command("gdbus").args(["call", "--session", "--dest", "org.kde.KWin", "--object-path", "/Scripting", "--method"])
+        .arg(format!("org.kde.kwin.Scripting.{method}")).args(args.iter().map(|a| format!("'{}'", a.replace('\\', "\\\\").replace('\'', "\\'"))))
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    if gdbus.is_ok_and(|s| s.success()) { return true; }
+    crate::command("busctl").args(["--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", method, &"s".repeat(args.len())]).args(args)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Wayland on Plasma: CEF sets `remove_standard_frame` on Windows only, so Chromium asks KWin to
+/// draw a title bar over Browsella's own on a frameless window. Ask KWin, through a script that
+/// lasts for this desktop session only (nothing is saved), to leave this process's windows bare.
+pub(super) fn hide_kwin_title_bars() {
+    if !(crate::window_shape::wayland() && is_plasma()) { return; }
+    std::thread::spawn(|| {
+        // Scripts of Browsella processes that died without unloading theirs (a crash, a kill).
+        if let Ok(entries) = std::fs::read_dir(kwin_script().1.parent().unwrap_or(std::path::Path::new("/"))) {
+            for entry in entries.flatten() {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                let Some(pid) = file.strip_prefix("browsella-frameless-").and_then(|f| f.strip_suffix(".js")).and_then(|p| p.parse::<u32>().ok()) else { continue };
+                if std::path::Path::new(&format!("/proc/{pid}")).exists() { continue; }
+                kwin_scripting("unloadScript", &[&format!("browsella-frameless-{pid}")]);
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        let (name, path) = kwin_script();
+        let script = format!("function bare(w) {{ if (w && w.pid == {} && w.resourceClass == \"browsella\" && w.normalWindow) w.noBorder = true; }}\nworkspace.windowList().forEach(bare);\nworkspace.windowAdded.connect(bare);\n", std::process::id());
+        if std::fs::write(&path, script).is_err() { return; }
+        if let Some(file) = path.to_str() { if kwin_scripting("loadScript", &[file, &name]) { kwin_scripting("start", &[]); } }
+    });
+}
+
+/// Unloads `hide_kwin_title_bars`'s script at exit, if this process loaded one.
+pub(super) fn release_kwin_title_bars() {
+    if !(crate::window_shape::wayland() && is_plasma()) { return; }
+    let (name, path) = kwin_script();
+    if path.exists() { kwin_scripting("unloadScript", &[&name]); let _ = std::fs::remove_file(path); }
+}
+
 pub(super) fn is_plasma() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':')
         .any(|s| s.eq_ignore_ascii_case("KDE") || s.eq_ignore_ascii_case("Plasma"))
@@ -416,7 +463,7 @@ impl Shell {
         let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
             .or_else(|| std::env::current_exe().ok()) else { return false };
         let mut cmd = crate::command(exe);
-        cmd.arg("--ozone-platform=x11")
+        cmd.arg(crate::window_shape::ozone_arg())
             .arg(format!("--browsella-app-id={slug}"))
             .arg(format!("--browsella-app-url={url}"))
             .arg(format!("--browsella-app-scope={scope}"))

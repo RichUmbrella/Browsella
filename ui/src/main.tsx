@@ -716,7 +716,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // Device pixels, floored: the shell picks the view size that ends on
       // the card's last whole pixel (rounding up showed a 1px view-background
       // line; a DIP floor cut the rim off at fractional scales).
-      bridge.dispatch({type: 'popoverSize', width: Math.floor(rect.right * dpr + 0.05), height: Math.floor(rect.bottom * dpr + 0.05)});
+      bridge.dispatch({type: 'popoverSize', width: Math.floor(rect.right * dpr + 0.05), height: Math.floor(rect.bottom * dpr + 0.05), scale: dpr});
     };
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(report);

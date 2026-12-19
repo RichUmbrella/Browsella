@@ -88,6 +88,7 @@ pub fn screen_rect(handle: c_ulong) -> Option<(i32, i32, i32, i32)> {
 
 /// DIP->px scale for a window (from its X attributes), or 1.0 if unknown.
 pub fn scale_for(handle: c_ulong, dip_width: i32) -> f64 {
+    if wayland() { return f64::from_bits(DISPLAY_SCALE.load(std::sync::atomic::Ordering::Relaxed)).max(0.5); }
     if handle == 0 || dip_width <= 0 {
         return 1.0;
     }
@@ -182,7 +183,28 @@ thread_local! {
     static DISPLAY: RefCell<*mut c_void> = const { RefCell::new(std::ptr::null_mut()) };
 }
 
+/// The window's pixel ratio as its pages report it (f64 bits); scale_for's answer on Wayland, where there are no X attributes.
+static DISPLAY_SCALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x3ff0_0000_0000_0000); // 1.0
+pub fn set_display_scale(scale: f64) { DISPLAY_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed); }
+
+/// Chromium runs as a Wayland client: there is no X window to read, shape or query.
+pub fn wayland() -> bool {
+    static WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WAYLAND.get_or_init(|| {
+        let args: Vec<String> = std::env::args().collect();
+        let value = |key: &str| args.iter().rev().find_map(|a| a.strip_prefix(key)).map(str::to_owned);
+        match value("--ozone-platform=") {
+            Some(platform) => platform == "wayland",
+            None => matches!(value("--ozone-platform-hint=").as_deref(), Some("auto" | "wayland")) && std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        }
+    })
+}
+
+/// The platform flag for windows this process starts, so they match it.
+pub fn ozone_arg() -> &'static str { if wayland() { "--ozone-platform=wayland" } else { "--ozone-platform=x11" } }
+
 fn display() -> *mut c_void {
+    if wayland() { return std::ptr::null_mut(); }
     DISPLAY.with_borrow_mut(|slot| {
         if slot.is_null() {
             *slot = unsafe { XOpenDisplay(std::ptr::null()) };

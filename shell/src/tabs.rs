@@ -96,6 +96,16 @@ impl Arrival {
         let flat = column.chunks_exact(4).all(|pixel| pixel == &column[..4]); // a photo is not
         if wallpaper { !flat || *first != column || self.waited > 14 } else { self.waited > 3 }
     }
+
+    /// Wayland, where the screen cannot be read: frames counted from the end of the page's load
+    /// (the wallpaper fades in after).
+    pub(super) fn look_blind(&mut self, loaded: bool) -> bool {
+        self.looks += 1;
+        if self.looks > 30 { return true; }
+        if !loaded { return false; }
+        self.waited += 1;
+        self.waited > 1
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +122,15 @@ mod arrival_tests {
         assert_eq!((1..=9).find(|_| plain.look(page.clone(), false)), Some(4));
         let mut stuck = Arrival::default();
         assert_eq!((1..=99).find(|_| stuck.look(old.clone(), true)), Some(31));
+    }
+
+    #[test]
+    fn without_screen_reads_a_new_tab_waits_for_its_load_then_two_frames() {
+        let mut tab = Arrival::default();
+        assert!(!tab.look_blind(false) && !tab.look_blind(false));
+        assert_eq!((1..=9).find(|_| tab.look_blind(true)), Some(2));
+        let mut stuck = Arrival::default();
+        assert_eq!((1..=99).find(|_| stuck.look_blind(false)), Some(31));
     }
 }
 

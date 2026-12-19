@@ -221,6 +221,9 @@ struct PopupAddress { popup: BrowserView, bar: BrowserView, overlay: OverlayCont
 const POPUP_SHADOW: i32 = 18;
 /// Browser ids of those headers: pages are served on the IO thread.
 static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::collections::BTreeSet::new());
+/// extension_windows.js opens an extension's `windows.create({type: 'popup'})` here, with the real
+/// address in `u`: on Wayland no X11 window role tells a pop-up window from a tab. Never loaded.
+const POPUP_MARK: &str = "https://browsella.invalid/popup-window?";
 thread_local! { static POPUP_ADDRESSES: std::cell::RefCell<Vec<PopupAddress>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
 /// What a pop-up's header says: the site only, so nothing the page
@@ -720,7 +723,7 @@ fn open_in_browser(url: &str) -> bool {
     let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
         .or_else(|| std::env::current_exe().ok()) else { return false };
     let mut cmd = crate::command(exe);
-    cmd.arg("--ozone-platform=x11").arg(url)
+    cmd.arg(window_shape::ozone_arg()).arg(url)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     spawn_detached(&mut cmd)
 }
@@ -1657,7 +1660,7 @@ enum Command {
     /// Show one chrome popover in its own size-to-content view (`None` hides).
     Popover { kind: Option<String> },
     /// The popover view measured its card; position and show the view at it.
-    PopoverSize { width: i32, height: i32 },
+    PopoverSize { width: i32, height: i32, #[serde(default)] scale: Option<f64> },
     /// The surface card has unmounted (exit complete): retract now.
     PopoverGone,
     TabMenu { open: bool },
@@ -1943,26 +1946,8 @@ wrap_task! {
                     }
                     shell.popover_ghost.replace(None);
                     shell.sample_corners();
-                    let (was_active, in_page) = (shell.window.is_active() != 0, shell.tab_focused());
-                    if let Some(view) = &shell.popover { view.set_visible(1); }
-                    if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(1); }
-                    shell.popover_shown.set(true);
-                    shell.popover_up.set(true);
-                    shell.popover_shown_at.set(Some(std::time::Instant::now()));
-                    if shell.popover_kind.as_deref() == Some("suggestions") && shell.chrome_focus {
-                        shell.focus_chrome();
-                    } else if shell.popover_quiet.get() {
-                        // Showing the card took the keyboard: hand it back, unless
-                        // another program has it.
-                        if was_active {
-                            shell.give_keyboard(!in_page);
-                        }
-                    } else if let Some(view) = &shell.popover {
-                        // Menus and dialogs take keyboard focus so arrows and Escape work.
-                        if let Some(window) = view.window() { window.activate(); }
-                        view.request_focus();
-                        if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
-                    }
+                    if shell.show_when_backed() { return; }
+                    shell.show_popover();
                 }
             });
         }
@@ -1979,7 +1964,11 @@ wrap_task! {
                 if shell.arriving.get().is_none_or(|(new, _)| new != self.id) { return; }
                 let wallpaper = START_APPEARANCE.lock().is_ok_and(|a| a.as_ref().is_some_and(|a| !a.image.is_empty() && a.image != "none"));
                 let mut seen = self.seen.clone();
-                if seen.look(shell.arriving_column(), wallpaper) { shell.tab_arrived(self.id); }
+                let ready = if window_shape::wayland() {
+                    let loaded = browser_host_get_browser_by_identifier(self.id).is_some_and(|b| b.is_loading() == 0);
+                    seen.look_blind(loaded)
+                } else { seen.look(shell.arriving_column(), wallpaper) };
+                if ready { shell.tab_arrived(self.id); }
                 else { post_delayed_task(ThreadId::UI, Some(&mut TabArrived::new(self.id, seen)), 16); }
             });
         }
@@ -2924,12 +2913,15 @@ impl Shell {
                 // A waiting dialog (the other split half) took its place: closing now would cancel it.
                 if asks::kind().is_none() { let _ = self.set_popover(None); }
             }
-            Command::PopoverSize { width, height } => {
+            Command::PopoverSize { width, height, scale: page_scale } => {
                 // The card's edges arrive in device pixels. CEF sizes a view
                 // to round(DIP * scale) pixels: take the largest DIP size that
                 // stays on the card, so its rim is neither cut nor followed by
                 // a strip of view background.
-                let scale = self.window.display().map_or(1.0, |d| d.device_scale_factor() as f64).max(0.5);
+                // Wayland: CEF's display says 1 under fractional scaling; the card's own pixel ratio is right.
+                let page_scale = page_scale.filter(|s| window_shape::wayland() && s.is_finite() && *s >= 0.5);
+                if let Some(s) = page_scale { window_shape::set_display_scale(s); }
+                let scale = page_scale.unwrap_or_else(|| self.window.display().map_or(1.0, |d| d.device_scale_factor() as f64)).max(0.5);
                 let to_dip = |px: i32| popover_dip(px, scale);
                 let (width, height) = (to_dip(width), to_dip(height));
                 let window = self.window.size();
@@ -3392,7 +3384,7 @@ impl Shell {
                     .filter(|path| path.is_absolute() && path.is_file())
                     .or_else(|| std::env::current_exe().ok())?;
                 let mut cmd = crate::command(exe);
-                cmd.arg("--ozone-platform=x11");
+                cmd.arg(window_shape::ozone_arg());
                 cmd.arg(format!("--browsella-relaunch-wait={}", std::process::id()));
                 for arg in std::env::args().skip(1) {
                     if arg.starts_with("--user-data-dir=") || arg.starts_with("--remote-debugging-port=")
@@ -3881,6 +3873,7 @@ pub(crate) fn spawn_detached(cmd: &mut std::process::Command) -> bool {
 /// is gone fault (SIGBUS) once an AppImage unmounts its files. Detached
 /// spawns (relaunch, xdg-open) carry no `--type=` and are left alone.
 fn stop_helpers() {
+    desktop::release_kwin_title_bars(); // every exit path comes here
     let Ok(dir) = std::fs::read_dir("/proc") else { return };
     let procs: Vec<(i32, i32)> = dir.flatten()
         .filter_map(|entry| entry.file_name().to_string_lossy().parse::<i32>().ok())
@@ -4675,10 +4668,12 @@ wrap_request_handler! {
         fn on_before_browse(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, r: Option<&mut Request>, _gesture: i32, _redirect: i32) -> i32 {
             let (Some(browser), Some(request)) = (b, r) else { return 0 };
             if !f.is_some_and(|f| f.is_main() != 0) { return 0; }
-            let url = CefString::from(&request.url()).to_string();
+            let mut url = CefString::from(&request.url()).to_string();
+            let marked = url.strip_prefix(POPUP_MARK).and_then(|query| url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "u").map(|(_, u)| u.into_owned()));
+            if let Some(real) = &marked { url.clone_from(real); }
             // DevTools and view-source windows also get this client: leave them.
             if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("chrome-extension://")) { return 0; }
-            let popup = browser.host().is_some_and(|host| window_shape::is_popup_window(host.window_handle()));
+            let popup = marked.is_some() || browser.host().is_some_and(|host| window_shape::is_popup_window(host.window_handle()));
             defer(if popup { Pending::OpenPopupCard(url) } else { Pending::OpenPopupTab { url, foreground: true, current: false, opener: -1 } });
             post_task(ThreadId::UI, Some(&mut CloseForeign::new(browser.clone())));
             drain_pending();
@@ -4929,6 +4924,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if private && profile.file_name().is_some_and(|n| n.to_string_lossy().starts_with("private-")) {
         let _ = PRIVATE_PROFILE.set(profile.clone());
     }
+    if frameless { desktop::hide_kwin_title_bars(); }
     run_message_loop();
     shutdown();
     stop_helpers();

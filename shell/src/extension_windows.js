@@ -23,8 +23,13 @@
     update = windows.update.bind(windows), remove = windows.remove.bind(windows);
   windows.get = (id, ...rest) => id === -1 || id === CARD ? current(...rest) : get(id, ...rest);
   windows.create = both(async (options = {}) => {
-    const made = await create(options);
     const url = [options.url].flat()[0];
+    // Browsella turns a pop-up window into a card. Wayland has no window role to tell one from a tab,
+    // so open it at Browsella's marker address with the real one inside (never loaded).
+    const marked = ['popup', 'panel'].includes(options.type) && url
+      ? {...options, url: [`https://browsella.invalid/popup-window?u=${encodeURIComponent(new URL(url, runtime.getURL('')).href)}`, ...[options.url].flat().slice(1)]}
+      : options;
+    const made = await create(marked);
     if (!['popup', 'panel'].includes(options.type) || !url || !new URL(url, runtime.getURL('')).href.startsWith(runtime.getURL(''))) return made;
     return {...made, id: CARD, tabs: made.tabs?.map(tab => ({...tab, id: CARD, windowId: CARD}))};
   });

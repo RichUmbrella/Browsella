@@ -26,6 +26,129 @@ fn the_average_colour_ignores_alpha() {
     assert_eq!(average(&[]), [0; 3]);
 }
 
+/// The card's backdrop: the pixels behind it (`pw` x `ph`, shown at `w` x `h` DIP), and as its first
+/// colour its glass over the average of the top `rows` (the card itself).
+fn under_photo_script(pixels: &[u8], pw: i32, ph: i32, rows: i32, w: f64, h: f64) -> String {
+    // A card just shown is one flat colour, its page's background, for a few frames. Make that
+    // the colour the card is about to have: its glass over the average of the page behind it.
+    let behind = average(&pixels[..(pw * rows.clamp(1, ph) * 4) as usize]);
+    let blend = format!("const t=document.createElement('canvas').getContext('2d'),c=document.querySelector('.chrome-popover');\
+        t.fillStyle='rgb({})';t.fillRect(0,0,1,1);if(c){{t.fillStyle=getComputedStyle(c).backgroundColor;t.fillRect(0,0,1,1);}}\
+        r.style.setProperty('--under','rgb('+t.getImageData(0,0,1,1).data.slice(0,3)+')');", behind.map(|v| v.to_string()).join(","));
+    match bitmap_png(pixels, pw, ph) {
+        Some(png) => format!("{{const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
+            r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');{blend}}}"), // braces: a second top-level const would throw
+        None => "document.documentElement.removeAttribute('data-under-photo');".to_owned(),
+    }
+}
+
+/// A Wayland card backdrop to crop: the opening it is for, the card's rect key, its area in the tab (DIP), the tab's width.
+#[derive(Clone)]
+struct UnderCapture { open: u64, card: i64, x: f64, y: f64, w: f64, h: f64, card_h: f64, tab_w: i32 }
+
+thread_local! {
+    /// Counts card openings; a capture belongs to one (the card's generation also moves on resizes).
+    static UNDER_OPEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Capture requests in flight: DevTools message id -> opening.
+    static UNDERS: RefCell<BTreeMap<i32, u64>> = const { RefCell::new(BTreeMap::new()) };
+    static UNDER_OBSERVERS: RefCell<BTreeMap<i32, Registration>> = const { RefCell::new(BTreeMap::new()) };
+    /// The opening's capture, kept for the card's later sizes.
+    static UNDER_DATA: RefCell<Option<(u64, Arc<String>)>> = const { RefCell::new(None) };
+    /// A card that knows where it sits, waiting for its capture.
+    static UNDER_WANT: RefCell<Option<UnderCapture>> = const { RefCell::new(None) };
+    /// The opening and card rect whose backdrop is on the card.
+    static UNDER_DONE: std::cell::Cell<(u64, i64)> = const { std::cell::Cell::new((0, -1)) };
+    /// The opening and card rect a backdrop is being made for.
+    static UNDER_CARD: std::cell::Cell<(u64, i64)> = const { std::cell::Cell::new((0, -1)) };
+}
+
+wrap_dev_tools_message_observer! {
+    struct UnderObserver;
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
+            let Some(open) = UNDERS.with_borrow_mut(|m| m.remove(&message_id)) else { return };
+            let data = (success != 0).then(|| result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())
+                .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(str::to_owned))).flatten();
+            let Some(data) = data else { return };
+            let data = Arc::new(data);
+            UNDER_DATA.set(Some((open, data.clone())));
+            if let Some(job) = UNDER_WANT.with_borrow_mut(|want| want.take_if(|job| job.open == open)) {
+                post_task(ThreadId::FILE_USER_BLOCKING, Some(&mut DecodeUnder::new(job, data)));
+            }
+        }
+    }
+}
+
+/// Changes one corner pixel of the toolbar by an invisible amount for a frame.
+const NUDGE_FRAME: &str = "(()=>{const d=document.createElement('i');d.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;background:#000;opacity:.004;pointer-events:none';document.documentElement.append(d);requestAnimationFrame(()=>requestAnimationFrame(()=>d.remove()))})()";
+
+/// Crops the card's area out of a whole-tab JPEG capture, at the capture's own pixel scale.
+fn under_from_capture(job: &UnderCapture, data: &str) -> Option<String> {
+    let jpeg = base64_decode(Some(&data.into()))?;
+    let mut bytes = vec![0; jpeg.size()];
+    if jpeg.data(Some(&mut bytes), 0) != bytes.len() { return None; }
+    let image = image_create()?;
+    if image.add_jpeg(1.0, Some(&bytes)) == 0 { return None; }
+    let (mut width, mut height) = (0, 0);
+    let bitmap = image.as_bitmap(1.0, ColorType::RGBA_8888, AlphaType::OPAQUE, Some(&mut width), Some(&mut height))?;
+    if width <= 0 || height <= 0 || job.tab_w <= 0 { return None; }
+    let scale = f64::from(width) / f64::from(job.tab_w);
+    let (left, top) = ((job.x * scale).round() as i32, (job.y * scale).round() as i32);
+    let pw = ((job.w * scale).ceil() as i32).min(width - left);
+    let ph = ((job.h * scale).ceil() as i32).min(height - top);
+    if left < 0 || top < 0 || pw <= 0 || ph <= 0 { return None; }
+    let mut pixels = vec![0; (pw * ph * 4) as usize];
+    let mut buffer = vec![0; pw as usize * 4];
+    for (row, line) in pixels.chunks_exact_mut(pw as usize * 4).enumerate() {
+        let offset = ((top as usize + row) * width as usize + left as usize) * 4;
+        if bitmap.data(Some(&mut buffer), offset) != line.len() { return None; }
+        line.copy_from_slice(&buffer);
+    }
+    let rows = (job.card_h * scale).round() as i32;
+    Some(under_photo_script(&pixels, pw, ph, rows, f64::from(pw) / scale, f64::from(ph) / scale))
+}
+
+wrap_task! {
+    struct DecodeUnder { job: UnderCapture, data: Arc<String> }
+    impl Task {
+        fn execute(&self) {
+            let Some(script) = under_from_capture(&self.job, &self.data) else { return };
+            post_task(ThreadId::UI, Some(&mut PaintUnder::new(self.job.open, self.job.card, script)));
+        }
+    }
+}
+
+wrap_task! {
+    struct PaintUnder { open: u64, card: i64, script: String }
+    impl Task {
+        fn execute(&self) {
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() {
+                let Some(shell) = slot.as_ref() else { return };
+                // Only onto the card it was taken for, still in the same place.
+                if UNDER_OPEN.get() != self.open || shell.popover_rect.get() != self.card { return; }
+                let Some(frame) = shell.popover_frame() else { return };
+                frame.execute_java_script(Some(&self.script.as_str().into()), None, 0);
+                UNDER_DONE.set((self.open, self.card));
+                // The card waited for its backdrop (show_when_backed): show it now.
+                if !shell.popover_shown.get() && shell.popover_ready.get() && shell.popover_kind.is_some() { shell.show_popover(); }
+            });
+        }
+    }
+}
+
+// Shows a card whose backdrop is late anyway, so it never waits long.
+wrap_task! {
+    pub(super) struct ShowPopover { generation: u64 }
+    impl Task {
+        fn execute(&self) {
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() {
+                let Some(shell) = slot.as_ref() else { return };
+                if shell.popover_gen.get() == self.generation && !shell.popover_shown.get() && shell.popover_ready.get() && shell.popover_kind.is_some() { shell.show_popover(); }
+            });
+        }
+    }
+}
+
 /// True when card `kind` is a menu or dialog of the open extension pop-up.
 fn ext_asks(kind: &Option<String>) -> bool {
     let ext = asks::EXT_POPUP.load(Ordering::Relaxed);
@@ -57,23 +180,99 @@ impl Shell {
         let cover = |from: i32, len: i32, all: i32| ((f64::from(len) * scale).ceil() as i32 + 1).min(px(all) - px(from)).max(1);
         let (pw, ph) = (cover(x, w, window.width), cover(y, h, window.height));
         let (w, h) = (f64::from(pw) / scale, f64::from(ph) / scale);
+        let rows = px(unpack_rect(self.popover_rect.get()).3).clamp(1, ph);
+        if window_shape::wayland() { return self.capture_under(x, y, w, h, rows as f64 / scale); }
         let pixels = window_shape::rect_rgba(handle, px(x), px(y), pw, ph);
-        // A card just shown is one flat colour, its page's background, for a few frames. Make that
-        // the colour the card is about to have: its glass over the average of the page behind it.
-        let behind = pixels.as_ref().map_or([0; 3], |pixels| {
-            let rows = px(unpack_rect(self.popover_rect.get()).3).clamp(1, ph);
-            average(&pixels[..(pw * rows * 4) as usize])
-        });
-        let blend = format!("const t=document.createElement('canvas').getContext('2d'),c=document.querySelector('.chrome-popover');\
-            t.fillStyle='rgb({})';t.fillRect(0,0,1,1);if(c){{t.fillStyle=getComputedStyle(c).backgroundColor;t.fillRect(0,0,1,1);}}\
-            r.style.setProperty('--under','rgb('+t.getImageData(0,0,1,1).data.slice(0,3)+')');", behind.map(|v| v.to_string()).join(","));
-        let photo = pixels.and_then(|pixels| bitmap_png(&pixels, pw, ph));
-        let script = match photo {
-            Some(png) => format!("{{const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
-                r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');{blend}}}"), // braces: a second top-level const would throw
-            None => clear.to_owned(),
-        };
+        let script = pixels.map_or_else(|| clear.to_owned(), |pixels| under_photo_script(&pixels, pw, ph, rows, w, h));
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+    }
+
+    /// Wayland has no screen reads: photograph the active tab through DevTools (started at the click by
+    /// start_under_capture) and crop the card's area off the UI thread.
+    fn capture_under(&self, x: i32, y: i32, w: f64, h: f64, card_h: f64) {
+        let Some(tab) = self.tab_rects.get(self.active).map(|c| c.get()).filter(|k| *k >= 0) else { return };
+        let (tx, ty, tw, th) = unpack_rect(tab);
+        if x < tx || y < ty || x >= tx + tw || y >= ty + th { return; }
+        let open = UNDER_OPEN.get();
+        UNDER_CARD.set((open, self.popover_rect.get()));
+        let job = UnderCapture { open, card: self.popover_rect.get(), x: f64::from(x - tx), y: f64::from(y - ty), w, h, card_h, tab_w: tw };
+        match UNDER_DATA.with_borrow(|data| data.as_ref().filter(|(o, _)| *o == open).map(|(_, d)| d.clone())) {
+            Some(data) => { post_task(ThreadId::FILE_USER_BLOCKING, Some(&mut DecodeUnder::new(job, data))); }
+            None => {
+                let asked = UNDERS.with_borrow(|m| m.values().any(|o| *o == open));
+                UNDER_WANT.set(Some(job));
+                if !asked { self.request_under_capture(); }
+            }
+        }
+    }
+
+    /// Wayland: a card is opening; photograph the active tab now, as early as possible (~60 ms in Chromium).
+    pub(super) fn start_under_capture(&self) {
+        if !window_shape::wayland() { return; }
+        UNDER_OPEN.set(UNDER_OPEN.get() + 1);
+        UNDER_DATA.set(None);
+        UNDER_WANT.set(None);
+        self.request_under_capture();
+    }
+
+    fn request_under_capture(&self) {
+        let open = UNDER_OPEN.get();
+        let Some(browser) = self.tabs.get(self.active).and_then(|t| t.browser()) else { return };
+        let Some(host) = browser.host() else { return };
+        let id = browser.identifier();
+        UNDER_OBSERVERS.with_borrow_mut(|observers| {
+            observers.retain(|tab, _| browser_host_get_browser_by_identifier(*tab).is_some());
+            if !observers.contains_key(&id) {
+                if let Some(registration) = host.add_dev_tools_message_observer(Some(&mut UnderObserver::new())) { observers.insert(id, registration); }
+            }
+        });
+        let Some(mut params) = dictionary_value_create() else { return };
+        params.set_string(Some(&"format".into()), Some(&"jpeg".into()));
+        params.set_int(Some(&"quality".into()), 60); // blurred under the card: a quarter of q95's bytes, same look
+        let message = host.execute_dev_tools_method(0, Some(&"Page.captureScreenshot".into()), Some(&mut params));
+        if message != 0 {
+            UNDERS.with_borrow_mut(|m| m.insert(message, open));
+            // The copy waits for the window's next frame, which a still window never draws (seen
+            // ~220 ms, until the card itself showed): one invisible pixel in our own toolbar draws it.
+            if let Some(frame) = self.chrome.browser().and_then(|b| b.main_frame()) {
+                frame.execute_java_script(Some(&NUDGE_FRAME.into()), None, 0);
+            }
+        }
+    }
+
+    /// Puts the measured card on screen and gives it the keyboard as its kind needs.
+    pub(super) fn show_popover(&self) {
+        let (was_active, in_page) = (self.window.is_active() != 0, self.tab_focused());
+        if let Some(view) = &self.popover { view.set_visible(1); }
+        if let Some(overlay) = &self.popover_overlay { overlay.set_visible(1); }
+        self.popover_shown.set(true);
+        self.popover_up.set(true);
+        self.popover_shown_at.set(Some(std::time::Instant::now()));
+        if self.popover_kind.as_deref() == Some("suggestions") && self.chrome_focus {
+            self.focus_chrome();
+        } else if self.popover_quiet.get() {
+            // Showing the card took the keyboard: hand it back, unless
+            // another program has it.
+            if was_active {
+                self.give_keyboard(!in_page);
+            }
+        } else if let Some(view) = &self.popover {
+            // Menus and dialogs take keyboard focus so arrows and Escape work.
+            if let Some(window) = view.window() { window.activate(); }
+            view.request_focus();
+            if let Some(host) = view.browser().and_then(|b| b.host()) { host.set_focus(1); }
+        }
+    }
+
+    /// Wayland: hold a new card back until its backdrop is on it, so it opens with its final look
+    /// instead of a flat tint that changes ~120 ms later. Not suggestions: they follow typing.
+    pub(super) fn show_when_backed(&self) -> bool {
+        if !window_shape::wayland() || self.popover_kind.as_deref() == Some("suggestions") { return false; }
+        // Only while a backdrop is on its way: a card outside the tab gets none.
+        let card = (UNDER_OPEN.get(), self.popover_rect.get());
+        if UNDER_CARD.get() != card || UNDER_DONE.get() == card { return false; }
+        post_delayed_task(ThreadId::UI, Some(&mut ShowPopover::new(self.popover_gen.get())), 160);
+        true
     }
 
     /// Remember the card's on-screen pixels before it is hidden, if it is
@@ -381,6 +580,7 @@ impl Shell {
             self.popover_shown.set(false);
             self.popover_ready.set(false);
             self.popover_quiet.set(false);
+            if kind.is_some() { self.start_under_capture(); }
         }
         // An extension pop-up stays under its own menu or dialog.
         if kind.is_some() && !ext_asks(&kind) { self.close_ext_popup(); }
