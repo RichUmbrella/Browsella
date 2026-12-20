@@ -72,10 +72,11 @@ pub(super) fn browser_entry(exe: &std::path::Path) -> Option<String> {
         .replace('$', r"\\$").replace('`', r"\\`").replace('%', "%%");
         format!("\"{quoted}\"")
     };
-    // Same identity as the packaged entry (packaging/appimage/browsella.desktop):
-    // the window's WM_CLASS / app-id is "browsella", so StartupWMClass and
-    // the file name agree and docks show one icon for pinned and running.
-    Some(format!("[Desktop Entry]\nType=Application\nName=Browsella\nGenericName=Web Browser\nComment=Browse the web\nExec={exec} %U\nIcon=browsella\nTerminal=false\nStartupNotify=true\nStartupWMClass=browsella\nCategories=Network;WebBrowser;\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nActions=NewWindow;PrivateWindow;\nX-Browsella-Generated=true\n\n[Desktop Action NewWindow]\nName=New Window\nExec={exec} --new-window\n\n[Desktop Action PrivateWindow]\nName=Private Window\nExec={exec} --incognito\n"))
+    // Same identity as the packaged entry (packaging/appimage/browsella.desktop): the window's
+    // WM_CLASS / app-id is "browsella", the file name. No StartupWMClass: Plasma's task manager
+    // also matches it against the window's resource name, which is "browsella" for web app
+    // windows too, so it filed every web app under Browsella.
+    Some(format!("[Desktop Entry]\nType=Application\nName=Browsella\nGenericName=Web Browser\nComment=Browse the web\nExec={exec} %U\nIcon=browsella\nTerminal=false\nStartupNotify=true\nCategories=Network;WebBrowser;\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nActions=NewWindow;PrivateWindow;\nX-Browsella-Generated=true\n\n[Desktop Action NewWindow]\nName=New Window\nExec={exec} --new-window\n\n[Desktop Action PrivateWindow]\nName=Private Window\nExec={exec} --incognito\n"))
 }
 
 /// Put Browsella's icon in the user's hicolor theme when no theme has it,
@@ -180,7 +181,9 @@ pub(super) fn hide_kwin_title_bars() {
             }
         }
         let (name, path) = kwin_script();
-        let script = format!("function bare(w) {{ if (w && w.pid == {} && w.resourceClass == \"browsella\" && w.normalWindow) w.noBorder = true; }}\nworkspace.windowList().forEach(bare);\nworkspace.windowAdded.connect(bare);\n", std::process::id());
+        // This window's class: `browsella`, or a web app's own `browsella-app-…` (its title bar stayed).
+        let class = crate::app_window_class();
+        let script = format!("function bare(w) {{ if (w && w.pid == {} && w.resourceClass == {:?} && w.normalWindow) w.noBorder = true; }}\nworkspace.windowList().forEach(bare);\nworkspace.windowAdded.connect(bare);\n", std::process::id(), class);
         if std::fs::write(&path, script).is_err() { return; }
         if let Some(file) = path.to_str() { if kwin_scripting("loadScript", &[file, &name]) { kwin_scripting("start", &[]); } }
     });

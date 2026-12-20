@@ -11,6 +11,18 @@ export CHROME_WRAPPER="${APPIMAGE:-$here/AppRun}"
 export CHROME_VERSION_EXTRA=appimage
 unset CHROME_DEVEL_SANDBOX
 export CHROME_DESKTOP=browsella.desktop
+# A web app is its own app: Plasma's task manager takes the desktop entry from this hint in the
+# process's environment, else it goes by the program's name (browsella) and files it under Browsella.
+for arg do
+    case "$arg" in
+        --browsella-app-id=*)
+            slug=${arg#--browsella-app-id=}
+            case "$slug" in ""|*[!a-z0-9-]*) ;; *)
+                export CHROME_DESKTOP="browsella-app-$slug.desktop"
+                export BAMF_DESKTOP_FILE_HINT="${XDG_DATA_HOME:-$HOME/.local/share}/applications/browsella-app-$slug.desktop" ;;
+            esac ;;
+    esac
+done
 export CHROME_USER_DATA_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/browsella"
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/browsella"
 

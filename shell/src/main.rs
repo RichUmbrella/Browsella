@@ -5325,7 +5325,7 @@ mod desktop_tests {
     fn desktop_entry_quotes_executable_and_accepts_links() {
         let simple = browser_entry(std::path::Path::new("/opt/Browsella-0.1.AppImage")).unwrap();
         assert!(simple.contains("Exec=/opt/Browsella-0.1.AppImage %U"));
-        assert!(simple.contains("\nStartupWMClass=browsella\n") && simple.contains("\nIcon=browsella\n"));
+        assert!(!simple.contains("StartupWMClass") && simple.contains("\nIcon=browsella\n"));
         // The generated entry must pass desktop-file-validate like the packaged one.
         if std::process::Command::new("desktop-file-validate").arg("--help").output().is_ok_and(|o| o.status.success()) {
             for exe in ["/opt/Browsella-0.1.AppImage", "/opt/My Browser/App%1"] {
