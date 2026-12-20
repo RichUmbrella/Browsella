@@ -187,21 +187,58 @@ thread_local! {
 static DISPLAY_SCALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x3ff0_0000_0000_0000); // 1.0
 pub fn set_display_scale(scale: f64) { DISPLAY_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed); }
 
+/// The last `--key=value` on our command line.
+fn arg_value(key: &str) -> Option<String> { std::env::args().skip(1).collect::<Vec<_>>().into_iter().rev().find_map(|a| a.strip_prefix(key).map(str::to_owned)) }
+
+/// The desktop session is Wayland (Browsella then runs through XWayland unless it is told otherwise).
+pub fn wayland_session() -> bool { std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) }
+
+/// Settings → "Use native Wayland", a file in the main profile so private and app windows follow it.
+static CHOICE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static PREFER_WAYLAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Native Wayland was chosen but could not start: this run is X11.
+static WAYLAND_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Marks a run started on X11 because native Wayland failed.
+pub const WAYLAND_FAILED_ARG: &str = "--browsella-wayland-failed";
+
+/// Reads the choice before CEF starts. A compositor that takes no connection is a failed start, decided here.
+pub fn configure_platform(main_profile: Option<std::path::PathBuf>) {
+    let Some(file) = main_profile.map(|p| p.join("native-wayland")) else { return };
+    let chosen = file.exists() && wayland_session();
+    let _ = CHOICE_FILE.set(file);
+    let failed = std::env::args().any(|a| a == WAYLAND_FAILED_ARG) || chosen && arg_value("--ozone-platform=").is_none() && !compositor_answers();
+    WAYLAND_FAILED.store(chosen && failed, std::sync::atomic::Ordering::Relaxed);
+    PREFER_WAYLAND.store(chosen && !failed, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn compositor_answers() -> bool {
+    let Some(name) = std::env::var_os("WAYLAND_DISPLAY") else { return false };
+    let path = std::path::PathBuf::from(&name);
+    let path = if path.is_absolute() { path } else { std::env::var_os("XDG_RUNTIME_DIR").map_or(path.clone(), |dir| std::path::PathBuf::from(dir).join(&path)) };
+    std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+pub fn native_wayland_chosen() -> bool { CHOICE_FILE.get().is_some_and(|f| f.exists()) }
+pub fn choose_native_wayland(on: bool) -> Option<()> {
+    let file = CHOICE_FILE.get()?;
+    if on { std::fs::write(file, b"").ok() } else { std::fs::remove_file(file).ok().or_else(|| (!file.exists()).then_some(())) }
+}
+pub fn wayland_failed() -> bool { WAYLAND_FAILED.load(std::sync::atomic::Ordering::Relaxed) }
+
 /// Chromium runs as a Wayland client: there is no X window to read, shape or query.
+/// A command-line `--ozone-platform` wins, then `--ozone-platform-hint`, then the setting.
 pub fn wayland() -> bool {
     static WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WAYLAND.get_or_init(|| {
-        let args: Vec<String> = std::env::args().collect();
-        let value = |key: &str| args.iter().rev().find_map(|a| a.strip_prefix(key)).map(str::to_owned);
-        match value("--ozone-platform=") {
-            Some(platform) => platform == "wayland",
-            None => matches!(value("--ozone-platform-hint=").as_deref(), Some("auto" | "wayland")) && std::env::var_os("WAYLAND_DISPLAY").is_some(),
-        }
+    *WAYLAND.get_or_init(|| match arg_value("--ozone-platform=") {
+        Some(platform) => platform == "wayland",
+        None => matches!(arg_value("--ozone-platform-hint=").as_deref(), Some("auto" | "wayland")) && wayland_session()
+            || PREFER_WAYLAND.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
-/// The platform flag for windows this process starts, so they match it.
-pub fn ozone_arg() -> &'static str { if wayland() { "--ozone-platform=wayland" } else { "--ozone-platform=x11" } }
+/// The `--ozone-platform` this process was started with, for the windows it starts: they match it.
+/// None lets them follow the setting.
+pub fn platform_arg() -> Option<String> { arg_value("--ozone-platform=").map(|p| format!("--ozone-platform={p}")) }
 
 fn display() -> *mut c_void {
     if wayland() { return std::ptr::null_mut(); }

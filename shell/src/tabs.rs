@@ -422,7 +422,7 @@ impl Shell {
     pub(super) fn show_active(&self) {
         self.workspace.set(self.workspace_at(self.active));
         self.end_page_fullscreen_if_inactive();
-        if self.ext_shown.get() { self.ext_photo.set(None); }
+        if self.ext_shown.get() { self.forget_ext_photo(); }
         let active_id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
         if self.arriving.get().is_some_and(|(new, _)| Some(new) != active_id) { self.arriving.set(None); }
         for (index, tab) in self.tabs.iter().enumerate() {

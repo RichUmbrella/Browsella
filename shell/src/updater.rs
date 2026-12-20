@@ -147,7 +147,7 @@ fn install_codec_dir(image: &Path, dir: &Path, ver: &str) -> Result<PathBuf, Str
     let cef_major = |p: &Path| std::fs::read_to_string(p.join("CEF_VERSION")).ok()
         .and_then(|v| v.split('.').next().map(str::to_owned));
     let new_major = cef_major(&new_runtime);
-    let ours = cef_major(&runtime).or_else(|| Some("156".into()));
+    let ours = cef_major(&runtime).or_else(|| Some(cef_dll_sys::CHROME_VERSION_MAJOR.to_string()));
     if !done.success() || new_major.is_none() || new_major != ours {
         let _ = std::fs::remove_dir_all(&staging);
         return Err("codec build kept: the new release uses a different CEF".into());

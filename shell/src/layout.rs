@@ -14,7 +14,26 @@ pub(super) struct CornerCapture {
     pub(super) generation: u64,
     pub(super) window: (i32, i32),
     pub(super) wanted: [bool; 4],
+    pub(super) colors: [String; 4],
+    pub(super) look: u64,
 }
+
+/// What corner patches were cut for: the toolbar's pixels under the page's corners depend only on these.
+type CornerKey = (i64, (i32, i32), [String; 4], u64);
+
+impl CornerCapture {
+    fn key(&self) -> CornerKey { (self.rect, self.window, self.colors.clone(), self.look) }
+}
+
+thread_local! {
+    /// The last patches cut: they are the same for every tab at that place, so a tab switch, new or closed tab
+    /// paints them at once instead of capturing and encoding the whole window again (~25 ms on the UI thread mid-animation).
+    static CORNER_CACHE: RefCell<Option<(CornerKey, Vec<(usize, String)>)>> = const { RefCell::new(None) };
+    static CORNER_LOOK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The toolbar's look changed (theme, appearance): patches cut before may no longer match it.
+pub(super) fn corner_look_changed() { CORNER_LOOK.set(CORNER_LOOK.get() + 1); }
 
 pub(super) const PAGE_CORNER_RADIUS: i32 = 12;
 
@@ -120,6 +139,7 @@ wrap_task! {
     struct PaintCorners { job: CornerCapture, crops: Vec<(usize, String)> }
     impl Task {
         fn execute(&self) {
+            CORNER_CACHE.with_borrow_mut(|cache| *cache = Some((self.job.key(), self.crops.clone())));
             if !current_corners(self.job.tab, self.job.generation) { return; }
             SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() { shell.paint_corners(&self.job, &self.crops); } });
         }
@@ -330,7 +350,7 @@ impl Shell {
                     if let Some(py) = self.popover_y {
                         y = py.clamp(1, win_h.saturating_sub(1).max(1));
                     }
-                } else if self.popover_kind.as_deref() == Some("siteinfo") {
+                } else if self.popover_kind.as_deref() == Some("siteinfo") || self.popover_x.is_some() && asks::asking_permission() {
                     // Under the shield at the omnibox's left end, not the toolbar's right.
                     if let Some(px) = self.popover_x { x = px.clamp(0, (win_w - width).max(0)); }
                     if let Some(py) = self.popover_y { y = py.clamp(1, (win_h - height).max(1)); }
@@ -437,6 +457,11 @@ impl Shell {
         frame.execute_java_script(Some(&CefString::from(page_corner_script(&colors).as_str())), None, 0);
         let wanted = colors.each_ref().map(|c| !c.is_empty());
         if !wanted.contains(&true) { return; }
+        let job = CornerCapture { tab: id, rect: k, generation, window: (win.width, win.height), wanted, colors, look: CORNER_LOOK.get() };
+        if let Some(crops) = CORNER_CACHE.with_borrow(|cache| cache.as_ref().filter(|(key, _)| *key == job.key()).map(|(_, crops)| crops.clone())) {
+            self.paint_corners(&job, &crops);
+            return;
+        }
         let Some(host) = self.chrome.browser().and_then(|b| b.host()) else { return };
         SNAP_OBSERVER.with_borrow_mut(|observer| {
             if observer.is_none() { *observer = host.add_dev_tools_message_observer(Some(&mut SnapObserver::new())); }
@@ -446,9 +471,7 @@ impl Shell {
         params.set_int(Some(&"quality".into()), 100);
         let message = host.execute_dev_tools_method(0, Some(&"Page.captureScreenshot".into()), Some(&mut params));
         if message != 0 {
-            SNAPS.with_borrow_mut(|m| {
-                m.insert(message, CornerCapture { tab: id, rect: k, generation, window: (win.width, win.height), wanted });
-            });
+            SNAPS.with_borrow_mut(|m| { m.insert(message, job); });
         }
     }
 
@@ -562,6 +585,7 @@ impl Shell {
     /// cells are still -1, so every transition genuinely happens).
     pub(super) fn present(&self) {
         if self.presented.replace(true) { return; }
+        if window_shape::wayland_failed() { let _ = post_delayed_task(ThreadId::UI, Some(&mut WaylandNotice::new()), 800); }
         let _ = post_delayed_task(ThreadId::UI, Some(&mut FreezeTick::new()), FREEZE_TICK_MS);
         let _ = post_delayed_task(ThreadId::UI, Some(&mut ZoomWatch::new()), 120);
         let _ = post_delayed_task(ThreadId::UI, Some(&mut pip::PipWatch::new()), 1000);

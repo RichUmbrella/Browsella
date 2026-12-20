@@ -75,6 +75,12 @@ impl Blocker {
         Self::from_lists(&BUNDLED_LISTS)
     }
 
+    /// The bundled lists' page rules only (hiding, scriptlets, `$generichide`): page processes never check requests.
+    pub fn bundled_cosmetic() -> Self {
+        let rules: Vec<(String, bool)> = BUNDLED_LISTS.iter().map(|(text, trusted)| (cosmetic_rules(text), *trusted)).collect();
+        Self::from_lists(&rules.iter().map(|(text, trusted)| (text.as_str(), *trusted)).collect::<Vec<_>>())
+    }
+
     pub fn serialized_rules(&self) -> Vec<u8> {
         self.engine.serialize()
     }
@@ -221,6 +227,12 @@ fn ad_domain(line: &str) -> Option<&str> {
     (plain && matches!(options, "" | "third-party" | "3p")).then_some(pattern)
 }
 
+fn cosmetic_rules(list: &str) -> String {
+    let page_rule = |line: &str| line.match_indices('#').any(|(at, _)| line[at + 1..].trim_start_matches(['@', '?', '$', '%']).starts_with('#'))
+        || line.rsplit_once('$').is_some_and(|(_, options)| options.split(',').any(|o| matches!(o, "generichide" | "ghide" | "elemhide" | "ehide" | "specifichide" | "shide")));
+    preprocess(list).lines().filter(|line| !line.starts_with('!') && page_rule(line)).map(|line| format!("{line}\n")).collect()
+}
+
 fn popup_rules(list: &str) -> String {
     preprocess(list).lines().filter(|line| !line.starts_with('!')).filter_map(|line| {
         if let Some(pattern) = ad_domain(line) { return Some(format!("{pattern}$document,third-party\n")); }
@@ -290,6 +302,23 @@ mod tests {
         let bundled = Blocker::bundled();
         assert!(!bundled.cosmetic("https://news.example/").generichide);
         assert!(bundled.generic_selectors(&["a-sponsor".into()], &["above-fold-ad".into()], &bundled.cosmetic("https://news.example/").exceptions).len() == 2);
+    }
+
+    #[test]
+    fn cosmetic_engine_gives_pages_the_same_rules() {
+        let (full, page) = (Blocker::bundled(), Blocker::bundled_cosmetic());
+        assert!(page.serialized_rules().len() * 2 < full.serialized_rules().len());
+        assert!(!page.matches("https://doubleclick.net/ad.js", "https://news.example/", "script", "GET").unwrap());
+        for url in ["https://news.example/", "https://www.youtube.com/watch?v=x", "https://www.reddit.com/", "https://www.yahoo.com/", "https://jetzt.de/"] {
+            let (a, b) = (full.cosmetic(url), page.cosmetic(url));
+            let sorted = |mut v: Vec<String>| { v.sort(); v };
+            assert_eq!(sorted(a.hide_selectors), sorted(b.hide_selectors), "{url}");
+            let lines = |s: &str| { let mut v: Vec<String> = s.lines().map(str::to_owned).collect(); v.sort(); v };
+            assert_eq!(lines(&a.injected_script), lines(&b.injected_script), "{url}");
+            assert_eq!((a.generichide, a.exceptions.clone()), (b.generichide, b.exceptions), "{url}");
+            let seen = (["ad-box".into(), "a-sponsor".into(), "story".into()], ["above-fold-ad".into(), "top-banner".into()]);
+            assert_eq!(full.generic_selectors(&seen.0, &seen.1, &a.exceptions), page.generic_selectors(&seen.0, &seen.1, &a.exceptions), "{url}");
+        }
     }
 
     #[test]

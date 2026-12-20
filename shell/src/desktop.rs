@@ -75,7 +75,7 @@ pub(super) fn browser_entry(exe: &std::path::Path) -> Option<String> {
     // Same identity as the packaged entry (packaging/appimage/browsella.desktop):
     // the window's WM_CLASS / app-id is "browsella", so StartupWMClass and
     // the file name agree and docks show one icon for pinned and running.
-    Some(format!("[Desktop Entry]\nType=Application\nName=Browsella\nGenericName=Web Browser\nComment=Browse the web\nExec={exec} --ozone-platform=x11 %U\nIcon=browsella\nTerminal=false\nStartupNotify=true\nStartupWMClass=browsella\nCategories=Network;WebBrowser;\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nActions=NewWindow;PrivateWindow;\nX-Browsella-Generated=true\n\n[Desktop Action NewWindow]\nName=New Window\nExec={exec} --ozone-platform=x11 --new-window\n\n[Desktop Action PrivateWindow]\nName=Private Window\nExec={exec} --ozone-platform=x11 --incognito\n"))
+    Some(format!("[Desktop Entry]\nType=Application\nName=Browsella\nGenericName=Web Browser\nComment=Browse the web\nExec={exec} %U\nIcon=browsella\nTerminal=false\nStartupNotify=true\nStartupWMClass=browsella\nCategories=Network;WebBrowser;\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nActions=NewWindow;PrivateWindow;\nX-Browsella-Generated=true\n\n[Desktop Action NewWindow]\nName=New Window\nExec={exec} --new-window\n\n[Desktop Action PrivateWindow]\nName=Private Window\nExec={exec} --incognito\n"))
 }
 
 /// Put Browsella's icon in the user's hicolor theme when no theme has it,
@@ -100,6 +100,23 @@ pub(super) fn ensure_browser_icon(data_home: &std::path::Path) {
         let dest = data_home.join("icons/hicolor").join(rel);
         if dest.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::copy(&src, &dest).is_ok() { break; }
     }
+}
+
+/// Launchers from before "Use native Wayland" forced X11: without the flag they follow the setting.
+/// Only Browsella's own entries (its name, its marks); only that one flag goes.
+pub(super) fn unforce_launchers(apps: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(apps) else { return 0 };
+    entries.flatten().map(|e| e.path()).filter(|path| {
+        let Ok(text) = std::fs::read_to_string(path) else { return false };
+        let ours = path.file_name().is_some_and(|n| n == BROWSER_ENTRY) || text.contains("\nX-Browsella-Generated=true\n") || text.contains("\nX-Browsella-App-Id=");
+        let unforced = unforce_exec(&text);
+        ours && unforced != text && super::write_atomic(path, unforced.as_bytes()).is_ok()
+    }).count()
+}
+
+/// Drops `--ozone-platform=x11` from every Exec line of a desktop entry.
+fn unforce_exec(text: &str) -> String {
+    text.split_inclusive('\n').map(|line| if line.starts_with("Exec=") { line.replacen(" --ozone-platform=x11", "", 1) } else { line.to_owned() }).collect()
 }
 
 pub(super) fn ensure_browser_entry() -> Option<()> {
@@ -463,8 +480,8 @@ impl Shell {
         let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
             .or_else(|| std::env::current_exe().ok()) else { return false };
         let mut cmd = crate::command(exe);
-        cmd.arg(crate::window_shape::ozone_arg())
-            .arg(format!("--browsella-app-id={slug}"))
+        if let Some(platform) = crate::window_shape::platform_arg() { cmd.arg(platform); }
+        cmd.arg(format!("--browsella-app-id={slug}"))
             .arg(format!("--browsella-app-url={url}"))
             .arg(format!("--browsella-app-scope={scope}"))
             .arg(format!("--browsella-app-name={name}"));

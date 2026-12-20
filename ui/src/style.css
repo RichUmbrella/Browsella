@@ -81,6 +81,8 @@ html:not([data-surface="popover"]) { background: transparent; }
    selected tab and the focused field are the elevated capsules. */
 .browser .tab-row, .browser .toolbar, .browser .window-controls { background: transparent; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .window-drag{app-region:drag;-webkit-app-region:drag;flex:48px;min-width:24px;height:32px}
+/* An open menu: a press on the empty strip closes it (main.tsx) instead of starting a window drag. */
+.browser[data-card-open] .window-drag, html body .browser[data-card-open][data-layout="separate"] .chrome > .tab-row { app-region: no-drag; -webkit-app-region: no-drag; }
 .window-controls{border-radius:var(--r-card);flex:none;align-items:center;gap:4px;padding:0;display:flex}
 .window-controls button{width:28px;height:28px;color:inherit;cursor:pointer;background:0 0;border:0;border-radius:50%;place-items:center;padding:0;display:grid}
 .window-controls button svg{stroke-width:1.65px;width:14px;height:14px}
@@ -2024,7 +2026,12 @@ html[data-surface="popover"] .popover-backdrop { display: none; }
 html[data-surface="popover"][data-under-photo] .popover-backdrop {
   display: block; position: fixed; left: 0; top: 0; z-index: 0; pointer-events: none;
   width: calc(var(--under-w, 0px) / var(--ui-scale, 1)); height: calc(var(--under-h, 0px) / var(--ui-scale, 1));
-  background: var(--under-photo, none) 0 0 / 100% 100% no-repeat;
+  /* Wayland: the tab's photo sits at its place over the toolbar's photo of the rest (toolbar, tab strip, sidebar). */
+  background: var(--under-photo, none) calc(var(--under-x, 0px) / var(--ui-scale, 1)) calc(var(--under-y, 0px) / var(--ui-scale, 1))
+      / calc(var(--under-pw, var(--under-w, 0px)) / var(--ui-scale, 1)) calc(var(--under-ph, var(--under-h, 0px)) / var(--ui-scale, 1)) no-repeat,
+    /* The toolbar's whole-window photo, shifted so the card's area shows (a clipped shot flashes the live toolbar). */
+    var(--under-base, none) calc(var(--under-bx, 0px) / var(--ui-scale, 1)) calc(var(--under-by, 0px) / var(--ui-scale, 1))
+      / calc(var(--under-bw, var(--under-w, 0px)) / var(--ui-scale, 1)) calc(var(--under-bh, var(--under-h, 0px)) / var(--ui-scale, 1)) no-repeat;
 }
 html[data-surface="popover"][data-under-photo] body .chrome-popover.lg-glass {
   background-color: var(--lg-glass) !important; background-image: var(--lg-rim, none) !important; background-size: 100% 100% !important;

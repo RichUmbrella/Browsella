@@ -183,11 +183,17 @@ fn ask(tab: i32, id: u64, origin: String, kind: &'static str, callback: Answer) 
     if let Some(allow) = remembered(&origin, kind).filter(|_| !asked_every_time(kind)) {
         return callback.give(if allow { PermissionRequestResult::ACCEPT } else { PermissionRequestResult::DENY });
     }
-    let previous = PROMPTS.with_borrow_mut(|prompts| {
-        prompts.insert(tab, Prompt { id, origin, kind, expires: None, callback })
+    // Questions asked together wait their turn; a page that keeps asking gets "dismissed" past a few.
+    let refused = PROMPTS.with_borrow_mut(|prompts| {
+        let queue = prompts.entry(tab).or_default();
+        if queue.len() >= MAX_QUEUED { return Some(callback); }
+        queue.push_back(Prompt { id, origin, kind, expires: None, callback });
+        None
     });
-    if let Some(previous) = previous { previous.callback.give(PermissionRequestResult::DISMISS); }
+    if let Some(callback) = refused { callback.give(PermissionRequestResult::DISMISS); }
+    super::state::changed();
 }
+const MAX_QUEUED: usize = 6;
 
 struct Download {
     name: String,
@@ -299,7 +305,7 @@ fn reason_text(code: i32) -> &'static str {
 }
 
 thread_local! {
-    static PROMPTS: RefCell<BTreeMap<i32, Prompt>> = const { RefCell::new(BTreeMap::new()) };
+    static PROMPTS: RefCell<BTreeMap<i32, std::collections::VecDeque<Prompt>>> = const { RefCell::new(BTreeMap::new()) };
     /// Tabs whose page process ended; loading anything starts a new one.
     static CRASHED: RefCell<std::collections::BTreeSet<i32>> = const { RefCell::new(std::collections::BTreeSet::new()) };
     static DOWNLOADS: RefCell<BTreeMap<u32, Download>> = const { RefCell::new(BTreeMap::new()) };
@@ -361,23 +367,43 @@ fn browser_origin(browser: &Browser) -> Option<String> {
     Some(super::web_url(&url)?.origin().ascii_serialization())
 }
 
-pub fn dismiss(tab: i32) {
-    let prompt = PROMPTS.with_borrow_mut(|prompts| prompts.remove(&tab));
-    if let Some(prompt) = prompt {
-        prompt.callback.give(PermissionRequestResult::DISMISS);
-    }
+/// Takes question `id` (or, with `None`, the first) of `tab` out of its queue.
+fn take(tab: i32, id: Option<u64>) -> Option<Prompt> {
+    PROMPTS.with_borrow_mut(|prompts| {
+        let queue = prompts.get_mut(&tab)?;
+        let at = id.map_or(Some(0), |id| queue.iter().position(|p| p.id == id))?;
+        let prompt = queue.remove(at);
+        if queue.is_empty() { prompts.remove(&tab); }
+        prompt
+    })
+}
+
+/// A closed tab's questions go with it.
+pub fn forget(tab: i32) {
+    for prompt in PROMPTS.with_borrow_mut(|prompts| prompts.remove(&tab)).into_iter().flatten() { prompt.callback.give(PermissionRequestResult::DISMISS); }
+}
+
+/// Question `id`'s card closed unanswered: the page hears "dismissed" and may ask again.
+pub fn dismiss(tab: i32, id: u64) {
+    if let Some(prompt) = take(tab, Some(id)) { prompt.callback.give(PermissionRequestResult::DISMISS); }
 }
 
 pub fn prompts(browser: &Browser) -> Value {
     let tab = browser.identifier();
-    let stale = PROMPTS.with_borrow(|prompts| prompts.get(&tab).is_some_and(|prompt|
-        prompt.expires.is_some_and(|at| Instant::now() >= at) || browser_origin(browser).as_ref() != Some(&prompt.origin)
-    ));
-    if stale {
-        dismiss(tab);
+    // The first question waiting: ones gone stale are dismissed, and ones answered meanwhile
+    // (the same site asked twice) get that answer without a card.
+    loop {
+        let Some((origin, kind, stale)) = PROMPTS.with_borrow(|prompts| prompts.get(&tab)?.front().map(|prompt| (prompt.origin.clone(), prompt.kind,
+            prompt.expires.is_some_and(|at| Instant::now() >= at) || browser_origin(browser).as_ref() != Some(&prompt.origin)))) else { break };
+        let known = remembered(&origin, kind).filter(|_| !stale && !asked_every_time(kind));
+        if !stale && known.is_none() { break; }
+        let Some(prompt) = take(tab, None) else { break };
+        // Its card may still be up (the page moved on, or nobody answered in time).
+        if stale && super::asks::asking_permission() { super::defer(super::Pending::AskGone(tab)); }
+        prompt.callback.give(match known { Some(true) => PermissionRequestResult::ACCEPT, Some(false) => PermissionRequestResult::DENY, None => PermissionRequestResult::DISMISS });
     }
     PROMPTS.with_borrow_mut(|prompts| {
-        prompts.get_mut(&tab).map_or(Value::Null, |p| {
+        prompts.get_mut(&tab).and_then(|queue| queue.front_mut()).map_or(Value::Null, |p| {
             p.expires.get_or_insert_with(|| Instant::now() + Duration::from_secs(45));
             // Shown as a card when no other card is open; the toolbar bar is only the fallback.
             let card = super::asks::permission(browser, &p.id.to_string(), &p.origin, p.kind);
@@ -417,10 +443,7 @@ wrap_task! {
 pub fn resolve_permission(browser: &Browser, id: &str, allow: bool) -> Option<()> {
     let key = id.parse::<u64>().ok()?;
     let tab = browser.identifier();
-    let prompt = PROMPTS.with_borrow_mut(|prompts| {
-        if prompts.get(&tab)?.id != key { return None; }
-        prompts.remove(&tab)
-    })?;
+    let prompt = take(tab, Some(key))?;
     let current = prompt.expires.is_some_and(|at| Instant::now() < at)
         && browser_origin(browser).as_ref() == Some(&prompt.origin);
     let result = if !current { PermissionRequestResult::DISMISS }
@@ -513,7 +536,7 @@ wrap_request_handler! {
                 GOING_TO.with_borrow_mut(|all| all.insert(browser.identifier(), url.clone()));
                 if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }
                 if redirect == 0 && url.starts_with("http") && request.as_ref().is_some_and(|r| CefString::from(&r.method()).to_string() == "GET") { watch_start(browser.identifier(), &url); }
-                dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier()));
+                forget(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier()));
             }
             // Installed app windows: a link the user follows out of the
             // app's scope opens in a normal Browsella tab instead.
@@ -583,7 +606,7 @@ wrap_life_span_handler! {
             1
         }
         fn on_before_close(&self, browser: Option<&mut Browser>) {
-            if let Some(browser) = browser { GOING_TO.with_borrow_mut(|all| all.remove(&browser.identifier())); dismiss(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier())); }
+            if let Some(browser) = browser { GOING_TO.with_borrow_mut(|all| all.remove(&browser.identifier())); forget(browser.identifier()); super::pip::page_gone(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier())); }
         }
         fn on_before_popup(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
                            _popup_id: i32, target_url: Option<&CefString>,
@@ -671,9 +694,7 @@ wrap_permission_handler! {
         fn on_dismiss_permission_prompt(&self, browser: Option<&mut Browser>, id: u64, _result: PermissionRequestResult) {
             if let Some(browser) = browser {
                 let tab = browser.identifier();
-                PROMPTS.with_borrow_mut(|prompts| {
-                    if prompts.get(&tab).is_some_and(|prompt| prompt.id == id) { prompts.remove(&tab); }
-                });
+                take(tab, Some(id));
             }
         }
     }
@@ -1187,13 +1208,14 @@ wrap_load_handler! {
                 if let Some(browser) = browser {
                     super::url_arrived(browser.identifier());
                     super::clear_load_failed(browser.identifier());
+                    super::pip::page_gone(browser.identifier());
                     clear_crashed(browser.identifier());
                     let start = frame.as_ref().is_some_and(|f| CefString::from(&f.url()).to_string().starts_with(super::START));
                     super::defer(super::Pending::PageBase(browser.identifier(), start));
                     super::clear_favicon(browser.identifier());
                     clear_error(browser.identifier());
                     if frame.as_ref().is_some_and(|f| CefString::from(&f.url()).to_string() != "about:blank") { answered(browser.identifier()); super::asks::page_arrived(browser.identifier()); }
-                    dismiss(browser.identifier()); // the page that asked is gone, even when the next is on the same site
+                    forget(browser.identifier()); // the page that asked is gone, even when the next is on the same site
                     if super::reader_view::open_tab() == Some(browser.identifier()) {
                         super::reader_view::close();
                     }
@@ -1242,19 +1264,12 @@ wrap_load_handler! {
                     post_task(ThreadId::UI, Some(&mut super::FaviconArrived::new(tab, data_url.clone())));
                 }
                 if cached.is_none() && super::favicon_for(tab).is_none() {
-                    std::thread::spawn(move || {
+                    // Through Chromium as a favicon (no cookies), with the browser's own proxy, fingerprint and
+                    // private session. A curl of its own went around all three, as a user agent that read as a bot.
+                    if let Some(host) = browser.host() {
                         let url = format!("{origin}/favicon.ico");
-                        let Ok(output) = crate::command("curl")
-                            .args(["-fsSL", "--max-time", "5", "--max-filesize", "65536", "--proto", "=http,https", "--max-redirs", "3", "-A", "Mozilla/5.0 (X11; Linux x86_64) Browsella", &url])
-                            .output() else { return };
-                        if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > 65536 { return; }
-                        let Some(mime) = super::favicon_mime(&output.stdout) else { return };
-                        let data_url = format!("data:{mime};base64,{}", super::extensions::base64_encode(&output.stdout));
-                        // post_task (not defer): the Pending queue is
-                        // thread-local to the UI thread and would strand
-                        // events queued from this worker thread.
-                        post_task(ThreadId::UI, Some(&mut super::FaviconArrived::new(tab, data_url)));
-                    });
+                        host.download_image(Some(&url.as_str().into()), 1, 64, 0, Some(&mut super::FaviconFetched::new(tab)));
+                    }
                 }
             }
         }

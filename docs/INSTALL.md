@@ -5,11 +5,11 @@ up in the app menu and launcher search, has its own icon, can be pinned to
 the taskbar, and can open web links. Everything goes in your home folder,
 so no `sudo` is needed.
 
-The commands use 0.4.12. For another version, change the number.
+The commands use 0.4.13. For another version, change the number.
 
 | What | Where |
 |---|---|
-| The app itself | `~/Applications/Browsella-0.4.12-x86_64.AppImage` |
+| The app itself | `~/Applications/Browsella-0.4.13-x86_64.AppImage` |
 | Menu launcher | `~/.local/share/applications/browsella.desktop` |
 | Icons | `~/.local/share/icons/hicolor/` |
 | Your profile (bookmarks, history, logins) | `~/.config/browsella/` |
@@ -24,10 +24,10 @@ Requirements:
 
 ## 1. Download the AppImage and check it
 
-Open the [0.4.12 release](https://github.com/RichUmbrella/Browsella/releases/latest)
+Open the [0.4.13 release](https://github.com/RichUmbrella/Browsella/releases/latest)
 and download two files to `~/Downloads`:
 
-- `Browsella-0.4.12-x86_64.AppImage`
+- `Browsella-0.4.13-x86_64.AppImage`
 - `SHA256SUMS`
 
 Check that the download is intact. This must print `OK`:
@@ -39,7 +39,7 @@ cd ~/Downloads && sha256sum -c SHA256SUMS
 ## 2. Put it in ~/Applications and make it runnable
 
 ```bash
-mkdir -p ~/Applications && mv ~/Downloads/Browsella-0.4.12-x86_64.AppImage ~/Applications/ && chmod +x ~/Applications/Browsella-0.4.12-x86_64.AppImage
+mkdir -p ~/Applications && mv ~/Downloads/Browsella-0.4.13-x86_64.AppImage ~/Applications/ && chmod +x ~/Applications/Browsella-0.4.13-x86_64.AppImage
 ```
 
 ## 3. Install the icons
@@ -48,7 +48,7 @@ This copies the icons out of the AppImage into your icon theme, so the
 menu, launcher and taskbar show Browsella's icon:
 
 ```bash
-tmp=$(mktemp -d) && cd "$tmp" && ~/Applications/Browsella-0.4.12-x86_64.AppImage --appimage-extract 'usr/share/icons/*' >/dev/null && mkdir -p ~/.local/share/icons && cp -r squashfs-root/usr/share/icons/hicolor ~/.local/share/icons/ && cd ~ && rm -rf "$tmp"
+tmp=$(mktemp -d) && cd "$tmp" && ~/Applications/Browsella-0.4.13-x86_64.AppImage --appimage-extract 'usr/share/icons/*' >/dev/null && mkdir -p ~/.local/share/icons && cp -r squashfs-root/usr/share/icons/hicolor ~/.local/share/icons/ && cd ~ && rm -rf "$tmp"
 ```
 
 ## 4. Create the menu launcher
@@ -64,7 +64,7 @@ Version=1.0
 Name=Browsella
 GenericName=Web Browser
 Comment=Browse the web
-Exec=$HOME/Applications/Browsella-0.4.12-x86_64.AppImage --ozone-platform=x11 %U
+Exec=$HOME/Applications/Browsella-0.4.13-x86_64.AppImage %U
 Icon=browsella
 StartupWMClass=browsella
 StartupNotify=true
@@ -76,11 +76,11 @@ Actions=NewWindow;PrivateWindow;
 
 [Desktop Action NewWindow]
 Name=New Window
-Exec=$HOME/Applications/Browsella-0.4.12-x86_64.AppImage --ozone-platform=x11 --new-window
+Exec=$HOME/Applications/Browsella-0.4.13-x86_64.AppImage --new-window
 
 [Desktop Action PrivateWindow]
 Name=Private Window
-Exec=$HOME/Applications/Browsella-0.4.12-x86_64.AppImage --ozone-platform=x11 --incognito
+Exec=$HOME/Applications/Browsella-0.4.13-x86_64.AppImage --incognito
 EOF
 ```
 
@@ -141,7 +141,7 @@ cat > ~/.local/share/applications/browsella-work.desktop <<EOF2
 [Desktop Entry]
 Type=Application
 Name=Browsella (Work)
-Exec=$HOME/Applications/Browsella-0.4.12-x86_64.AppImage --ozone-platform=x11 --user-data-dir=$HOME/.config/browsella-work %U
+Exec=$HOME/Applications/Browsella-0.4.13-x86_64.AppImage --user-data-dir=$HOME/.config/browsella-work %U
 Icon=browsella
 Categories=Network;WebBrowser;
 StartupWMClass=browsella
@@ -164,7 +164,7 @@ To update by hand:
 1. Do steps 1 and 2 with the new file.
 2. Point every Browsella launcher at it, including the web apps. Replace
    `OLD` and `NEW` with the version numbers, for example `0.2.14` and
-   `0.4.12`:
+   `0.4.13`:
 
    ```bash
    cd ~/.local/share/applications && sed -i 's|Browsella-OLD-x86_64.AppImage|Browsella-NEW-x86_64.AppImage|g' browsella*.desktop && update-desktop-database .
@@ -194,12 +194,15 @@ copy if a site stops playing.
 
 - **"FUSE" errors:** install FUSE 3. On Fedora that's
   `sudo dnf install fuse3`; on Debian/Ubuntu, `sudo apt install fuse3`.
-  Or run it without FUSE by adding `--appimage-extract-and-run` before
-  `--ozone-platform=x11` in the launcher's `Exec=` lines.
-- **No window appears on Wayland:** keep `--ozone-platform=x11` in the
-  launcher. Browsella needs XWayland.
+  Or run it without FUSE by adding `--appimage-extract-and-run` right after
+  the AppImage's path in the launcher's `Exec=` lines.
+- **Native Wayland:** Browsella runs through XWayland unless Settings → Use
+  native Wayland is on (Wayland sessions only, after a restart). If native
+  Wayland can't start, that run falls back to XWayland and says so. To choose
+  for one launch, add `--ozone-platform=x11` or `--ozone-platform=wayland`:
+  it wins over the setting.
 - **To see errors:** run it from a terminal:
-  `~/Applications/Browsella-0.4.12-x86_64.AppImage --ozone-platform=x11`
+  `~/Applications/Browsella-0.4.13-x86_64.AppImage`
 
 ## Uninstalling
 
@@ -225,10 +228,10 @@ is not built or checked by this project. That CEF handles all your
 browsing, including your logins, so only use one from a source you
 trust.
 
-**Security trade-off:** the tested codec CEF is Chromium 156.0.8078.88, older
-than the 156.0.8078.129 in the official build, so it lacks the security fixes
-made in between. Use the official build if you don't need H.264, and move to
-a newer codec CEF when its publisher releases one.
+**Security trade-off:** the tested codec CEF is the same Chromium version
+(158.0.8127.108) as the official build, but someone else compiled it, and it
+may lag behind later security fixes. Use the official build if you don't need
+H.264.
 
 1. **Build Browsella from source.** See [BUILDING.md](BUILDING.md). This
    needs Rust, Node.js and the AppImage tools, and fetches the pinned
@@ -240,15 +243,14 @@ a newer codec CEF when its publisher releases one.
    ```
 
 2. **Download a codec CEF for the same CEF API.** Its CEF API hash must
-   match CEF 156's; the script in step 3 checks this. The build used for
-   testing was `cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal.zip`
-   from [tobagin/karere](https://github.com/tobagin/karere/releases/tag/cef-156.0.26-proprietary-codecs).
-   Check its SHA-256 against the one its publisher lists, which for that
-   build is `f22f8074728792d93607f4c6b201f8ad07e3ffc1c433a45a19bc5399ade823ee`.
-   Then extract it into `build/cef/`:
+   match the pinned CEF's; the script in step 3 checks this. The build used for
+   testing is CEF 158.0.7 from
+   [feral-file/ff-display-cef](https://github.com/feral-file/ff-display-cef/releases/tag/cef-158.0.7).
+   Its file has the same name as the official one, so it gets a folder of its
+   own. This downloads it, checks its SHA-256 and extracts it:
 
    ```bash
-   cd build/cef && sha256sum cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal.zip && unzip -q cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal.zip && cd ../..
+   mkdir -p build/cef/codecs && cd build/cef/codecs && curl -fLO "https://github.com/feral-file/ff-display-cef/releases/download/cef-158.0.7/cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.bz2" && echo "db90a205c594620653dea758299f2914ad9e3e580a0d794c94da7be7bf552757  cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.bz2" | sha256sum -c && tar -xf cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal.tar.bz2; cd ../../..
    ```
 
 3. **Swap it in.** This copies `build/browsella` to
@@ -257,7 +259,7 @@ a newer codec CEF when its publisher releases one.
    Chromium version from the pinned one.
 
    ```bash
-   scripts/apply-codec-cef.sh "build/cef/cef_binary_156.0.26+g8ea0c73+chromium-156.0.8078.88_linux64_minimal"
+   scripts/apply-codec-cef.sh "build/cef/codecs/cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal"
    ```
 
 4. **Test it before installing.** Close Browsella, then run the copy:
@@ -278,21 +280,21 @@ a newer codec CEF when its publisher releases one.
    downloads the AppImage tools and checks them against pinned checksums.
 
    ```bash
-   scripts/fetch-appimage-tools.sh && APPIMAGETOOL=build/tools/appimagetool APPIMAGETOOL_SHA256=46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1 APPIMAGE_RUNTIME=build/tools/runtime-x86_64 APPIMAGE_RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 packaging/appimage/build.sh build/browsella-codecs 0.4.12 build/artifacts-codecs
+   scripts/fetch-appimage-tools.sh && APPIMAGETOOL=build/tools/appimagetool APPIMAGETOOL_SHA256=46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1 APPIMAGE_RUNTIME=build/tools/runtime-x86_64 APPIMAGE_RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 packaging/appimage/build.sh build/browsella-codecs 0.4.13 build/artifacts-codecs
    ```
 
 6. **Install it** under its own name, so you can tell it apart from the
    official build:
 
    ```bash
-   cp build/artifacts-codecs/Browsella-0.4.12-x86_64.AppImage ~/Applications/Browsella-0.4.12-codecs-x86_64.AppImage && chmod +x ~/Applications/Browsella-0.4.12-codecs-x86_64.AppImage
+   cp build/artifacts-codecs/Browsella-0.4.13-x86_64.AppImage ~/Applications/Browsella-0.4.13-codecs-x86_64.AppImage && chmod +x ~/Applications/Browsella-0.4.13-codecs-x86_64.AppImage
    ```
 
 7. **Point the launchers at it**, as in "Updating", with
-   `NEW` = `0.4.12-codecs`:
+   `NEW` = `0.4.13-codecs`:
 
    ```bash
-   cd ~/.local/share/applications && sed -i 's|Browsella-0.4.12-x86_64.AppImage|Browsella-0.4.12-codecs-x86_64.AppImage|g' browsella*.desktop && update-desktop-database .
+   cd ~/.local/share/applications && sed -i 's|Browsella-0.4.13-x86_64.AppImage|Browsella-0.4.13-codecs-x86_64.AppImage|g' browsella*.desktop && update-desktop-database .
    ```
 
 To go back to the official build, run the same `sed` the other way round.

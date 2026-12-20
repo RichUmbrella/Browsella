@@ -50,7 +50,7 @@ pub fn apply_preferences(preferences: &PreferenceManager) {
     set(preferences, "webrtc.ip_handling_policy", |value| value.set_string(Some(&"default_public_interface_only".into())));
 }
 
-fn set(preferences: &PreferenceManager, key: &str, fill: impl FnOnce(&mut cef::Value) -> i32) {
+pub fn set(preferences: &PreferenceManager, key: &str, fill: impl FnOnce(&mut cef::Value) -> i32) {
     let name = CefString::from(key);
     if preferences.can_set_preference(Some(&name)) == 0 {
         eprintln!("Cannot set {key}");

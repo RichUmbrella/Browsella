@@ -37,15 +37,6 @@ if command -v unshare >/dev/null 2>&1 && ! unshare --user --map-root-user true 2
     exit 1
 fi
 
-# Windowed CEF Views run on X11 (via XWayland on Wayland sessions); the
-# native Wayland platform leaves the window unshown. Respect an explicit
-# --ozone-platform from the launcher.
-ozone=0
-for arg do
-    case "$arg" in --ozone-platform=*) ozone=1 ;; esac
-done
-if [ "$ozone" = 0 ]; then
-    set -- --ozone-platform=x11 "$@"
-fi
-
+# No --ozone-platform here: Browsella picks XWayland, or native Wayland when
+# Settings chose it. An explicit --ozone-platform from the launcher still wins.
 exec "$here/opt/browsella/browsella" --disk-cache-dir="$cache_dir" "$@"

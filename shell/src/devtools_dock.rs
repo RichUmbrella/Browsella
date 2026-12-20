@@ -309,7 +309,11 @@ const host={sendMessageToEmbedder:send,platform:()=>'linux',isHostedMode:()=>fal
 isolatedFileSystem:()=>null,upgradeDraggedFileSystemPermissions(){},showContextMenuAtPoint(){},
 copyText(t){const a=document.createElement('textarea');a.value=String(t);document.body.append(a);a.select();document.execCommand('copy');a.remove()}};
 // CEF sets its own (unwired) host after this runs: keep ours.
-Object.defineProperty(window,'DevToolsHost',{get:()=>host,set(){},configurable:false});})()"#;
+Object.defineProperty(window,'DevToolsHost',{get:()=>host,set(){},configurable:false});
+// DevTools hides its own Close button unless it docks itself (which reserves room for the page we place ourselves): show it.
+let tries=0;const reveal=()=>{const walk=r=>{for(const e of r.querySelectorAll('*')){if(e.classList.contains('close-devtools'))return e;const f=e.shadowRoot&&walk(e.shadowRoot);if(f)return f}};
+const b=document.body&&walk(document);if(!b){if(++tries<120)setTimeout(reveal,250);return}
+const show=()=>b.classList.contains('hidden')&&b.classList.remove('hidden');show();new MutationObserver(show).observe(b,{attributeFilter:['class']})};reveal();})()"#;
 
 /// A reply's id and what follows it, from the text after `{"id":`.
 fn reply_id(rest: &str) -> Option<(i64, &str)> {

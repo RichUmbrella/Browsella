@@ -136,6 +136,8 @@ impl Shell {
             "blockedRequests": network_blocker::blocked_for(active.identifier()), "shortcuts": self.shortcuts,
             "restoreTabs": self.restore_tabs,
             "autoUpdate": self.auto_update,
+            "nativeWayland": window_shape::native_wayland_chosen(), "wayland": window_shape::wayland(), "waylandSession": window_shape::wayland_session(),
+            "platformForced": window_shape::platform_arg().is_some() && !window_shape::wayland_failed(), "waylandFailed": window_shape::wayland_failed(),
             "sitePermissions": site_permissions, "logins": logins,
             "extPopupOpen": self.ext_popup.is_some(), "ask": asks::card(),
             "extPopupDir": if self.ext_popup.is_some() { self.ext_popup_dir.clone() } else { None },

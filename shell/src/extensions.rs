@@ -131,8 +131,10 @@ pub fn start_webstore_install(
         };
         let _ = std::fs::create_dir_all(&ext_root);
         let destination = ext_root.join(&id);
+        // The store serves the build that fits this Chromium (it was a fixed 156 string, stale after every upgrade).
+        use cef_dll_sys::{CHROME_VERSION_BUILD, CHROME_VERSION_MAJOR, CHROME_VERSION_MINOR, CHROME_VERSION_PATCH};
         let url = format!(
-            "https://clients2.google.com/service/update2/crx?response=redirect&acceptformat=crx3&prodversion=156.0.8078.129&x=id%3D{id}%26installsource%3Dondemand%26uc"
+            "https://clients2.google.com/service/update2/crx?response=redirect&acceptformat=crx3&prodversion={CHROME_VERSION_MAJOR}.{CHROME_VERSION_MINOR}.{CHROME_VERSION_BUILD}.{CHROME_VERSION_PATCH}&x=id%3D{id}%26installsource%3Dondemand%26uc"
         );
         static TRANSFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let serial = TRANSFER.fetch_add(1, Ordering::Relaxed);

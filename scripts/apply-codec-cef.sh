@@ -9,7 +9,7 @@ set -euo pipefail
 cef="${1:?codec CEF folder (cef_binary_..._minimal)}"
 runtime="${2:-build/browsella}"
 out="${3:-build/browsella-codecs}"
-pinned="$(ls -d build/cef/cef_binary_156.0.34*_minimal)"
+pinned="build/cef/cef_binary_$(jq -er .version shell/cef-pin.json)_linux64_minimal"
 hash() { grep -E 'define CEF_API_HASH|CEF_API_VERSION_' "$1/include/cef_api_hash.h"; }
 if ! diff -q <(hash "$pinned") <(hash "$cef") >/dev/null; then
   echo "CEF API hash differs from $pinned: rebuild against it instead" >&2

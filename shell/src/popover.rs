@@ -26,31 +26,39 @@ fn the_average_colour_ignores_alpha() {
     assert_eq!(average(&[]), [0; 3]);
 }
 
-/// The card's backdrop: the pixels behind it (`pw` x `ph`, shown at `w` x `h` DIP), and as its first
-/// colour its glass over the average of the top `rows` (the card itself).
-fn under_photo_script(pixels: &[u8], pw: i32, ph: i32, rows: i32, w: f64, h: f64) -> String {
+/// The card's backdrop: the pixels behind it (`pw` x `ph`, shown at `w` x `h` DIP from `at` in a backdrop of
+/// `full` DIP), and as its first colour its glass over the average of the top `rows` (the card itself).
+fn under_photo_script(pixels: &[u8], pw: i32, ph: i32, rows: i32, (w, h): (f64, f64), at: (f64, f64), full: (f64, f64)) -> String {
     // A card just shown is one flat colour, its page's background, for a few frames. Make that
     // the colour the card is about to have: its glass over the average of the page behind it.
     let behind = average(&pixels[..(pw * rows.clamp(1, ph) * 4) as usize]);
     let blend = format!("const t=document.createElement('canvas').getContext('2d'),c=document.querySelector('.chrome-popover');\
         t.fillStyle='rgb({})';t.fillRect(0,0,1,1);if(c){{t.fillStyle=getComputedStyle(c).backgroundColor;t.fillRect(0,0,1,1);}}\
         r.style.setProperty('--under','rgb('+t.getImageData(0,0,1,1).data.slice(0,3)+')');", behind.map(|v| v.to_string()).join(","));
-    match bitmap_png(pixels, pw, ph) {
-        Some(png) => format!("{{const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/png;base64,{png})');\
-            r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');{blend}}}"), // braces: a second top-level const would throw
+    // JPEG at full quality: PNG cost ~10-130 ms per card (on the UI thread on X11), for a picture seen through frosted glass.
+    match bitmap_data(pixels, pw, ph, true) {
+        Some(jpeg) => format!("{{const r=document.documentElement;r.style.setProperty('--under-photo','url(data:image/jpeg;base64,{jpeg})');\
+            r.style.setProperty('--under-pw','{w}px');r.style.setProperty('--under-ph','{h}px');r.style.setProperty('--under-x','{}px');r.style.setProperty('--under-y','{}px');\
+            r.style.setProperty('--under-w','{}px');r.style.setProperty('--under-h','{}px');r.setAttribute('data-under-photo','');{blend}}}", at.0, at.1, full.0, full.1), // braces: a second top-level const would throw
         None => "document.documentElement.removeAttribute('data-under-photo');".to_owned(),
     }
 }
 
-/// A Wayland card backdrop to crop: the opening it is for, the card's rect key, its area in the tab (DIP), the tab's width.
+/// A Wayland card backdrop to crop: the opening it is for, the card's rect key, its area in the tab (DIP), the tab's width,
+/// where that area sits in the backdrop and the backdrop's size (DIP).
 #[derive(Clone)]
-struct UnderCapture { open: u64, card: i64, x: f64, y: f64, w: f64, h: f64, card_h: f64, tab_w: i32 }
+struct UnderCapture { open: u64, card: i64, x: f64, y: f64, w: f64, h: f64, card_h: f64, tab_w: i32, at: (f64, f64), full: (f64, f64) }
 
 thread_local! {
     /// Counts card openings; a capture belongs to one (the card's generation also moves on resizes).
     static UNDER_OPEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Capture requests in flight: DevTools message id -> opening.
-    static UNDERS: RefCell<BTreeMap<i32, u64>> = const { RefCell::new(BTreeMap::new()) };
+    /// Capture requests in flight: DevTools message id -> (opening, tab, its rect key, window size).
+    static UNDERS: RefCell<BTreeMap<i32, (u64, i32, i64, (i32, i32))>> = const { RefCell::new(BTreeMap::new()) };
+    /// The last tab photo: (tab, its rect key, window size, when, JPEG). A card opening over the same tab shows on it
+    /// at once and takes the new photo when it comes (an unchanged page looks the same; a changed one, only blurred).
+    static UNDER_LAST: RefCell<Option<(i32, i64, (i32, i32), std::time::Instant, Arc<String>)>> = const { RefCell::new(None) };
+    /// The last toolbar photo, for the same: (window size, card rect key, JPEG of the whole window).
+    static BASE_LAST: RefCell<Option<((i32, i32), i64, String)>> = const { RefCell::new(None) };
     static UNDER_OBSERVERS: RefCell<BTreeMap<i32, Registration>> = const { RefCell::new(BTreeMap::new()) };
     /// The opening's capture, kept for the card's later sizes.
     static UNDER_DATA: RefCell<Option<(u64, Arc<String>)>> = const { RefCell::new(None) };
@@ -60,18 +68,97 @@ thread_local! {
     static UNDER_DONE: std::cell::Cell<(u64, i64)> = const { std::cell::Cell::new((0, -1)) };
     /// The opening and card rect a backdrop is being made for.
     static UNDER_CARD: std::cell::Cell<(u64, i64)> = const { std::cell::Cell::new((0, -1)) };
+    /// Photos it still waits for (TAB_PART, BASE_PART): the tab's part and the toolbar's (the parts of the card over the toolbar, tab strip or sidebar).
+    static UNDER_PARTS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// Toolbar photos in flight: DevTools message id -> (opening, card rect key, backdrop size, window size).
+    static BASES: RefCell<BTreeMap<i32, (u64, i64, [f64; 4], (i32, i32))>> = const { RefCell::new(BTreeMap::new()) };
+    static BASE_OBSERVER: RefCell<Option<(i32, Registration)>> = const { RefCell::new(None) };
+    /// Wayland extension pop-up corners: photos of the tab and the toolbar for one area.
+    static EXT_SHOTS: RefCell<ExtShots> = RefCell::new(ExtShots::default());
+}
+
+/// The photos behind a Wayland extension pop-up's corners: `area` is the window size then x, y, w, h (DIP);
+/// an `*_ask` is the DevTools message still out (0 once in); `tab` holds its tab's rect.
+#[derive(Default)]
+struct ExtShots { area: [i32; 6], asked_at: Option<std::time::Instant>, tab_ask: i32, base_ask: i32, tab: Option<(String, (i32, i32, i32, i32))>, base: Option<String> }
+
+/// A `Page.captureScreenshot` result's base64 image, checked to be only base64 (it goes into scripts).
+fn shot_data(success: i32, result: Option<&[u8]>) -> Option<String> {
+    (success != 0).then(|| result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())
+        .and_then(|v| v.get("data").and_then(|d| d.as_str()).filter(|d| d.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))).map(str::to_owned))).flatten()
+}
+
+/// Takes in an extension pop-up photo (`tab`: the page's, else the toolbar's); false if `message_id` is not one.
+/// With both in, the open pop-up gets them.
+fn ext_shot_in(message_id: i32, tab: bool, data: Option<String>) -> bool {
+    let done = EXT_SHOTS.with_borrow_mut(|shots| {
+        if message_id == 0 || message_id != if tab { shots.tab_ask } else { shots.base_ask } { return None; }
+        if tab { shots.tab_ask = 0; shots.tab = shots.tab.take().and_then(|(_, rect)| Some((data?, rect))); } else { shots.base_ask = 0; shots.base = data; }
+        Some(shots.tab_ask == 0 && shots.base_ask == 0)
+    });
+    if done == Some(true) {
+        SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() { if let Some(shell) = slot.as_ref() { shell.sample_ext_photo(); } });
+    }
+    done.is_some()
+}
+
+/// Asks `host` for a JPEG photo of its whole page; the message id, or 0. Never with a `clip`: in a
+/// headful view that emulates a viewport for the shot, so the live view draws a frame or two at 800x600
+/// (seen on Wayland as the toolbar flashing a slice of wallpaper). Callers crop in CSS instead.
+fn ask_photo(host: &BrowserHost, quality: i32) -> i32 {
+    let Some(mut params) = dictionary_value_create() else { return 0 };
+    params.set_string(Some(&"format".into()), Some(&"jpeg".into()));
+    params.set_int(Some(&"quality".into()), quality);
+    host.execute_dev_tools_method(0, Some(&"Page.captureScreenshot".into()), Some(&mut params))
+}
+
+/// Tab photos are blurred under cards: a quarter of q95's bytes, same look.
+const TAB_QUALITY: i32 = 60;
+/// The toolbar photo has no alpha anyway; q90 keeps its edges crisp at the same ~185 ms as q60 (a whole-window PNG took ~600 ms).
+const BASE_QUALITY: i32 = 90;
+
+const TAB_PART: u8 = 1;
+const BASE_PART: u8 = 2;
+
+/// Photo `part` of `card` is on it: once all are, the card waiting for its backdrop (show_when_backed) shows.
+fn under_part_done(shell: &Shell, open: u64, card: i64, part: u8) {
+    if UNDER_CARD.get() != (open, card) { return; }
+    UNDER_PARTS.set(UNDER_PARTS.get() & !part);
+    if UNDER_PARTS.get() > 0 { return; }
+    UNDER_DONE.set((open, card));
+    if !shell.popover_shown.get() && shell.popover_ready.get() && shell.popover_kind.is_some() { shell.show_popover(); }
+}
+
+wrap_dev_tools_message_observer! {
+    // The toolbar view's whole photo (opaque), cropped to a card's area in CSS under the tab's photo.
+    struct BaseObserver;
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
+            let data = shot_data(success, result);
+            if ext_shot_in(message_id, false, data.clone()) { return; }
+            let Some((open, card, area, window)) = BASES.with_borrow_mut(|m| m.remove(&message_id)) else { return };
+            if let Some(data) = &data { BASE_LAST.set(Some((window, card, data.clone()))); }
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() {
+                let Some(shell) = slot.as_ref() else { return };
+                if UNDER_OPEN.get() != open || shell.popover_rect.get() != card { return; }
+                if let Some(data) = data { shell.paint_base(&data, area, window); }
+                under_part_done(shell, open, card, BASE_PART);
+            });
+        }
+    }
 }
 
 wrap_dev_tools_message_observer! {
     struct UnderObserver;
     impl DevToolsMessageObserver {
         fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
-            let Some(open) = UNDERS.with_borrow_mut(|m| m.remove(&message_id)) else { return };
-            let data = (success != 0).then(|| result.and_then(|r| serde_json::from_slice::<serde_json::Value>(r).ok())
-                .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(str::to_owned))).flatten();
+            let data = shot_data(success, result);
+            if ext_shot_in(message_id, true, data.clone()) { return; }
+            let Some((open, tab, rect, window)) = UNDERS.with_borrow_mut(|m| m.remove(&message_id)) else { return };
             let Some(data) = data else { return };
             let data = Arc::new(data);
             UNDER_DATA.set(Some((open, data.clone())));
+            UNDER_LAST.set(Some((tab, rect, window, std::time::Instant::now(), data.clone())));
             if let Some(job) = UNDER_WANT.with_borrow_mut(|want| want.take_if(|job| job.open == open)) {
                 post_task(ThreadId::FILE_USER_BLOCKING, Some(&mut DecodeUnder::new(job, data)));
             }
@@ -105,7 +192,7 @@ fn under_from_capture(job: &UnderCapture, data: &str) -> Option<String> {
         line.copy_from_slice(&buffer);
     }
     let rows = (job.card_h * scale).round() as i32;
-    Some(under_photo_script(&pixels, pw, ph, rows, f64::from(pw) / scale, f64::from(ph) / scale))
+    Some(under_photo_script(&pixels, pw, ph, rows, (f64::from(pw) / scale, f64::from(ph) / scale), job.at, job.full))
 }
 
 wrap_task! {
@@ -128,9 +215,8 @@ wrap_task! {
                 if UNDER_OPEN.get() != self.open || shell.popover_rect.get() != self.card { return; }
                 let Some(frame) = shell.popover_frame() else { return };
                 frame.execute_java_script(Some(&self.script.as_str().into()), None, 0);
-                UNDER_DONE.set((self.open, self.card));
-                // The card waited for its backdrop (show_when_backed): show it now.
-                if !shell.popover_shown.get() && shell.popover_ready.get() && shell.popover_kind.is_some() { shell.show_popover(); }
+                // The card waited for its backdrop (show_when_backed): shown once every part is on it.
+                under_part_done(shell, self.open, self.card, TAB_PART);
             });
         }
     }
@@ -183,25 +269,50 @@ impl Shell {
         let rows = px(unpack_rect(self.popover_rect.get()).3).clamp(1, ph);
         if window_shape::wayland() { return self.capture_under(x, y, w, h, rows as f64 / scale); }
         let pixels = window_shape::rect_rgba(handle, px(x), px(y), pw, ph);
-        let script = pixels.map_or_else(|| clear.to_owned(), |pixels| under_photo_script(&pixels, pw, ph, rows, w, h));
+        let script = pixels.map_or_else(|| clear.to_owned(), |pixels| under_photo_script(&pixels, pw, ph, rows, (w, h), (0.0, 0.0), (w, h)));
         frame.execute_java_script(Some(&script.as_str().into()), None, 0);
     }
 
     /// Wayland has no screen reads: photograph the active tab through DevTools (started at the click by
     /// start_under_capture) and crop the card's area off the UI thread.
     fn capture_under(&self, x: i32, y: i32, w: f64, h: f64, card_h: f64) {
-        let Some(tab) = self.tab_rects.get(self.active).map(|c| c.get()).filter(|k| *k >= 0) else { return };
-        let (tx, ty, tw, th) = unpack_rect(tab);
-        if x < tx || y < ty || x >= tx + tw || y >= ty + th { return; }
         let open = UNDER_OPEN.get();
-        UNDER_CARD.set((open, self.popover_rect.get()));
-        let job = UnderCapture { open, card: self.popover_rect.get(), x: f64::from(x - tx), y: f64::from(y - ty), w, h, card_h, tab_w: tw };
+        let card = self.popover_rect.get();
+        let (x0, y0) = (f64::from(x), f64::from(y));
+        // The part over the tab comes from the tab's photo; the rest (toolbar, tab strip, sidebar) from the toolbar view's.
+        let tab = self.tab_rects.get(self.active).map(|c| c.get()).filter(|k| *k >= 0).map(unpack_rect);
+        let inside = tab.map(|(tx, ty, tw, th)| (f64::from(tx), f64::from(ty), f64::from(tx + tw), f64::from(ty + th)))
+            .map(|(tx0, ty0, tx1, ty1)| (x0.max(tx0), y0.max(ty0), (x0 + w).min(tx1), (y0 + h).min(ty1)))
+            .filter(|(ix0, iy0, ix1, iy1)| ix1 > ix0 && iy1 > iy0);
+        let all_inside = inside == Some((x0, y0, x0 + w, y0 + h));
+        UNDER_CARD.set((open, card));
+        UNDER_PARTS.set(if inside.is_some() { TAB_PART } else { 0 } | if all_inside { 0 } else { BASE_PART });
+        let window = self.window.size();
+        let window = (window.width, window.height);
+        if !all_inside {
+            // The last photo of this same area, while the new one is taken.
+            if let Some(data) = BASE_LAST.with_borrow(|last| last.as_ref().filter(|(at, rect, _)| (*at, *rect) == (window, card)).map(|(.., d)| d.clone())) {
+                self.paint_base(&data, [x0, y0, w, h], window);
+                under_part_done(self, open, card, BASE_PART);
+            }
+            self.request_base_capture(open, card, x0, y0, w, h);
+        }
+        let (Some((ix0, iy0, ix1, iy1)), Some((tx, ty, tw, _))) = (inside, tab) else { return };
+        let job = UnderCapture { open, card, x: ix0 - f64::from(tx), y: iy0 - f64::from(ty), w: ix1 - ix0, h: iy1 - iy0,
+            card_h: (y0 + card_h).min(iy1) - iy0, tab_w: tw, at: (ix0 - x0, iy0 - y0), full: (w, h) };
         match UNDER_DATA.with_borrow(|data| data.as_ref().filter(|(o, _)| *o == open).map(|(_, d)| d.clone())) {
             Some(data) => { post_task(ThreadId::FILE_USER_BLOCKING, Some(&mut DecodeUnder::new(job, data))); }
             None => {
-                let asked = UNDERS.with_borrow(|m| m.values().any(|o| *o == open));
-                UNDER_WANT.set(Some(job));
+                let asked = UNDERS.with_borrow(|m| m.values().any(|(o, ..)| *o == open));
+                UNDER_WANT.set(Some(job.clone()));
                 if !asked { self.request_under_capture(); }
+                // Meanwhile the last photo of this tab, where it still fits and is recent.
+                let id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
+                let rect = self.tab_rects.get(self.active).map(|c| c.get());
+                let last = UNDER_LAST.with_borrow(|last| last.as_ref()
+                    .filter(|(tab, key, at, when, _)| (Some(*tab), Some(*key), *at) == (id, rect, window) && when.elapsed().as_secs() < 30)
+                    .map(|(.., data)| data.clone()));
+                if let Some(data) = last { post_task(ThreadId::FILE_USER_BLOCKING, Some(&mut DecodeUnder::new(job, data))); }
             }
         }
     }
@@ -212,13 +323,58 @@ impl Shell {
         UNDER_OPEN.set(UNDER_OPEN.get() + 1);
         UNDER_DATA.set(None);
         UNDER_WANT.set(None);
+        // The last card's photos must not show at this one's place.
+        if let Some(frame) = self.popover_frame() {
+            frame.execute_java_script(Some(&"{const r=document.documentElement.style;r.setProperty('--under-base','none');r.setProperty('--under-photo','none');}".into()), None, 0);
+        }
         self.request_under_capture();
+    }
+
+    /// Wayland: the toolbar view's pixels in the card's area (window DIP; the view covers the window and is clear over pages).
+    fn request_base_capture(&self, open: u64, card: i64, x: f64, y: f64, w: f64, h: f64) {
+        let Some(host) = self.toolbar_host() else { return };
+        let message = ask_photo(&host, BASE_QUALITY);
+        let window = self.window.size();
+        if message != 0 { BASES.with_borrow_mut(|m| m.insert(message, (open, card, [x, y, w, h], (window.width, window.height)))); }
+        self.nudge_toolbar();
+    }
+
+    /// Puts the toolbar's photo of `window` (DIP) under the card, cropped to the card's `area` (x, y, w, h DIP).
+    fn paint_base(&self, data: &str, [x, y, w, h]: [f64; 4], (win_w, win_h): (i32, i32)) {
+        let Some(frame) = self.popover_frame() else { return };
+        let script = format!("{{const r=document.documentElement;r.style.setProperty('--under-base','url(data:image/jpeg;base64,{data})');\
+            r.style.setProperty('--under-bx','{}px');r.style.setProperty('--under-by','{}px');r.style.setProperty('--under-bw','{win_w}px');r.style.setProperty('--under-bh','{win_h}px');\
+            r.style.setProperty('--under-w','{w}px');r.style.setProperty('--under-h','{h}px');r.setAttribute('data-under-photo','');}}", -x, -y);
+        frame.execute_java_script(Some(&script.as_str().into()), None, 0);
     }
 
     fn request_under_capture(&self) {
         let open = UNDER_OPEN.get();
-        let Some(browser) = self.tabs.get(self.active).and_then(|t| t.browser()) else { return };
-        let Some(host) = browser.host() else { return };
+        let Some(host) = self.active_tab_host() else { return };
+        let message = ask_photo(&host, TAB_QUALITY);
+        if message != 0 {
+            let id = host.browser().map_or(-1, |b| b.identifier());
+            let rect = self.tab_rects.get(self.active).map_or(-1, |c| c.get());
+            let window = self.window.size();
+            UNDERS.with_borrow_mut(|m| m.insert(message, (open, id, rect, (window.width, window.height))));
+            self.nudge_toolbar();
+        }
+    }
+
+    /// The toolbar view's host, BaseObserver on it.
+    fn toolbar_host(&self) -> Option<BrowserHost> {
+        let browser = self.chrome.browser()?;
+        let host = browser.host()?;
+        BASE_OBSERVER.with_borrow_mut(|slot| if slot.as_ref().is_none_or(|(id, _)| *id != browser.identifier()) {
+            *slot = host.add_dev_tools_message_observer(Some(&mut BaseObserver::new())).map(|registration| (browser.identifier(), registration));
+        });
+        Some(host)
+    }
+
+    /// The active tab's host, UnderObserver on it.
+    fn active_tab_host(&self) -> Option<BrowserHost> {
+        let browser = self.tabs.get(self.active).and_then(|t| t.browser())?;
+        let host = browser.host()?;
         let id = browser.identifier();
         UNDER_OBSERVERS.with_borrow_mut(|observers| {
             observers.retain(|tab, _| browser_host_get_browser_by_identifier(*tab).is_some());
@@ -226,18 +382,42 @@ impl Shell {
                 if let Some(registration) = host.add_dev_tools_message_observer(Some(&mut UnderObserver::new())) { observers.insert(id, registration); }
             }
         });
-        let Some(mut params) = dictionary_value_create() else { return };
-        params.set_string(Some(&"format".into()), Some(&"jpeg".into()));
-        params.set_int(Some(&"quality".into()), 60); // blurred under the card: a quarter of q95's bytes, same look
-        let message = host.execute_dev_tools_method(0, Some(&"Page.captureScreenshot".into()), Some(&mut params));
-        if message != 0 {
-            UNDERS.with_borrow_mut(|m| m.insert(message, open));
-            // The copy waits for the window's next frame, which a still window never draws (seen
-            // ~220 ms, until the card itself showed): one invisible pixel in our own toolbar draws it.
-            if let Some(frame) = self.chrome.browser().and_then(|b| b.main_frame()) {
-                frame.execute_java_script(Some(&NUDGE_FRAME.into()), None, 0);
-            }
+        Some(host)
+    }
+
+    /// A photo waits for the window's next frame, which a still window never draws (seen
+    /// ~220 ms, until the card itself showed): one invisible pixel in our own toolbar draws it.
+    fn nudge_toolbar(&self) {
+        if let Some(frame) = self.chrome.browser().and_then(|b| b.main_frame()) { frame.execute_java_script(Some(&NUDGE_FRAME.into()), None, 0); }
+    }
+
+    /// Wayland has no screen reads: the extension pop-up's corner layer comes from DevTools photos of the tab
+    /// and of the toolbar in `area` (asked for here). None while they are on their way, then plain after 300 ms.
+    fn ext_shots_layer(&self, area: [i32; 6]) -> Option<String> {
+        use std::fmt::Write;
+        let [win_w, win_h, x, y, ..] = area;
+        if EXT_SHOTS.with_borrow(|shots| shots.area != area) {
+            let tab = self.tab_rects.get(self.active).map(|c| c.get()).filter(|k| *k >= 0).map(unpack_rect);
+            // shortcut: only the active tab's photo, so in split view the other pane's part shows the toolbar's; fine until pop-ups reach it.
+            let tab_ask = tab.and_then(|_| self.active_tab_host()).map_or(0, |host| ask_photo(&host, TAB_QUALITY));
+            let base_ask = self.toolbar_host().map_or(0, |host| ask_photo(&host, BASE_QUALITY));
+            self.nudge_toolbar();
+            EXT_SHOTS.set(ExtShots { area, asked_at: Some(std::time::Instant::now()), tab_ask, base_ask,
+                tab: tab.filter(|_| tab_ask != 0).map(|rect| (String::new(), rect)), base: None });
         }
+        EXT_SHOTS.with_borrow(|shots| {
+            if shots.tab_ask != 0 || shots.base_ask != 0 {
+                return shots.asked_at.is_some_and(|t| t.elapsed().as_millis() > 300).then(String::new);
+            }
+            let mut layer = String::new();
+            if let Some((data, (tx, ty, tw, th))) = &shots.tab {
+                let _ = write!(layer, "url(data:image/jpeg;base64,{data}) calc(var(--browsella-x, 0px) + {}px) {}px / {tw}px {th}px no-repeat fixed, ", tx - x, ty - y);
+            }
+            if let Some(data) = &shots.base {
+                let _ = write!(layer, "url(data:image/jpeg;base64,{data}) calc(var(--browsella-x, 0px) - {x}px) {}px / {win_w}px {win_h}px no-repeat fixed, ", -y);
+            }
+            Some(layer)
+        })
     }
 
     /// Puts the measured card on screen and gives it the keyboard as its kind needs.
@@ -268,7 +448,7 @@ impl Shell {
     /// instead of a flat tint that changes ~120 ms later. Not suggestions: they follow typing.
     pub(super) fn show_when_backed(&self) -> bool {
         if !window_shape::wayland() || self.popover_kind.as_deref() == Some("suggestions") { return false; }
-        // Only while a backdrop is on its way: a card outside the tab gets none.
+        // Only while a backdrop is on its way.
         let card = (UNDER_OPEN.get(), self.popover_rect.get());
         if UNDER_CARD.get() != card || UNDER_DONE.get() == card { return false; }
         post_delayed_task(ThreadId::UI, Some(&mut ShowPopover::new(self.popover_gen.get())), 160);
@@ -368,12 +548,19 @@ impl Shell {
         let h = 600.min(size.height - y).max(1);
         let center = self.ext_anchor_right.get().map_or(self.ext_popup_x, |off| size.width - off);
         let x = (center - w / 2).clamp(0, size.width - w);
+        if window_shape::wayland() { return self.ext_shots_layer([size.width, size.height, x, y, w, h]).map(|layer| (x, size.width, size.height, layer)); }
         let handle = self.window.window_handle();
         let scale = window_shape::scale_for(handle, size.width);
         let px = |v: i32| (f64::from(v) * scale).round() as i32;
         let photo = window_shape::rect_rgba(handle, px(x), px(y), px(w), px(h)).and_then(|pixels| bitmap_data(&pixels, px(w), px(h), true));
         let layer = photo.map_or(String::new(), |jpeg| format!("url(data:image/jpeg;base64,{jpeg}) var(--browsella-x, 0px) 0 / {}px {}px no-repeat fixed, ", f64::from(px(w)) / scale, f64::from(px(h)) / scale));
         Some((x, size.width, size.height, layer))
+    }
+
+    /// The page behind the pop-up may have changed: its corner photo must be taken again.
+    pub(super) fn forget_ext_photo(&self) {
+        self.ext_photo.set(None);
+        EXT_SHOTS.set(ExtShots::default());
     }
 
     pub(super) fn sample_ext_photo(&self) {
@@ -402,7 +589,7 @@ impl Shell {
         let overlay = self.ext_popup_overlay.take();
         self.ext_popup_dir = None;
         self.ext_popup_y = None;
-        self.ext_photo.set(None);
+        self.forget_ext_photo();
         self.ext_bounds_key.set(-1);
         self.ext_anchor_right.set(None);
         self.ext_opened_at.set(None);
@@ -433,7 +620,7 @@ impl Shell {
             if asks::tab() == Some(browser_id) { let _ = self.set_popover(None); }
             self.window.remove_accelerator(4);
             self.ext_popup_y = None;
-            self.ext_photo.set(None);
+            self.forget_ext_photo();
             self.ext_bounds_key.set(-1);
             self.ext_anchor_right.set(None);
             self.ext_opened_at.set(None);
@@ -534,6 +721,7 @@ impl Shell {
         self.ext_popup_overlay = Some(overlay);
         self.ext_popup_dir = Some(dir.to_owned());
         // Photographed before it is on screen: an undrawn page would show it through.
+        self.forget_ext_photo();
         let photo = self.ext_photo_layer();
         self.ext_early_photo.set(photo);
         // Underneath the page until SettleExt raises it.
@@ -692,12 +880,9 @@ impl Shell {
         }
         self.layout_views();
         if kind.is_some() && changed && !self.popover_sample_pending.get() && !self.popover_shown.get() {
-            // A size report may already have arrived while kind was None
-            // (surface mount race): kick the sample cycle now that a kind
-            // is set, or the card would stay hidden at initial bounds.
+            // Hidden until the card's size report samples and shows it (a kind change resets popover_ready).
+            // A sample timer here (30 ms) only delayed every card: the report came first and waited for it.
             if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
-            self.popover_sample_pending.set(true);
-            post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
         }
         // Suggestions: the popover view is non-focusable (see set_focusable
         // above), but showing its activatable overlay still steals host

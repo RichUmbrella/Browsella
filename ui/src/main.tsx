@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, Glass, Input, ScrollArea, SearchField, Switch, Toolbar } from 'glisse';
 import { AppWindow, ArrowLeft, ArrowLeftRight, ArrowRight, BookOpen, Bookmark as BookmarkIcon, Camera, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Check, Code2, Columns2, Download, EyeOff, Gauge, History, Home, KeyRound, Keyboard, Layers, MoreHorizontal, PanelLeft, PictureInPicture2, Plus, Printer, Puzzle, RotateCw, Search, Settings, ShieldAlert, ShieldCheck, Star, Minus, Square, Copy, X } from 'lucide-react';
-import { GROUP_COLORS, SITE_PERMISSIONS, SITE_SETTINGS, type SitePermissionKind, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup, type Workspace } from './bridge';
+import { GROUP_COLORS, SITE_PERMISSIONS, SITE_SETTINGS, menuCard, type SitePermissionKind, type Ask, type BrowserBridge, type PopoverKind, type Tab, type TabGroup, type Workspace } from './bridge';
 import type { Article } from './reader';
 import { ReaderDisplay } from './reader-display';
 import { createMockBridge } from './mock';
@@ -34,6 +34,9 @@ import 'glisse/styles.css';
 import './style.css';
 import { GlassSelect, uiZoom } from './glass-select';
 import { motionMs } from './motion';
+
+/** Toolbar buttons that open a card: they act on press (see the effect that uses it). */
+const PRESS_MENUS = new Set(['More actions', 'Show bookmarks', 'History', 'Downloads', 'Extensions', 'Site information']);
 
 type MoreSub = 'page' | 'library' | 'spaces';
 type Layout = 'compact' | 'separate' | 'sidebar';
@@ -622,13 +625,19 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     });
     mutation.observe(root, {childList: true, subtree: true});
     return () => { live = false; cancelAnimationFrame(queued); observer.disconnect(); mutation.disconnect(); };
+  // Not on tab changes: the observers above catch what they change, and re-subscribing on every tab update
+  // re-measured (a forced style and layout) several times per tab action, mid-animation.
   }, [settings, fullPage, setupOpen, zen, native, isSurface, bridge, omniOpen,
-    sidebar, sidebarMounted, sidebarClosing, sidebarRail, sidebarRight, layout, browser.tabs, browser.activeId]);
+    sidebar, sidebarMounted, sidebarClosing, sidebarRail, sidebarRight, layout]);
 
   // Popovers are separate native views: publish which one is open and mirror
   // kinds the shell switches (header buttons, History inside the menu).
+  // Only changes the shell doesn't have yet: echoing Downloads (opened for a download) back
+  // arrived after a permission card had taken its place, and closed that card.
+  const shellHas = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (!native || isSurface) return;
+    if (!native || isSurface || popoverKind === shellHas.current) return;
+    shellHas.current = popoverKind;
     bridge.dispatch({type: 'popover', kind: popoverKind});
   }, [native, bridge, popoverKind, isSurface]);
 
@@ -664,6 +673,44 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
   }, [native, isSurface, bridge, popoverKind, tabMenuKind, pageMenu]);
+
+  // A press on the empty tab strip went to the window manager as a drag and left the menu open. While a menu
+  // (or extension pop-up) is open the drag areas are no-drag (style.css, data-card-open), so the press lands
+  // here and closes it; the extension pop-up closes through its own pointerdown effect.
+  const cardOpen = native && !isSurface && (menuCard(popoverKind) || browser.extPopupOpen);
+  useEffect(() => {
+    if (!cardOpen) return;
+    const down = (event: PointerEvent) => {
+      if (!(event.target as Element | null)?.matches('.window-drag, .tab-row')) return;
+      setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
+      setTabMenuId(null);
+    };
+    document.addEventListener('pointerdown', down, true);
+    return () => document.removeEventListener('pointerdown', down, true);
+  }, [cardOpen]);
+
+  // Menu buttons open on press, as Chromium's do: on click they waited for the release, which a normal click
+  // holds for 60-120 ms. The release's click is then dropped; Enter and Space still click (detail 0).
+  useEffect(() => {
+    if (!native || isSurface) return;
+    let pressed: Element | null = null;
+    const down = (event: PointerEvent) => {
+      pressed = null;
+      if (event.button !== 0 || event.pointerType === 'touch') return;
+      const button = (event.target as Element | null)?.closest('button');
+      if (!(button instanceof HTMLButtonElement) || button.disabled || !PRESS_MENUS.has(button.getAttribute('aria-label') ?? '')) return;
+      pressed = button;
+      button.click();
+    };
+    const click = (event: MouseEvent) => {
+      if (!event.isTrusted) return;
+      if (pressed && event.detail > 0 && (event.target as Element | null)?.closest('button') === pressed) { event.stopPropagation(); event.preventDefault(); }
+      pressed = null;
+    };
+    document.addEventListener('pointerdown', down, true);
+    document.addEventListener('click', click, true);
+    return () => { document.removeEventListener('pointerdown', down, true); document.removeEventListener('click', click, true); };
+  }, [native, isSurface]);
 
   // The tracked popup dir only lives while its popup is open (any close
   // path — toggle, Escape, outside click — clears extPopupOpen).
@@ -728,10 +775,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       if (card) { observer.observe(card); report(); }
     };
     attach();
-    let queued = 0;
-    const mutations = new MutationObserver(() => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; attach(); }); });
+    // Not via requestAnimationFrame: the view stays hidden until this report, and a hidden view runs no frames,
+    // so cards that mount late (dialogs and permission questions wait for the state) were never shown.
+    const mutations = new MutationObserver(attach);
     mutations.observe(document.body, {childList: true, subtree: true});
-    return () => { cancelAnimationFrame(queued); observer.disconnect(); mutations.disconnect(); };
+    return () => { observer.disconnect(); mutations.disconnect(); };
   }, [isSurface, native, bridge, popoverKind]);
 
   // The header view follows kinds that the popover view switches on its own.
@@ -739,6 +787,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     if (!native || isSurface) return;
     const sync = (event: Event) => {
       const kind = (event as CustomEvent<string | null>).detail;
+      // A question card is the popover view's own: the toolbar shows none.
+      shellHas.current = kind?.startsWith('ask:') ? null : kind;
       setShowMore(kind === 'more');
       setShowExtensions(kind === 'extensions');
       setShowBookmarks(kind === 'bookmarks');
@@ -975,6 +1025,15 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [active.id, active.url]);
   const permission = browser.permission;
+  // A permission card hangs from the site icon: tell the shell where the address field is, and again on resize.
+  useEffect(() => {
+    if (!native || isSurface || !permission?.card) return;
+    const place = () => { lastOmniRect.current = ''; captureOmniRect(); };
+    place();
+    addEventListener('resize', place);
+    return () => removeEventListener('resize', place);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permission?.id, permission?.card]);
   const isSidebar = sidebar || layout === 'sidebar';
   // Shortcut/shell listeners are registered once: read the live value, not a stale closure.
   const isSidebarNow = useRef(isSidebar);
@@ -1013,7 +1072,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   const [reader, setReader] = useState(false);
   const lastFindUrl = useRef(active.url);
   useEffect(() => {
-    if (lastFindUrl.current !== active.url) { lastFindUrl.current = active.url; if (finding) stopFind(); }
+    // Not in the card view: its first state reads as a navigation and shut a freshly made Find; the toolbar's copy closes it.
+    if (!isSurface && lastFindUrl.current !== active.url) { lastFindUrl.current = active.url; if (finding) stopFind(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active.url]);
   const [article, setArticle] = useState<Article | null | undefined>(undefined);
@@ -1880,6 +1940,21 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           <Switch aria-labelledby="auto-update" checked={!!browser.autoUpdate}
             onCheckedChange={next => bridge.dispatch({type: 'setAutoUpdate', enabled: next})} /></span></div>
         <p className="settings-note">Off (default). On: once a day Browsella checks GitHub for a new release, downloads and verifies it, and the next launch runs it. Codec builds keep their codecs when the CEF version is unchanged.</p>
+        {native && <>
+          <div className="setting"><span id="native-wayland">Use native Wayland</span>
+            <span className="setting-switch"><span className="setting-state">{browser.nativeWayland ? 'On' : 'Off'}</span>
+            <Switch aria-labelledby="native-wayland" aria-describedby="native-wayland-note" checked={!!browser.nativeWayland} disabled={!browser.waylandSession}
+              onCheckedChange={enabled => bridge.dispatch({type: 'setNativeWayland', enabled})} /></span></div>
+          <p className="settings-note" id="native-wayland-note">{!browser.waylandSession
+            ? 'Only for Wayland desktop sessions. This session runs X11, so Browsella uses it directly.'
+            : 'Draws straight to the Wayland desktop: games and scrolling follow each screen\'s own refresh rate. Off (default): runs through XWayland, which works on every desktop. Takes effect after a restart.'}</p>
+          {browser.waylandSession && browser.platformForced && <p className="settings-note" role="status">This window was started with --ozone-platform, which wins over this setting.</p>}
+          {browser.waylandFailed && <p className="settings-note settings-error" role="status">Native Wayland didn't start, so this window uses X11. It is tried again at the next start.</p>}
+          {browser.waylandSession && !browser.platformForced && !browser.waylandFailed && !!browser.nativeWayland !== !!browser.wayland && <div className="ext-restart-banner" role="status">
+            <span>Restart Browsella to {browser.nativeWayland ? 'use native Wayland' : 'go back to XWayland'}.</span>
+            <Button size="sm" onClick={() => bridge.dispatch({type: 'restart'})}>Restart to apply</Button>
+          </div>}
+        </>}
         <div className="setting"><span id="reduce-glass">Reduce glass</span>
           <span className="setting-switch"><span className="setting-state">{reduceGlass ? 'On' : 'Off'}</span>
           <Switch aria-labelledby="reduce-glass" checked={reduceGlass} onCheckedChange={value => {
@@ -2166,7 +2241,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <div className="wall-veil" data-glisse-backdrop="" aria-hidden="true" />
       </div>;
 
-  return <div className={native ? 'browser native' : 'browser'} data-reduced={reduced} data-layout={layout} data-zen={zen} data-wallpaper={photoGlass ? 'true' : undefined} data-sidebar={sidebarMounted && !zen ? 'true' : undefined} data-sidebar-side={sidebarRight ? 'right' : undefined}>
+  return <div className={native ? 'browser native' : 'browser'} data-reduced={reduced} data-layout={layout} data-card-open={cardOpen ? 'true' : undefined} data-zen={zen} data-wallpaper={photoGlass ? 'true' : undefined} data-sidebar={sidebarMounted && !zen ? 'true' : undefined} data-sidebar-side={sidebarRight ? 'right' : undefined}>
     {zen && <button type="button" className="zen-exit" aria-label="Exit Zen mode" onClick={() => { setZen(false); localStorage.setItem('zen', 'false'); }}>Exit Zen</button>}
     {sidebarMounted && !zen && !appMode && <Sidebar opening={sidebarOpening} closing={sidebarClosing} count={orderedTabs.length} label={spaceChip || undefined} newTab={newTab}
       onClosed={() => { setSidebarMounted(false); setSidebarClosing(false); }} backdrop={photoGlass && wallStrip(true)}
@@ -2449,7 +2524,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           next?.focus();
         }}>
         {moreSub === null && <>
-        <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'focusFind'}); setShowMore(false); }}>
+        {/* The shell closes the card and the toolbar opens Find: closing here too reached the shell late and shut Find. */}
+        <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'focusFind'}); if (!isSurface) setShowMore(false); }}>
           <Search size={14} aria-hidden="true" /> Find in page <span className="more-hint">{combo('find')}</span>
         </button>
         <button type="button" role="menuitem" onClick={() => { bridge.dispatch({type: 'splitView'}); setShowMore(false); }}>

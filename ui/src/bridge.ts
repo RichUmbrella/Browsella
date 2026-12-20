@@ -28,6 +28,8 @@ export type SitePermissionKind = keyof typeof SITE_PERMISSIONS | keyof typeof SI
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
   | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'hung' } | { type: 'crashed' }
+  /** Something Browsella itself has to say (native Wayland didn't start): OK only. */
+  | { type: 'notice'; title: string; text: string }
   /** A site or proxy asks for a username and password (HTTP authentication). */
   | { type: 'signIn'; site: string; realm: string | null; proxy: boolean }
   /** A page wants to open a link in another app (mailto: and the like): ok with item 1 opens it. */
@@ -41,6 +43,9 @@ export type Ask = { id: number } & (
 
 export type PopoverKind = 'more' | 'extensions' | 'bookmarks' | 'history' | 'downloads' | 'suggestions' | 'siteinfo' | 'find'
   | `tabmenu:${number}:${number}:${number}` | `tabpreview:${number}:${number}:${number}` | `ask:${string}`;
+/** A menu that any toolbar press closes, the empty tab strip included. Not questions, Find or hover previews. */
+export const menuCard = (kind: PopoverKind | null): boolean =>
+  kind !== null && kind !== 'find' && !kind.startsWith('tabpreview:') && !kind.startsWith('ask:');
 export interface Tab {
   id: number;
   url: string;
@@ -184,6 +189,14 @@ export interface BrowserState {
   sitePermissions?: Partial<Record<SitePermissionKind, string | null>>;
   restoreTabs?: boolean;
   autoUpdate?: boolean;
+  /** Settings → Use native Wayland, as stored; `wayland` is what this run uses. */
+  nativeWayland?: boolean;
+  wayland?: boolean;
+  /** The desktop session is Wayland (the switch does nothing on X11). */
+  waylandSession?: boolean;
+  /** `--ozone-platform` on the command line chose the platform for this run. */
+  platformForced?: boolean;
+  waylandFailed?: boolean;
 }
 
 export type BrowserCommand =
@@ -223,6 +236,7 @@ export type BrowserCommand =
   | { type: 'pictureInPicture' }
   | { type: 'captureTab' }
   | { type: 'setAutoUpdate'; enabled: boolean }
+  | { type: 'setNativeWayland'; enabled: boolean }
   | { type: 'navigate'; input: string }
   | { type: 'resize'; height: number; overlayHeight?: number; sidebarWidth?: number; sidebarRight?: boolean; /** The page follows the sidebar's edge and keeps its full width until it rests. */ sidebarSliding?: boolean }
   | { type: 'popover'; kind: PopoverKind | null }

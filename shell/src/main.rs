@@ -131,6 +131,8 @@ thread_local! {
 
 pub(crate) enum Pending {
     DesktopLaunch(Vec<String>),
+    /// The toolbar's drag areas: dropping a change while busy (often at startup) left stale areas over its buttons.
+    DragRegions(Vec<DraggableRegion>),
     /// A page entered or left fullscreen while the shell was busy.
     PageFullscreen(i32, bool),
     ShowDownloads,
@@ -408,6 +410,7 @@ fn place_popup_cards(window: &Window, raise: bool, fullscreen: bool) {
         !all.is_empty()
     }));
     if placed { refresh_popup_addresses(|_| true); }
+    pip::place(window, fullscreen);
 }
 
 wrap_task! {
@@ -661,8 +664,9 @@ fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: W
         (false, true)
     };
     let Some(url) = target_url.map(|u| u.to_string()) else { return 1 };
-    // Sign-in buttons often open a blank pop-up, then send it to the provider.
-    if disposition == WindowOpenDisposition::NEW_POPUP && matches!(url.as_str(), "" | "about:blank") { return 0; }
+    // Sign-in buttons often open a blank pop-up, then send it to the provider; pages also open a blank tab
+    // and give it an address later. Both need the window they opened (a tab made here returns null): CEF makes it.
+    if matches!(url.as_str(), "" | "about:blank") { return 0; }
     if url.is_empty() || url.len() > 8192 { return 1; }
     if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("chrome-extension://") {
         return 1;
@@ -694,8 +698,15 @@ fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: W
 fn command_round_trips(command: &Command, sent: serde_json::Value) -> bool {
     fn strip(value: serde_json::Value) -> serde_json::Value {
         match value {
-            serde_json::Value::Object(map) => serde_json::Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).collect()),
+            serde_json::Value::Object(map) => serde_json::Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, whole(v))).collect()),
             other => other,
+        }
+    }
+    // JavaScript sends a whole f64 (a scale of 1) as `1`; serde writes it back as `1.0`.
+    fn whole(value: serde_json::Value) -> serde_json::Value {
+        match value.as_f64() {
+            Some(f) if value.is_f64() && f.fract() == 0.0 && f.abs() < 9e15 => serde_json::Value::from(f as i64),
+            _ => value,
         }
     }
     serde_json::to_value(command).ok().map(strip) == Some(strip(sent))
@@ -723,7 +734,8 @@ fn open_in_browser(url: &str) -> bool {
     let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
         .or_else(|| std::env::current_exe().ok()) else { return false };
     let mut cmd = crate::command(exe);
-    cmd.arg(window_shape::ozone_arg()).arg(url)
+    if let Some(platform) = window_shape::platform_arg() { cmd.arg(platform); }
+    cmd.arg(url)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     spawn_detached(&mut cmd)
 }
@@ -758,6 +770,7 @@ fn drain_pending() {
 
 fn apply_pending(shell: &mut Shell, event: Pending) {
     match event {
+        Pending::DragRegions(regions) => if shell.frameless { shell.window.set_draggable_regions(Some(&regions)); },
         Pending::Ask(kind) => {
             // Refused (fullscreen, or already replaced): the page must not wait for it.
             if asks::kind().as_ref() == Some(&kind) {
@@ -925,7 +938,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
         Pending::ExtPopupStarted(browser_id) => {
             // A new page: what the last one was given (corner photo, card size) is gone.
             if shell.ext_popup.as_ref().and_then(|v| v.browser()).map(|b| b.identifier()) != Some(browser_id) { return; }
-            shell.ext_photo.set(None);
+            shell.ext_photo.set(None); // the tab behind is the same: its photos stay
             shell.ext_bounds_key.set(-1);
             shell.ext_loading.set(shell.ext_size_known.get());
         }
@@ -1025,14 +1038,21 @@ pub fn favicon_for(tab: i32) -> Option<String> {
     FAVICONS.with_borrow(|favicons| favicons.get(&tab).cloned())
 }
 
-fn favicon_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { Some("image/png") }
-    else if bytes.starts_with(b"\xff\xd8\xff") { Some("image/jpeg") }
-    else if bytes.starts_with(b"GIF8") { Some("image/gif") }
-    else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { Some("image/webp") }
-    else if bytes.starts_with(b"\x00\x00\x01\x00") { Some("image/x-icon") }
-    else if std::str::from_utf8(&bytes[..bytes.len().min(512)]).is_ok_and(|s| s.contains("<svg")) { Some("image/svg+xml") }
-    else { None }
+// A tab's /favicon.ico, fetched by Chromium: as a PNG data URL to the tab.
+wrap_download_image_callback! {
+    pub struct FaviconFetched { tab: i32 }
+    impl DownloadImageCallback {
+        fn on_download_image_finished(&self, _image_url: Option<&CefString>, http_status_code: std::os::raw::c_int, image: Option<&mut Image>) {
+            if !(200..300).contains(&http_status_code) { return; }
+            let Some(image) = image else { return };
+            let (mut width, mut height) = (0, 0);
+            let Some(png) = image.as_png(1.0, 1, Some(&mut width), Some(&mut height)) else { return };
+            let mut bytes = vec![0; png.size()];
+            if bytes.is_empty() || png.data(Some(&mut bytes), 0) != bytes.len() { return; }
+            let data_url = format!("data:image/png;base64,{}", extensions::base64_encode(&bytes));
+            post_task(ThreadId::UI, Some(&mut FaviconArrived::new(self.tab, data_url)));
+        }
+    }
 }
 
 pub fn mark_load_failed(tab: i32) {
@@ -1329,12 +1349,7 @@ wrap_drag_handler! {
         fn on_draggable_regions_changed(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, regions: Option<&[DraggableRegion]>) {
             if !browser.is_some_and(|browser| browser.identifier() == UI_BROWSER.load(Ordering::Relaxed))
                 || !frame.as_deref().is_some_and(ui_frame) { return; }
-            SHELL.with(|cell| if let Ok(state) = cell.try_borrow() {
-                if let Some(shell) = state.as_ref() {
-                    if shell.frameless { shell.window.set_draggable_regions(regions); }
-                }
-            });
-            drain_pending();
+            defer(Pending::DragRegions(regions.unwrap_or_default().to_vec()));
         }
     }
 }
@@ -1802,6 +1817,8 @@ enum Command {
     SetSitePermission { kind: String, decision: Option<String> },
     SetRestoreTabs { enabled: bool },
     SetAutoUpdate { enabled: bool },
+    /// Settings → Use native Wayland; applies at the next start.
+    SetNativeWayland { enabled: bool },
     ClearBrowsingData,
     SetTheme { theme: String },
     /// The chrome's appearance settings for the native start page.
@@ -2661,8 +2678,9 @@ impl Shell {
         }
         let active = self.tabs.get(self.active)?.browser()?;
         let split = self.split_shown().unwrap_or(-1);
-        let changed = (asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed) != active.identifier())
-            | (asks::SPLIT_TAB.swap(split, Ordering::Relaxed) != split);
+        let left = [asks::ACTIVE_TAB.swap(active.identifier(), Ordering::Relaxed), asks::SPLIT_TAB.swap(split, Ordering::Relaxed)];
+        let changed = left != [active.identifier(), split];
+        if changed { pip::switched(left); }
         if changed { place_popup_cards(&self.window, false, self.page_fullscreen.get().is_some()); }
         let covered = asks::filling().is_some() && HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height;
         if covered || asks::tab().is_some_and(|tab| !asks::on_screen(tab)) { let _ = self.set_popover(None); }
@@ -2947,7 +2965,10 @@ impl Shell {
                 if self.popover_kind.is_some() && !self.popover_sample_pending.get() && !self.popover_shown.get() {
                     if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
                     self.popover_sample_pending.set(true);
-                    post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), 30);
+                    // The wait is for a card hidden just now, maybe still in the composite (X11 reads it). Otherwise none.
+                    let recent = self.popover_ghost.borrow().as_ref().is_some_and(|ghost| ghost.5.elapsed().as_millis() < 100);
+                    let wait = if recent && !window_shape::wayland() { 30 } else { 0 };
+                    post_delayed_task(ThreadId::UI, Some(&mut SamplePopoverCorners::new(self.popover_gen.get(), 0)), wait);
                 }
             }
             Command::PopoverGone => {
@@ -2971,6 +2992,7 @@ impl Shell {
                 let ok_val = |v: &str| !v.is_empty() && v.len() <= 80 && !v.bytes().any(|b| b";{}<>".contains(&b));
                 self.appearance_vars = vars.into_iter().filter(|(k, v)| ok_key(k) && ok_val(v)).collect();
                 self.apply_appearance_vars();
+                layout::corner_look_changed();
                 schedule_page_corners(active.identifier());
             }
             Command::PopoverPlace { x, width, y } => {
@@ -3384,7 +3406,9 @@ impl Shell {
                     .filter(|path| path.is_absolute() && path.is_file())
                     .or_else(|| std::env::current_exe().ok())?;
                 let mut cmd = crate::command(exe);
-                cmd.arg(window_shape::ozone_arg());
+                // A platform forced on the command line stays; otherwise the new process follows the setting
+                // (this is how "Use native Wayland" applies), and a failed Wayland start gets another try.
+                if let Some(platform) = window_shape::platform_arg().filter(|_| !window_shape::wayland_failed()) { cmd.arg(platform); }
                 cmd.arg(format!("--browsella-relaunch-wait={}", std::process::id()));
                 for arg in std::env::args().skip(1) {
                     if arg.starts_with("--user-data-dir=") || arg.starts_with("--remote-debugging-port=")
@@ -3487,6 +3511,7 @@ impl Shell {
                 self.save_session(true);
                 if enabled && !self.private && APP_IDENTITY.get().is_none() { updater::spawn(); }
             }
+            Command::SetNativeWayland { enabled } => { window_shape::choose_native_wayland(enabled)?; }
             Command::Lists => return Some(self.lists()),
             Command::SetPasswordManager { enabled } => { self.set_password_manager(enabled)?; }
             Command::ReopenVault { fresh } => {
@@ -3520,7 +3545,8 @@ impl Shell {
             Command::NewPrivateWindow => {
                 let exe = std::env::current_exe().ok()?;
                 let mut cmd = crate::command(exe);
-                cmd.arg("--ozone-platform=x11").arg("--incognito");
+                if let Some(platform) = window_shape::platform_arg() { cmd.arg(platform); }
+                cmd.arg("--incognito");
                 if self.style == RuntimeStyle::CHROME { cmd.arg("--browsella-style=chrome"); }
                 if !self.frameless { cmd.arg("--browsella-decorated"); }
                 cmd.stdin(std::process::Stdio::null())
@@ -3536,6 +3562,7 @@ impl Shell {
                 }
             }
             Command::SetTheme { theme } => {
+                layout::corner_look_changed();
                 let code = match theme.as_str() {
                     "light" => 0,
                     "sepia" => 1,
@@ -3576,6 +3603,7 @@ impl Shell {
                 }
             }
             Command::SetStartAppearance { appearance } => {
+                layout::corner_look_changed();
                 let appearance = session::sanitize_start_appearance(appearance)?;
                 if let Ok(mut slot) = START_APPEARANCE.lock() { *slot = Some(appearance.clone()); }
                 let changed = self.start_appearance.as_ref() != Some(&appearance);
@@ -3980,7 +4008,7 @@ wrap_task! {
                             .is_some_and(|u| ["camera", "microphone"].iter().any(|kind| shell.site_permissions
                                 .get(&format!("{}|{kind}", u.origin().ascii_serialization())).is_some_and(|v| v == "allow")));
                         let split = shell.split_id == Some(browser.identifier());
-                        tab_freezer::consider(&browser, notifies || calls || split || shell.pinned.contains(&browser.identifier()));
+                        tab_freezer::consider(&browser, notifies || calls || split || pip::owns(browser.identifier()) || shell.pinned.contains(&browser.identifier()));
                     }
                 }
             });
@@ -4393,6 +4421,7 @@ wrap_window_delegate! {
             // `presented`); the first Resize-driven present() lays out.
             shell.apply_accelerators();
             SHELL.with_borrow_mut(|slot| *slot = Some(shell));
+            drain_pending(); // anything the toolbar sent before the shell existed (its drag areas)
             let size = restored.as_ref().map_or(Size { width: 1080, height: 720 },
                 |session| Size { width: session.width, height: session.height });
             window.set_size(Some(&size));
@@ -4766,15 +4795,16 @@ wrap_app! {
         fn on_before_command_line_processing(&self, kind: Option<&CefString>, command: Option<&mut CommandLine>) {
             if kind.is_none_or(|kind| kind.to_string().is_empty()) {
                 if let Some(command) = command {
-                    // Windowed CEF Views need X11 here: on a Wayland session
-                    // CEF defaults to native Wayland, where the window never
-                    // appears (and X11 handles are meaningless). XWayland
-                    // works on every desktop session, so default to it unless
-                    // the launcher already chose a platform.
-                    if command.has_switch(Some(&"ozone-platform".into())) == 0
-                        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
-                        command.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"x11".into()));
+                    // On a Wayland session: native Wayland only when Settings chose it (or a flag did);
+                    // otherwise XWayland, which works on every desktop.
+                    if command.has_switch(Some(&"ozone-platform".into())) == 0 && window_shape::wayland_session() {
+                        let platform = if window_shape::wayland() { "wayland" } else { "x11" };
+                        command.append_switch_with_value(Some(&"ozone-platform".into()), Some(&platform.into()));
                     }
+                    // Native Wayland: a covered view counts as occluded and draws nothing, so an extension pop-up waiting
+                    // under the page (SettleExt) had no frame when raised and a cold one showed a flat square. Only
+                    // occluded becomes visible: tabs hidden with set_visible(0) stay hidden.
+                    if window_shape::wayland() { command.append_switch(Some(&"disable-backgrounding-occluded-windows".into())); }
                     privacy::apply(command);
                     let extensions: Vec<String> = self.extensions.iter()
                         .filter(|dir| extension_manifest_ok(std::path::Path::new(dir)))
@@ -4859,6 +4889,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let profile = if subprocess { None } else {
         let config_root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        // "Use native Wayland" is the main profile's choice: private and app windows follow it.
+        window_shape::configure_platform(arguments.iter().find_map(|a| a.strip_prefix("--user-data-dir=")).map(PathBuf::from)
+            .or_else(|| config_root.as_ref().map(|root| root.join("browsella"))));
         let profile = arguments.iter().find_map(|a| a.strip_prefix("--user-data-dir=")).map(PathBuf::from)
             .or_else(|| config_root.as_ref().map(|root| match &app_slug {
                 Some(slug) => root.join("browsella-apps").join(slug),
@@ -4918,8 +4951,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         background_color: 0xff444d59,
         ..Default::default()
     };
+    // Chosen by the setting, not a flag: a Wayland start that fails gets a second try on X11.
+    let try_wayland = window_shape::wayland() && window_shape::platform_arg().is_none();
     if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 0 {
+        if try_wayland && relaunch_on_x11() { std::process::exit(0); }
         std::process::exit(get_exit_code());
+    }
+    if try_wayland { post_delayed_task(ThreadId::UI, Some(&mut WaylandWatch::new()), 10_000); }
+    if !private && app_slug.is_none() {
+        if let Some(apps) = desktop::user_data_home().map(|home| home.join("applications")) {
+            std::thread::spawn(move || if desktop::unforce_launchers(&apps) > 0 { desktop::refresh_desktop_databases(&apps.parent().map(PathBuf::from).unwrap_or_default()); });
+        }
     }
     if private && profile.file_name().is_some_and(|n| n.to_string_lossy().starts_with("private-")) {
         let _ = PRIVATE_PROFILE.set(profile.clone());
@@ -4932,6 +4974,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = std::fs::remove_dir_all(&profile);
     }
     Ok(())
+}
+
+/// Native Wayland was chosen but did not start: the same window again on X11, which says why.
+fn relaunch_on_x11() -> bool {
+    let Some(exe) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file())
+        .or_else(|| std::env::current_exe().ok()) else { return false };
+    let mut cmd = crate::command(exe);
+    cmd.arg("--ozone-platform=x11").arg(window_shape::WAYLAND_FAILED_ARG).arg(format!("--browsella-relaunch-wait={}", std::process::id()));
+    cmd.args(std::env::args().skip(1).filter(|a| !a.starts_with("--ozone-platform") && !a.starts_with("--browsella-relaunch-wait=")));
+    spawn_detached(&mut cmd)
+}
+
+wrap_task! {
+    // shortcut: "presented" means the toolbar page reported its size, not that the compositor showed the window;
+    // a Wayland window that loads but is never mapped would pass. Needs a frame-presented signal from CEF.
+    struct WaylandWatch;
+    impl Task {
+        fn execute(&self) {
+            let shown = SHELL.with(|cell| cell.try_borrow().map_or(true, |slot| slot.as_ref().is_some_and(|shell| shell.presented.get())));
+            if !shown && relaunch_on_x11() { stop_helpers(); std::process::exit(0); }
+        }
+    }
+}
+
+wrap_task! {
+    // This run is X11 because native Wayland did not start: say so once the window is up.
+    struct WaylandNotice;
+    impl Task {
+        fn execute(&self) {
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() {
+                let Some(active) = slot.as_ref().and_then(|shell| shell.tabs.get(shell.active)?.browser()) else { return };
+                asks::notice(&active, "Native Wayland didn't start", "Browsella is using X11 (XWayland) this time. Use native Wayland stays on in Settings and is tried again at the next start.");
+            });
+            drain_pending();
+        }
+    }
 }
 
 /// Delete private-window profiles (`private-<pid>`) left by processes that
@@ -4956,10 +5034,13 @@ mod import_decrypt_tests {
 
     #[test]
     fn started_programs_get_none_of_our_files() {
-        unsafe extern "C" { fn dup(fd: i32) -> i32; }
+        unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
         use std::os::fd::AsRawFd;
         let file = std::fs::File::open("/proc/self/exe").unwrap();
-        let open = unsafe { dup(file.as_raw_fd()) }; // dup drops close-on-exec, as Chromium's sockets lack it
+        // F_DUPFD drops close-on-exec, as Chromium's sockets lack it. A high number: a low one could be the
+        // one `ls` opens for /proc/self/fd in the child, which read as a leak when tests ran in parallel.
+        let open = unsafe { fcntl(file.as_raw_fd(), 0, 500) };
+        assert!(open >= 500);
         let sees = |cmd: &mut std::process::Command| String::from_utf8(cmd.args(["-c", "ls /proc/self/fd"]).output().unwrap().stdout).unwrap()
             .split_whitespace().any(|fd| fd == open.to_string());
         assert!(sees(&mut std::process::Command::new("sh")));
@@ -5099,6 +5180,23 @@ mod desktop_tests {
     }
 
     #[test]
+    fn old_launchers_lose_only_the_forced_platform() {
+        let dir = std::env::temp_dir().join(format!("browsella-unforce-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name);
+        std::fs::write(file("browsella-app-a.desktop"), "[Desktop Entry]\nExec=/opt/B --ozone-platform=x11 --browsella-app-id=a\nX-Browsella-App-Id=a\n").unwrap();
+        std::fs::write(file("browsella.desktop"), "[Desktop Entry]\nName=--ozone-platform=x11\nExec=/opt/B --ozone-platform=x11 %U\n").unwrap();
+        std::fs::write(file("other.desktop"), "[Desktop Entry]\nExec=/opt/other --ozone-platform=x11\n").unwrap();
+        assert_eq!(desktop::unforce_launchers(&dir), 2);
+        let read = |name: &str| std::fs::read_to_string(file(name)).unwrap();
+        assert_eq!(read("browsella-app-a.desktop"), "[Desktop Entry]\nExec=/opt/B --browsella-app-id=a\nX-Browsella-App-Id=a\n");
+        assert_eq!(read("browsella.desktop"), "[Desktop Entry]\nName=--ozone-platform=x11\nExec=/opt/B %U\n");
+        assert_eq!(read("other.desktop"), "[Desktop Entry]\nExec=/opt/other --ozone-platform=x11\n");
+        assert_eq!(desktop::unforce_launchers(&dir), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn optional_command_fields_may_be_omitted_or_null() {
         let accept = |v: serde_json::Value| serde_json::from_value::<Command>(v.clone()).ok().is_some_and(|c| command_round_trips(&c, v));
         assert!(accept(json!({"type": "splitView"})));
@@ -5109,6 +5207,9 @@ mod desktop_tests {
         // A sign-in card's answer carries the password; other answers don't.
         assert!(accept(json!({"type": "answer", "id": 1, "ok": true, "text": "diver", "item": 0, "secret": "kelp"})));
         assert!(accept(json!({"type": "answer", "id": 1, "ok": false, "text": "", "item": 0})));
+        // A whole scale arrives as `1` from JavaScript and serializes back as `1.0`: every card stayed 0x0.
+        assert!(accept(json!({"type": "popoverSize", "width": 418, "height": 148, "scale": 1})));
+        assert!(accept(json!({"type": "popoverSize", "width": 418, "height": 148, "scale": 1.25})));
         // Smuggled fields are still refused.
         assert!(!accept(json!({"type": "splitView", "id": 3, "evil": 1})));
         assert!(!accept(json!({"type": "splitView", "evil": null, "x": 1})));
@@ -5223,7 +5324,7 @@ mod desktop_tests {
     #[test]
     fn desktop_entry_quotes_executable_and_accepts_links() {
         let simple = browser_entry(std::path::Path::new("/opt/Browsella-0.1.AppImage")).unwrap();
-        assert!(simple.contains("Exec=/opt/Browsella-0.1.AppImage --ozone-platform=x11 %U"));
+        assert!(simple.contains("Exec=/opt/Browsella-0.1.AppImage %U"));
         assert!(simple.contains("\nStartupWMClass=browsella\n") && simple.contains("\nIcon=browsella\n"));
         // The generated entry must pass desktop-file-validate like the packaged one.
         if std::process::Command::new("desktop-file-validate").arg("--help").output().is_ok_and(|o| o.status.success()) {
@@ -5236,7 +5337,7 @@ mod desktop_tests {
             }
         }
         let entry = browser_entry(std::path::Path::new("/opt/My Browser/App%1")).unwrap();
-        assert!(entry.contains("Exec=\"/opt/My Browser/App%%1\" --ozone-platform=x11 %U\n"));
+        assert!(entry.contains("Exec=\"/opt/My Browser/App%%1\" %U\n"));
         assert!(browser_entry(std::path::Path::new("/opt/bad\nName=Bad")).is_none());
         let cmd = serde_json::json!({"type": "defaultBrowser", "set": true});
         let parsed: Command = serde_json::from_value(cmd.clone()).unwrap();

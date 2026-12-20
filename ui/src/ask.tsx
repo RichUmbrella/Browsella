@@ -12,13 +12,16 @@ export function permissionText(kind: string): string {
     : kind.split(' and ').map(one => SITE_PERMISSIONS[one as keyof typeof SITE_PERMISSIONS]?.[1] ?? one).join(' and ');
 }
 
-const PAGE_DIALOG = {alert: 'OK', confirm: 'OK', prompt: 'OK', leave: 'Leave', reload: 'Reload'} as const;
+/** How long a permission card ignores Enter after it opens. */
+export const PERMISSION_ARM_MS = 600;
+const PAGE_DIALOG = {alert: 'OK', confirm: 'OK', prompt: 'OK', leave: 'Leave', reload: 'Reload', notice: 'OK'} as const;
 
 /** A page's alert, confirm, prompt, "leave site?" or right-click menu. */
 export function AskCard({ask, closing, bridge, focus}: {
   ask: Ask; closing: boolean; bridge: BrowserBridge; focus: (el: HTMLElement | null | undefined) => void;
 }) {
   const body = useRef<HTMLDivElement>(null);
+  const opened = useRef(performance.now());
   const [text, setText] = useState(ask.type === 'prompt' ? ask.value : '');
   const answer = (ok: boolean, item = 0) => bridge.dispatch({type: 'answer', id: ask.id, ok, text, item});
   useEffect(() => {
@@ -86,15 +89,16 @@ export function AskCard({ask, closing, bridge, focus}: {
   </Glass>;
   if (ask.type === 'permission') return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role="alertdialog"
     aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(true, 0); } }}>
     <div ref={body}>
-      {/* Blocking is the safe answer, so it has the focus and Enter. */}
-      <form onSubmit={event => { event.preventDefault(); answer(true, 0); }}>
+      {/* Enter allows, Escape blocks. Enter counts only once the card has been up a moment,
+          so a key meant for the page (a site can ask mid-typing) never allows by accident. */}
+      <form onSubmit={event => { event.preventDefault(); if (performance.now() - opened.current >= PERMISSION_ARM_MS) answer(true, 1); }}>
         <strong id="page-dialog-title">{ask.origin}</strong>
         <p id="page-dialog-text">wants to {permissionText(ask.kind)}.</p>
         <div className="actions">
-          <Button type="button" onClick={() => answer(true, 1)}>Allow</Button>
-          <Button type="submit" variant="filled">Block</Button>
+          <Button type="button" onClick={() => answer(true, 0)}>Block</Button>
+          <Button type="submit" variant="filled">Allow</Button>
         </div>
       </form>
     </div>
@@ -148,17 +152,18 @@ export function AskCard({ask, closing, bridge, focus}: {
   const [title, message] = downloads ? ['Close Browsella?', downloads === 1 ? 'A download is still running. Closing cancels it.' : `${downloads} downloads are still running. Closing cancels them.`]
     : ask.type === 'leave' ? ['Leave this page?', 'Changes you made may not be saved.']
     : ask.type === 'reload' ? ['Reload this page?', 'Changes you made may not be saved.']
+    : ask.type === 'notice' ? [ask.title, ask.text]
     : [`${ask.site} says`, ask.text];
-  return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role={ask.type === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="true"
+  return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role={ask.type === 'alert' || ask.type === 'notice' ? 'alertdialog' : 'dialog'} aria-modal="true"
     aria-labelledby="page-dialog-title" aria-describedby="page-dialog-text" style={{position: 'fixed'}}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(ask.type === 'alert'); } }}>
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(ask.type === 'alert' || ask.type === 'notice'); } }}>
     <div ref={body}>
       <form onSubmit={event => { event.preventDefault(); answer(true); }}>
         <strong id="page-dialog-title">{title}</strong>
         <p id="page-dialog-text" tabIndex={message.length > 300 ? 0 : undefined}>{message}</p>
         {ask.type === 'prompt' && <Input autoComplete="off" aria-label="Your answer" value={text} onValueChange={setText} />}
         <div className="actions">
-          {ask.type !== 'alert' && <Button type="button" onClick={() => answer(false)}>{ask.type === 'leave' || ask.type === 'reload' ? 'Stay' : 'Cancel'}</Button>}
+          {ask.type !== 'alert' && ask.type !== 'notice' && <Button type="button" onClick={() => answer(false)}>{ask.type === 'leave' || ask.type === 'reload' ? 'Stay' : 'Cancel'}</Button>}
           <Button type="submit" variant="filled">{downloads ? 'Close' : PAGE_DIALOG[ask.type]}</Button>
         </div>
       </form>

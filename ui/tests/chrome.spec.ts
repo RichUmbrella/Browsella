@@ -3,6 +3,7 @@ import { hexToHsl, hslToHex } from '../src/colour-field';
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { looksLikeUrl } from '../src/bangs';
+import { menuCard } from '../src/bridge';
 
 test('local tab state and navigation work without external requests', async ({page}) => {
   const external: string[] = [];
@@ -802,4 +803,10 @@ test('inline address completion fills in visited sites', async () => {
   expect(inlineCompletion('ever ett', seen)).toBeNull();
   expect(inlineCompletion('!g', seen)).toBeNull();
   expect(inlineCompletion('zzz', seen)).toBeNull();
+});
+
+test('menu cards free the window drag area; asks, find and previews keep it', () => {
+  for (const kind of ['more', 'extensions', 'bookmarks', 'history', 'downloads', 'suggestions', 'siteinfo', 'tabmenu:3:10:20'] as const)
+    expect(menuCard(kind)).toBe(true);
+  for (const kind of [null, 'find', 'tabpreview:3:10:20', 'ask:geo'] as const) expect(menuCard(kind)).toBe(false);
 });

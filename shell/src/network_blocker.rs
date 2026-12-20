@@ -34,6 +34,7 @@ static EARLY: std::sync::Mutex<Option<std::thread::JoinHandle<Option<Vec<u8>>>>>
 thread_local! {
     /// Blocked requests about to be answered with harmless content instead, by request id (IO thread).
     static STAND_INS: std::cell::RefCell<std::collections::BTreeMap<u64, (String, Vec<u8>)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    /// Renderer: the page-rules engine (`page_engine`).
     static ENGINE: OnceCell<Blocker> = const { OnceCell::new() };
     /// Renderer: the user's custom filters from the launch switch, beside the bundled lists.
     static CUSTOM_ENGINE: OnceCell<Option<Blocker>> = const { OnceCell::new() };
@@ -150,6 +151,12 @@ pub fn clear_blocked(browser_id: i32) {
 fn bundled_engine() -> Blocker {
     const RULES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundled-rules.dat"));
     Blocker::restore_rules(RULES).unwrap_or_else(|_| Blocker::bundled())
+}
+
+/// Renderer: the bundled lists' page rules only, a fraction of the full engine in every page process.
+fn page_engine() -> Blocker {
+    const RULES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page-rules.dat"));
+    Blocker::restore_rules(RULES).unwrap_or_else(|_| Blocker::bundled_cosmetic())
 }
 
 fn build_engine() -> Blocker { profile_engine().unwrap_or_else(bundled_engine) }
@@ -274,7 +281,7 @@ pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
         receive_allowed(&line.map(|line| CefString::from(&line.switch_value(Some(&ALLOWED_SWITCH.into()))).to_string()).unwrap_or_default());
     }
     if allowed_on(&url) { return; }
-    let mut cosmetic = ENGINE.with(|engine| engine.get_or_init(bundled_engine).cosmetic(&url));
+    let mut cosmetic = ENGINE.with(|engine| engine.get_or_init(page_engine).cosmetic(&url));
     if let Some(custom) = with_custom(|engine| engine.cosmetic(&url)) {
         cosmetic.hide_selectors.extend(custom.hide_selectors);
         cosmetic.injected_script.push_str(&custom.injected_script);
@@ -316,7 +323,7 @@ wrap_v8_handler! {
                     .map(|v| CefString::from(&v.string_value()).to_string()).collect()
             };
             let (classes, ids) = (strings(0), strings(1));
-            let mut selectors = ENGINE.with(|engine| engine.get_or_init(bundled_engine).generic_selectors(&classes, &ids, &self.exceptions));
+            let mut selectors = ENGINE.with(|engine| engine.get_or_init(page_engine).generic_selectors(&classes, &ids, &self.exceptions));
             selectors.extend(with_custom(|engine| engine.generic_selectors(&classes, &ids, &self.exceptions)).unwrap_or_default());
             if let Some(retval) = retval { *retval = v8_value_create_string(Some(&hide_css(&selectors).as_str().into())); }
             1

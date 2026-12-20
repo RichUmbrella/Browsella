@@ -31,7 +31,9 @@ enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, 
     /// A site asks for a permission (camera, location...): item 1 allows, item 0 blocks, Escape dismisses.
     Permission(Browser, String),
     /// This page's process ended: reload it?
-    Crashed(i32) }
+    Crashed(i32),
+    /// Browsella's own message: nothing to answer.
+    Notice }
 
 /// Cards that leave the keyboard in the page and give way to any other.
 fn passive(reply: &Reply) -> bool { matches!(reply, Reply::FillPassword(..)) }
@@ -82,17 +84,26 @@ wrap_task! {
                 (Reply::External(url), Some(_)) => { super::spawn_detached(crate::command("xdg-open").arg(url)); }
                 (Reply::External(_), None) => {}
                 (Reply::Permission(page, id), Some(a)) => { super::content_requests::resolve_permission(page, id, a.item == 1); }
-                (Reply::Permission(page, _), None) => super::content_requests::dismiss(page.identifier()),
+                (Reply::Permission(page, id), None) => { if let Ok(id) = id.parse() { super::content_requests::dismiss(page.identifier(), id); } }
                 (Reply::SignIn(login), Some(a)) => login.cont(Some(&a.text.as_str().into()), Some(&a.secret.as_str().into())),
                 (Reply::SignIn(login), None) => login.cancel(), // the page shows its own "not allowed" text
                 (Reply::Crashed(page), Some(_)) => { if let Some(browser) = browser_host_get_browser_by_identifier(*page) { browser.reload(); } }
                 (Reply::Crashed(_), None) => {}
+                (Reply::Notice, _) => {}
             }
         }
     }
 }
 
-fn give(reply: Reply, answer: Option<Answer>) { post_task(ThreadId::UI, Some(&mut Give::new(reply, answer))); }
+thread_local! {
+    /// The permission question last answered or closed: until its posted answer lands, the state must not ask it again.
+    static GIVEN: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+fn give(reply: Reply, answer: Option<Answer>) {
+    if let Reply::Permission(_, id) = &reply { GIVEN.set(id.clone()); }
+    post_task(ThreadId::UI, Some(&mut Give::new(reply, answer)));
+}
 
 /// What on screen `browser` belongs to: itself, or the tab that opened it when it is a pop-up card.
 fn owner(browser: &Browser) -> Option<i32> {
@@ -244,6 +255,8 @@ pub fn filling() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().and_then(
 pub fn saving_password() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SavePassword(_)))) }
 /// A website login is open: it belongs to the page's next address, so its old dialogs going away doesn't close it.
 pub fn signing_in() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SignIn(_)))) }
+/// A site's permission question is open: it hangs from the site icon in the address bar.
+pub fn asking_permission() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::Permission(..)))) }
 
 /// Another page is in this tab: the login it was asked for is over.
 pub fn page_arrived(id: i32) {
@@ -283,7 +296,7 @@ pub fn external(browser: &Browser, site: &str, url: String) {
 /// A permission question as a card. Returns true while its card is the one open.
 pub fn permission(browser: &Browser, id: &str, origin: &str, kind: &str) -> bool {
     let shown = ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(&ask.reply, Reply::Permission(_, open) if open == id)));
-    if shown { return true; }
+    if shown || GIVEN.with_borrow(|given| given == id) { return true; }
     if open() { return false; }
     let Some(tab) = owner(browser) else { return false };
     show(tab, browser.identifier(), json!({"type": "permission", "origin": origin, "kind": kind}), None, Reply::Permission(browser.clone(), id.to_owned()));
@@ -299,6 +312,9 @@ pub fn hung(browser: Option<&mut Browser>, callback: Option<&mut UnresponsivePro
 }
 /// A page's process ended: a card offers to reload it, now or when its tab is next on screen.
 pub fn crashed(browser: &Browser) { ask(browser, json!({"type": "crashed"}), Reply::Crashed(browser.identifier())); }
+
+/// A message from Browsella itself, shown over `browser`'s tab.
+pub fn notice(browser: &Browser, title: &str, text: &str) { ask(browser, json!({"type": "notice", "title": title, "text": text}), Reply::Notice); }
 
 /// The page answers again: its card goes.
 pub fn recovered(browser: Option<&mut Browser>) {

@@ -308,8 +308,8 @@ pub fn exec_arg(arg: &str) -> String {
 pub struct Launch<'a> { pub exe: &'a str, pub slug: &'a str, pub url: &'a str, pub scope: &'a str, pub name: &'a str }
 
 pub fn exec_line(l: &Launch) -> String {
-    // Same platform as the install-time launch and Browsella's own entry.
-    format!("{} --ozone-platform=x11 --browsella-app-id={} --browsella-app-url={} --browsella-app-scope={} --browsella-app-name={}",
+    // No platform flag: the app follows Settings → Use native Wayland, as Browsella's own entry does.
+    format!("{} --browsella-app-id={} --browsella-app-url={} --browsella-app-scope={} --browsella-app-name={}",
         exec_arg(l.exe), l.slug, exec_arg(l.url), exec_arg(l.scope), exec_arg(l.name))
 }
 
