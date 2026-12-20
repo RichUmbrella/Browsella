@@ -306,7 +306,9 @@ impl Shell {
                 let asked = UNDERS.with_borrow(|m| m.values().any(|(o, ..)| *o == open));
                 UNDER_WANT.set(Some(job.clone()));
                 if !asked { self.request_under_capture(); }
-                // Meanwhile the last photo of this tab, where it still fits and is recent.
+                // Meanwhile the last photo of this tab, where it still fits and is recent. Not under suggestions:
+                // below the card it is all there is of the page, and the page may have scrolled or changed since.
+                if self.popover_kind.as_deref() == Some("suggestions") { return; }
                 let id = self.tabs.get(self.active).and_then(|t| t.browser()).map(|b| b.identifier());
                 let rect = self.tab_rects.get(self.active).map(|c| c.get());
                 let last = UNDER_LAST.with_borrow(|last| last.as_ref()
@@ -445,9 +447,10 @@ impl Shell {
     }
 
     /// Wayland: hold a new card back until its backdrop is on it, so it opens with its final look
-    /// instead of a flat tint that changes ~120 ms later. Not suggestions: they follow typing.
+    /// instead of a flat tint that changes ~120 ms later. Suggestions too: their view is taller than the
+    /// card, and below it the backdrop stands in for the page, so a late or old one showed as a flash.
     pub(super) fn show_when_backed(&self) -> bool {
-        if !window_shape::wayland() || self.popover_kind.as_deref() == Some("suggestions") { return false; }
+        if !window_shape::wayland() { return false; }
         // Only while a backdrop is on its way.
         let card = (UNDER_OPEN.get(), self.popover_rect.get());
         if UNDER_CARD.get() != card || UNDER_DONE.get() == card { return false; }

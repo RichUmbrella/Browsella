@@ -269,8 +269,7 @@ pub fn announce_allowed(frames: impl Iterator<Item = Frame>) {
 /// Generic rules (`##.ad`) go by the class names and ids the page uses, asked of the engine as they appear.
 // shortcut: renderers are sandboxed and cannot read the profile: they use the bundled lists plus the
 // custom filters from their launch switch; updated list copies' site rules arrive by message
-// (`profile_cosmetic`), their scriptlets and generic rules do not. Procedural (`:has-text`, `:remove()`)
-// filters are not applied.
+// (`profile_cosmetic`), their scriptlets, generic and procedural rules do not.
 pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     let (Some(frame), Some(context)) = (frame, context) else { return };
     let url = CefString::from(&frame.url()).to_string();
@@ -287,10 +286,18 @@ pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
         cosmetic.injected_script.push_str(&custom.injected_script);
         cosmetic.generichide |= custom.generichide;
         cosmetic.exceptions.extend(custom.exceptions);
+        cosmetic.procedural_actions.extend(custom.procedural_actions);
     }
+    // adblock-rust (without its CSS parser) files procedural selectors with no action as plain ones,
+    // which a stylesheet would drop: hand them to the procedural script instead.
+    let (plain, procedural): (Vec<String>, Vec<String>) = cosmetic.hide_selectors.into_iter().partition(|selector| !procedural_selector(selector));
+    cosmetic.hide_selectors = plain;
+    cosmetic.procedural_actions.extend(procedural.iter().map(|selector| serde_json::json!({"selector": [{"type": "css-selector", "arg": selector}]}).to_string()));
+    // Each entry is already JSON (adblock-rust's format).
+    let procedural = format!("[{}]", cosmetic.procedural_actions.join(","));
     let css = serde_json::to_string(&hide_css(&cosmetic.hide_selectors)).unwrap_or_default();
     // uBO scriptlets expect a `scriptletGlobals` object; the function keeps it, `hide` and helpers off `window`.
-    let script = format!("(hide)=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet(),g=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s,g]}};a();document.addEventListener('DOMContentLoaded',a);{GENERIC_SCRIPT}}}catch(e){{}}}}",
+    let script = format!("(hide)=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet(),g=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s,g]}};a();document.addEventListener('DOMContentLoaded',a);{GENERIC_SCRIPT}\n;({PROCEDURAL_SCRIPT})({procedural},s)}}catch(e){{}}}}",
         cosmetic.injected_script);
     // CEF's Eval does nothing unless both out-params are supplied.
     let (mut result, mut exception) = (None, None);
@@ -302,14 +309,24 @@ pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     run.execute_function_with_context(Some(&mut context.clone()), None, Some(&[hide]));
 }
 
+/// uBO's procedural operators, which no stylesheet understands (see procedural.js).
+fn procedural_selector(selector: &str) -> bool {
+    [":has-text(", ":-abp-contains(", ":contains(", ":upward(", ":xpath(", ":min-text-length(", ":matches-css(", ":matches-css-before(",
+        ":matches-css-after(", ":matches-attr(", ":matches-path(", ":watch-attr("].iter().any(|op| selector.contains(op))
+}
+
 fn hide_css(selectors: &[String]) -> String { selectors.iter().map(|selector| format!("{selector}{{display:none!important}}\n")).collect() }
 
+/// Runs procedural and action filters (`:has-text`, `:upward`, `:style`, `:remove()`) on the page as it changes.
+const PROCEDURAL_SCRIPT: &str = include_str!("procedural.js");
+
 /// Watches the page for class names and ids, a batch at a time, and adds the generic rules that match to `g`.
-const GENERIC_SCRIPT: &str = "if(hide){const seen=new Set();let C=[],I=[],q=0,all='';\
+/// Each batch is flushed in the observer callback, which runs before the next paint, so ads never draw first.
+const GENERIC_SCRIPT: &str = "if(hide){const seen=new Set();let C=[],I=[],all='';\
 const take=e=>{if(seen.size>20000)return;if(e.id&&!seen.has('#'+e.id)){seen.add('#'+e.id);I.push(e.id)}for(const c of e.classList||[])if(!seen.has('.'+c)){seen.add('.'+c);C.push(c)}};\
-const flush=()=>{q=0;if(!C.length&&!I.length)return;const css=hide(C,I);C=[];I=[];if(css){all+=css;g.replaceSync(all)}};\
+const flush=()=>{if(!C.length&&!I.length)return;const css=hide(C,I);C=[];I=[];if(css){all+=css;g.replaceSync(all)}};\
 const walk=n=>{if(n.nodeType!==1)return;take(n);for(const e of n.querySelectorAll('[class],[id]'))take(e)};\
-new MutationObserver(ms=>{for(const m of ms){if(m.type==='attributes')take(m.target);else for(const n of m.addedNodes)walk(n)}if(!q)q=setTimeout(flush,50)}).observe(document,{childList:true,subtree:true,attributes:true,attributeFilter:['class','id']});\
+new MutationObserver(ms=>{for(const m of ms){if(m.type==='attributes')take(m.target);else for(const n of m.addedNodes)walk(n)}flush()}).observe(document,{childList:true,subtree:true,attributes:true,attributeFilter:['class','id']});\
 document.addEventListener('DOMContentLoaded',()=>{walk(document.documentElement);flush()})}";
 
 wrap_v8_handler! {
