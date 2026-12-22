@@ -1505,7 +1505,7 @@ wrap_context_menu_handler! {
                 CTX_CUT => { if let Some(f) = frame { f.cut(); } }
                 CTX_COPY => { if let Some(f) = frame { f.copy(); } }
                 CTX_PASTE => { if let Some(f) = frame { f.paste(); } }
-                CTX_RELOAD => { if let Some(b) = browser { b.reload(); } }
+                CTX_RELOAD => { if let Some(b) = browser { super::asks::reload(b); } }
                 CTX_PIP => { if let Some(b) = browser { super::pip::toggle(b); } }
                 spell if (CTX_SPELL..CTX_SPELL + 5).contains(&spell) => {
                     let mut list = CefStringList::new();

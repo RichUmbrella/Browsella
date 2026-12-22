@@ -74,7 +74,7 @@ pub fn set_allowed(site: &str, allowed: bool) -> std::io::Result<()> {
         if allowed { if set.len() < 1000 { set.insert(site); } } else { set.remove(&site); }
         set.iter().cloned().collect::<Vec<_>>().join("\n")
     };
-    if let Some(profile) = saved_settings() { fs::write(profile.join("blocking-allowed-sites.txt"), list)?; }
+    if let Some(profile) = saved_settings() { super::vault::write_atomic(&profile.join("blocking-allowed-sites.txt"), list.as_bytes())?; }
     Ok(())
 }
 
@@ -100,7 +100,7 @@ pub fn custom_filters() -> String { CUSTOM.lock().map(|text| text.clone()).unwra
 pub fn set_custom_filters(text: &str) -> std::io::Result<()> {
     if text.len() > 1024 * 1024 { return Err(std::io::Error::other("too long")); }
     let Some(profile) = SETTINGS.get() else { return Ok(()) };
-    if saved_settings().is_some() { fs::write(profile.join("custom-filters.txt"), text)?; }
+    if saved_settings().is_some() { super::vault::write_atomic(&profile.join("custom-filters.txt"), text.as_bytes())?; }
     if let Ok(mut custom) = CUSTOM.lock() { *custom = text.to_owned(); }
     // Requests keep the old rules until the new ones are compiled; only the latest save counts.
     rebuild();

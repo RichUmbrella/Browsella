@@ -2918,8 +2918,12 @@ impl Shell {
                 refresh_top_sites(&self.history);
             }
             Command::DeleteHistory { urls } => {
-                if urls.len() > 160 { return None; }
-                self.history.retain(|visit| !urls.iter().any(|url| url == &visit.url));
+                // As many as the history holds: everything on the page can be ticked.
+                if urls.len() > 1000 { return None; }
+                self.history.retain(|visit| !urls.contains(&visit.url));
+                // Or "Reopen closed tab" brings a deleted page back.
+                self.closed_tabs.retain(|tab| !urls.contains(&tab.0));
+                self.tabs_dirty.set(true);
                 refresh_top_sites(&self.history);
             }
             Command::RetryDownload { url } => {
@@ -3057,7 +3061,7 @@ impl Shell {
             }
             Command::Back => active.go_back(),
             Command::Forward => active.go_forward(),
-            Command::Reload => active.reload(),
+            Command::Reload => asks::reload(&active),
             Command::Navigate { input } => {
                 content_requests::user_acted(active.identifier());
                 if asks::opening_app() { let _ = self.set_popover(None); }
@@ -3479,7 +3483,7 @@ impl Shell {
                 } };
                 network_blocker::set_allowed(&site, allowed).ok()?;
                 self.announce_rules();
-                if let Some(browser) = self.tabs.get(self.active).and_then(|t| t.browser()) { browser.reload(); }
+                if let Some(browser) = self.tabs.get(self.active).and_then(|t| t.browser()) { asks::reload(&browser); }
             }
             Command::SetCustomFilters { text } => { network_blocker::set_custom_filters(&text).ok()?; self.announce_rules(); }
             Command::SetAskWhereToSave { enabled } => { content_requests::set_ask_where(enabled).ok()?; }

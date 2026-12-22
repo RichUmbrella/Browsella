@@ -2141,7 +2141,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <p className="settings-note" role="status">
           {shortcutError || (capturing
             ? 'Press a key combination; Escape cancels.'
-            : 'Shortcuts apply to the browser chrome. Find and Reader also work while a page has focus.')}
+            : 'Shortcuts also work while you are typing in a page.')}
         </p>
         <div className="shortcuts-actions"><Button size="sm" onClick={resetShortcuts}>Reset shortcuts</Button></div>
       </section>

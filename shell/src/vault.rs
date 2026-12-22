@@ -66,7 +66,7 @@ fn open(key: &LessSafeKey, bytes: &[u8]) -> Option<Contents> {
     contents
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     let result = (|| {

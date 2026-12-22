@@ -88,7 +88,7 @@ pub fn set_excluded(site: &str, excluded: bool) -> bool {
     let Ok(mut all) = EXCLUDED.lock() else { return false };
     if excluded { if all.len() >= 200 { return false; } all.insert(host); } else { all.remove(&host); }
     if let Some(profile) = SETTINGS.get() {
-        let _ = fs::write(profile.join("tab-freeze-exclusions"), all.iter().map(|h| format!("{h}\n")).collect::<String>());
+        let _ = super::vault::write_atomic(&profile.join("tab-freeze-exclusions"), all.iter().map(|h| format!("{h}\n")).collect::<String>().as_bytes());
     }
     true
 }

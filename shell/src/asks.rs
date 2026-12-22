@@ -32,6 +32,8 @@ enum Reply { Menu(RunContextMenuCallback), Dialog(JsdialogCallback), Leave(i32, 
     Permission(Browser, String),
     /// This page's process ended: reload it?
     Crashed(i32),
+    /// Reloading this page sends its form again: do it?
+    Repost(Browser),
     /// Browsella's own message: nothing to answer.
     Notice }
 
@@ -87,7 +89,10 @@ wrap_task! {
                 (Reply::Permission(page, id), None) => { if let Ok(id) = id.parse() { super::content_requests::dismiss(page.identifier(), id); } }
                 (Reply::SignIn(login), Some(a)) => login.cont(Some(&a.text.as_str().into()), Some(&a.secret.as_str().into())),
                 (Reply::SignIn(login), None) => login.cancel(), // the page shows its own "not allowed" text
-                (Reply::Crashed(page), Some(_)) => { if let Some(browser) = browser_host_get_browser_by_identifier(*page) { browser.reload(); } }
+                (Reply::Crashed(page), Some(_)) => { if let Some(browser) = browser_host_get_browser_by_identifier(*page) { reload(&browser); } }
+                // Unlike CEF's own reload, this one doesn't stop at a form.
+                (Reply::Repost(page), Some(_)) => { if let Some(host) = page.host() { host.execute_dev_tools_method(0, Some(&"Page.reload".into()), None); } }
+                (Reply::Repost(_), None) => {}
                 (Reply::Crashed(_), None) => {}
                 (Reply::Notice, _) => {}
             }
@@ -316,6 +321,12 @@ pub fn hung(browser: Option<&mut Browser>, callback: Option<&mut UnresponsivePro
 }
 /// A page's process ended: a card offers to reload it, now or when its tab is next on screen.
 pub fn crashed(browser: &Browser) { ask(browser, json!({"type": "crashed"}), Reply::Crashed(browser.identifier())); }
+
+/// Reloads a page, asking first when that sends a form again: CEF's reload then does nothing at all, without a word.
+pub fn reload(browser: &Browser) {
+    let form = browser.host().and_then(|host| host.visible_navigation_entry()).is_some_and(|entry| entry.has_post_data() != 0);
+    if form { ask(browser, json!({"type": "repost"}), Reply::Repost(browser.clone())); } else { browser.reload(); }
+}
 
 /// A message from Browsella itself, shown over `browser`'s tab.
 pub fn notice(browser: &Browser, title: &str, text: &str) { ask(browser, json!({"type": "notice", "title": title, "text": text}), Reply::Notice); }

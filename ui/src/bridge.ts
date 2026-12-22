@@ -27,7 +27,7 @@ export type SitePermissionKind = keyof typeof SITE_PERMISSIONS | keyof typeof SI
 /** A page dialog or page menu the shell wants drawn and answered. */
 export type Ask = { id: number } & (
   | { type: 'alert' | 'confirm' | 'prompt'; site: string; text: string; value: string }
-  | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'hung' } | { type: 'crashed' }
+  | { type: 'leave'; downloads?: number } | { type: 'reload' } | { type: 'repost' } | { type: 'hung' } | { type: 'crashed' }
   /** Something Browsella itself has to say (native Wayland didn't start): OK only. */
   | { type: 'notice'; title: string; text: string }
   /** A site or proxy asks for a username and password (HTTP authentication). */

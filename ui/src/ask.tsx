@@ -14,7 +14,7 @@ export function permissionText(kind: string): string {
 
 /** How long a permission card ignores Enter after it opens. */
 export const PERMISSION_ARM_MS = 600;
-const PAGE_DIALOG = {alert: 'OK', confirm: 'OK', prompt: 'OK', leave: 'Leave', reload: 'Reload', notice: 'OK'} as const;
+const PAGE_DIALOG = {alert: 'OK', confirm: 'OK', prompt: 'OK', leave: 'Leave', reload: 'Reload', repost: 'Send again', notice: 'OK'} as const;
 
 /** A page's alert, confirm, prompt, "leave site?" or right-click menu. */
 export function AskCard({ask, closing, bridge, focus}: {
@@ -152,6 +152,7 @@ export function AskCard({ask, closing, bridge, focus}: {
   const [title, message] = downloads ? ['Close Browsella?', downloads === 1 ? 'A download is still running. Closing cancels it.' : `${downloads} downloads are still running. Closing cancels them.`]
     : ask.type === 'leave' ? ['Leave this page?', 'Changes you made may not be saved.']
     : ask.type === 'reload' ? ['Reload this page?', 'Changes you made may not be saved.']
+    : ask.type === 'repost' ? ['Send the form again?', 'This page came from a form you sent. Reloading sends it once more, which can repeat a purchase or a message.']
     : ask.type === 'notice' ? [ask.title, ask.text]
     : [`${ask.site} says`, ask.text];
   return <Glass className={`chrome-popover page-dialog${card}`} variant="regular" role={ask.type === 'alert' || ask.type === 'notice' ? 'alertdialog' : 'dialog'} aria-modal="true"
