@@ -48,6 +48,44 @@ export default defineConfig({
 	});`);
     },
   }, {
+    // Glisse measures every lens on every frame for as long as one exists: the toolbar never rested (2-3 % of a
+    // core at 60 Hz, more on a faster monitor). Once nothing has happened for half a second and no animation
+    // runs, wait for the next change; the slow timer catches what gives no sign (a picture finishing).
+    name: 'browsella-glisse-rest',
+    transform(code, id) {
+      if (!id.includes('/node_modules/glisse/dist/index.js')) return null;
+      // "ticking = lenses.size ? requestAnimationFrame(tick) : 0;" and the one that runs while nothing was painted.
+      const loops = code.split(/(?<=\.size \? )requestAnimationFrame(?=\([\w$]+\) : 0;)|(?<=else ticking\$1 = )requestAnimationFrame(?=\(tick\$1\);)/);
+      if (loops.length !== 6) throw new Error('glisse changed: revisit browsella-glisse-rest');
+      code = loops.join('nextLook');
+      return code + `
+let lastChange = 0, slowLook = 0;
+const resting = new Set();
+function look() {
+	clearTimeout(slowLook);
+	slowLook = 0;
+	for (const tick of resting) requestAnimationFrame(tick);
+	resting.clear();
+}
+function changed() {
+	lastChange = performance.now();
+	if (resting.size) look();
+}
+if (typeof document !== "undefined") {
+	for (const sign of ["pointermove", "pointerdown", "pointerup", "pointerout", "wheel", "scroll", "keydown", "input", "focusin", "focusout", "transitionrun", "animationstart", "load", "visibilitychange"])
+		document.addEventListener(sign, changed, { capture: true, passive: true });
+	addEventListener("resize", changed);
+	new MutationObserver(changed).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+}
+function nextLook(tick) {
+	if (performance.now() - lastChange < 500 || document.getAnimations().some((a) => a.playState === "running")) return requestAnimationFrame(tick);
+	resting.add(tick);
+	slowLook ||= setTimeout(look, 1000);
+	return -2;
+}
+`;
+    },
+  }, {
     name: 'browsella-bundled-glisse',
     apply: 'build',
     transformIndexHtml: {

@@ -9,7 +9,8 @@ const ALLOWED_SWITCH: &str = "browsella-blocking-allowed";
 const CUSTOM_SWITCH: &str = "browsella-custom-filters";
 /// Linux refuses one argument over 128 KiB; longer custom filters stay browser-side only.
 const CUSTOM_SWITCH_MAX: usize = 100 * 1024;
-pub const ALLOWED_MESSAGE: &str = "browsella-blocking-allowed";
+/// Browser to running page processes: the three settings below that new ones get as switches.
+pub const RULES_MESSAGE: &str = "browsella-blocking-rules";
 pub const COSMETIC_MESSAGE: &str = "browsella-profile-cosmetic";
 /// The network engine uses the profile's lists (custom filters, updated copies), which renderers can't read.
 static PROFILE_RULES: AtomicBool = AtomicBool::new(false);
@@ -36,8 +37,10 @@ thread_local! {
     static STAND_INS: std::cell::RefCell<std::collections::BTreeMap<u64, (String, Vec<u8>)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
     /// Renderer: the page-rules engine (`page_engine`).
     static ENGINE: OnceCell<Blocker> = const { OnceCell::new() };
-    /// Renderer: the user's custom filters from the launch switch, beside the bundled lists.
-    static CUSTOM_ENGINE: OnceCell<Option<Blocker>> = const { OnceCell::new() };
+    /// Renderer: the user's custom filters (`Some(None)`: there are none), beside the bundled lists.
+    static CUSTOM_ENGINE: std::cell::RefCell<Option<Option<Blocker>>> = const { std::cell::RefCell::new(None) };
+    /// Renderer: blocking switched on or off since this process started.
+    static SWITCHED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// The browser's network engine on the IO thread, with the generation it was built for.
     static NETWORK: std::cell::RefCell<Option<(u64, Blocker)>> = const { std::cell::RefCell::new(None) };
     /// The lists' redirect-skipping rules (IO thread), with their generation.
@@ -75,8 +78,18 @@ pub fn set_allowed(site: &str, allowed: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Renderer: the settings changed; the next page load goes by them.
+pub fn receive_rules(message: &ProcessMessage) {
+    let Some(args) = message.argument_list() else { return };
+    receive_allowed(&CefString::from(&args.string(0)).to_string());
+    CUSTOM_ENGINE.with_borrow_mut(|slot| *slot = Some(custom_engine(&CefString::from(&args.string(1)).to_string())));
+    SWITCHED.set(Some(args.bool(2) != 0));
+}
+
+fn custom_engine(text: &str) -> Option<Blocker> { (!text.trim().is_empty()).then(|| Blocker::from_list(text)) }
+
 /// Renderer: the allow list sent by the browser process.
-pub fn receive_allowed(list: &str) {
+fn receive_allowed(list: &str) {
     if let Ok(mut set) = ALLOWED.write() { *set = Some(list.split(',').filter(|s| !s.is_empty()).map(Into::into).collect()); }
 }
 
@@ -254,7 +267,7 @@ fn profile_lists<T>(custom: bool, build: fn(&[(&str, bool)]) -> T) -> Option<T> 
     let (community, ublock, custom) = (read("network-filters.txt"), read("ublock-filters.txt"), read("custom-filters.txt").filter(|_| custom));
     if community.is_none() && ublock.is_none() && custom.is_none() { return None; }
     let mut lists: Vec<(&str, bool)> = browsella_blocker::BUNDLED_LISTS.iter().copied()
-        .filter(|(_, trusted)| if *trusted { ublock.is_none() } else { community.is_none() }).collect();
+        .filter(|(text, trusted)| *text == browsella_blocker::OWN_LIST || if *trusted { ublock.is_none() } else { community.is_none() }).collect();
     lists.extend(community.as_deref().map(|rules| (rules, false)));
     lists.extend(ublock.as_deref().map(|rules| (rules, true)));
     lists.extend(custom.as_deref().map(|rules| (rules, false)));
@@ -262,13 +275,12 @@ fn profile_lists<T>(custom: bool, build: fn(&[(&str, bool)]) -> T) -> Option<T> 
 }
 
 /// Browser process: tells new renderers whether to apply cosmetic filters and scriptlets.
-// shortcut: renderers already running keep the setting they started with until they exit.
+/// Later changes reach the running ones by `announce_rules`.
 pub fn child_process_launch(command_line: Option<&mut CommandLine>) {
     let Some(command_line) = command_line else { return };
     if !enabled() { command_line.append_switch(Some(&NO_COSMETIC.into())); }
     let sites = allowed_sites().join(",");
     if !sites.is_empty() { command_line.append_switch_with_value(Some(&ALLOWED_SWITCH.into()), Some(&sites.as_str().into())); }
-    // shortcut: like the switch above, a running page process keeps the filters it started with.
     let custom = custom_filters();
     if !custom.trim().is_empty() && custom.len() <= CUSTOM_SWITCH_MAX {
         command_line.append_switch_with_value(Some(&CUSTOM_SWITCH.into()), Some(&custom.as_str().into()));
@@ -277,18 +289,24 @@ pub fn child_process_launch(command_line: Option<&mut CommandLine>) {
 
 /// Renderer: the custom filters' engine, if this process was given any.
 fn with_custom<T>(read: impl FnOnce(&Blocker) -> T) -> Option<T> {
-    CUSTOM_ENGINE.with(|cell| cell.get_or_init(|| {
+    if CUSTOM_ENGINE.with_borrow(|slot| slot.is_none()) {
         let text = command_line_get_global().map(|line| CefString::from(&line.switch_value(Some(&CUSTOM_SWITCH.into()))).to_string()).unwrap_or_default();
-        (!text.trim().is_empty()).then(|| Blocker::from_list(&text))
-    }).as_ref().map(read))
+        CUSTOM_ENGINE.set(Some(custom_engine(&text)));
+    }
+    CUSTOM_ENGINE.with_borrow(|slot| slot.as_ref().and_then(|engine| engine.as_ref()).map(read))
 }
 
-/// Browser process: running page processes learn a changed allow list (new ones get the switch).
-pub fn announce_allowed(frames: impl Iterator<Item = Frame>) {
-    let sites = allowed_sites().join(",");
+/// Browser process: running page processes learn changed settings (new ones get the switches).
+// shortcut: a frame from another site inside a page learns them only if a tab shows that site too.
+pub fn announce_rules(frames: impl Iterator<Item = Frame>) {
+    let (sites, custom) = (allowed_sites().join(","), custom_filters());
     for frame in frames {
-        if let Some(mut message) = process_message_create(Some(&ALLOWED_MESSAGE.into())) {
-            if let Some(args) = message.argument_list() { args.set_string(0, Some(&sites.as_str().into())); }
+        if let Some(mut message) = process_message_create(Some(&RULES_MESSAGE.into())) {
+            if let Some(args) = message.argument_list() {
+                args.set_string(0, Some(&sites.as_str().into()));
+                args.set_string(1, Some(&custom.as_str().into()));
+                args.set_bool(2, enabled() as i32);
+            }
             frame.send_process_message(ProcessId::RENDERER, Some(&mut message));
         }
     }
@@ -299,7 +317,7 @@ pub fn announce_allowed(frames: impl Iterator<Item = Frame>) {
 /// so the page's CSP and Trusted Types stay intact; constructed stylesheets are not CSP-gated.
 /// Generic rules (`##.ad`) go by the class names and ids the page uses, asked of the engine as they appear.
 // shortcut: renderers are sandboxed and cannot read the profile: they use the lists as of this start
-// (`load_page_rules`) plus the custom filters from their launch switch; site hiding rules updated since
+// (`load_page_rules`) plus the custom filters from their launch switch or a later message; site hiding rules updated since
 // arrive by message (`profile_cosmetic`), scriptlets, generic and procedural rules at the next start.
 pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     let Some(frame) = frame else { return };
@@ -313,7 +331,7 @@ fn inject(frame: &Frame, context: Option<&V8Context>) {
     let url = CefString::from(&frame.url()).to_string();
     if !url.starts_with("https://") && !url.starts_with("http://") { return; }
     let line = command_line_get_global();
-    if line.as_ref().is_some_and(|line| line.has_switch(Some(&NO_COSMETIC.into())) != 0) { return; }
+    if !SWITCHED.get().unwrap_or_else(|| line.as_ref().is_none_or(|line| line.has_switch(Some(&NO_COSMETIC.into())) == 0)) { return; }
     if ALLOWED.read().is_ok_and(|set| set.is_none()) {
         receive_allowed(&line.map(|line| CefString::from(&line.switch_value(Some(&ALLOWED_SWITCH.into()))).to_string()).unwrap_or_default());
     }
@@ -339,16 +357,17 @@ fn inject(frame: &Frame, context: Option<&V8Context>) {
     let procedural = format!("[{}]", cosmetic.procedural_actions.join(","));
     let css = serde_json::to_string(&hide_css(&cosmetic.hide_selectors)).unwrap_or_default();
     // uBO scriptlets expect a `scriptletGlobals` object; the function keeps it, `hide` and helpers off `window`.
-    let script = format!("(hide)=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet(),g=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s,g]}};a();document.addEventListener('DOMContentLoaded',a);{GENERIC_SCRIPT}\n;({PROCEDURAL_SCRIPT})({procedural},s);({CSP_SCRIPT})({csp})}}catch(e){{}}}}",
+    let script = format!("(hide,socket)=>{{{SOCKET_SCRIPT};const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet(),g=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s,g]}};a();document.addEventListener('DOMContentLoaded',a);{GENERIC_SCRIPT}\n;({PROCEDURAL_SCRIPT})({procedural},s);({CSP_SCRIPT})({csp})}}catch(e){{}}}}",
         cosmetic.injected_script);
     // CEF's Eval does nothing unless both out-params are supplied.
     let (mut result, mut exception) = (None, None);
     context.eval(Some(&script.as_str().into()), None, 0, Some(&mut result), Some(&mut exception));
     let Some(run) = result.filter(|f| f.is_function() != 0) else { return };
+    let mut socket = v8_value_create_function(Some(&"socket".into()), Some(&mut SocketCheck::new(url.clone())));
     let hide = if cosmetic.generichide { v8_value_create_null() } else {
         v8_value_create_function(Some(&"hide".into()), Some(&mut GenericHide::new(Arc::new(cosmetic.exceptions))))
     };
-    if run.execute_function_with_context(Some(&mut context.clone()), None, Some(&[hide])).is_none() {
+    if run.execute_function_with_context(Some(&mut context.clone()), None, Some(&[hide, socket.take()])).is_none() {
         // CEF can't call into a window that was reused (see BLANK), only run a script there.
         // shortcut: without `hide`, so rules by class name or id for every site are left out in such a window.
         post_task(ThreadId::RENDERER, Some(&mut RunInFrame::new(frame.clone(), format!("({script})(null)"))));
@@ -423,6 +442,35 @@ wrap_v8_handler! {
             let mut selectors = ENGINE.with(|engine| engine.get_or_init(page_engine).generic_selectors(&classes, &ids, &self.exceptions));
             selectors.extend(with_custom(|engine| engine.generic_selectors(&classes, &ids, &self.exceptions)).unwrap_or_default());
             if let Some(retval) = retval { *retval = v8_value_create_string(Some(&hide_css(&selectors).as_str().into())); }
+            1
+        }
+    }
+}
+
+/// The bundled lists' whole-host rules as sorted hashes, part of the program: every page process shares one copy.
+const SOCKET_HOSTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/socket-hosts.dat"));
+
+/// CEF never asks about WebSockets, so the page's own constructor does. A blocked one fails to connect, as if the server were gone.
+// shortcut: by whole host only (rules for one path or `$websocket` alone are left out), and not inside workers.
+const SOCKET_SCRIPT: &str = "if(socket&&window.WebSocket){const W=WebSocket,P=new Proxy(W,{construct(t,a,n){try{if(a.length&&socket(new URL(a[0],document.baseURI).href))a=['wss://blocked.invalid/']}catch{}\
+return Reflect.construct(t,a,n===P?t:n)}});W.prototype.constructor=P;window.WebSocket=P}";
+
+fn socket_listed(url: &str, page: &str) -> bool {
+    browsella_blocker::third_party(url, page) && host_of(url).is_some_and(|host| browsella_blocker::host_listed(SOCKET_HOSTS, &host))
+}
+
+fn socket_blocked(url: &str, page: &str) -> bool {
+    let url = url.replacen("ws", "http", url.starts_with("ws") as usize);
+    socket_listed(&url, page) || with_custom(|engine| engine.matches(&url, page, "websocket", "GET").unwrap_or(false)).unwrap_or(false)
+}
+
+wrap_v8_handler! {
+    struct SocketCheck { page: String }
+    impl V8Handler {
+        fn execute(&self, _name: Option<&CefString>, _object: Option<&mut V8Value>, arguments: Option<&[Option<V8Value>]>,
+                   retval: Option<&mut Option<V8Value>>, _exception: Option<&mut CefString>) -> i32 {
+            let url = arguments.and_then(|args| args.first()?.as_ref()).filter(|v| v.is_string() != 0).map(|v| CefString::from(&v.string_value()).to_string()).unwrap_or_default();
+            if let Some(retval) = retval { *retval = v8_value_create_bool(socket_blocked(&url, &self.page) as i32); }
             1
         }
     }
@@ -507,6 +555,18 @@ fn verdict(url: &str, initiator: &str, kind: &str, method: &str) -> Verdict {
 /// Sends the request on without its tracking parameters. Only a GET can go again as it was.
 fn clean(request: &mut Request, verdict: Verdict) {
     if let Some(url) = verdict.cleaned_url.filter(|_| CefString::from(&request.method()).to_string() == "GET") { request.set_url(Some(&url.as_str().into())); }
+}
+
+wrap_request_context_handler! {
+    pub struct WorkerRequests;
+    impl RequestContextHandler {
+        fn resource_request_handler(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>,
+            _navigation: i32, download: i32, initiator: Option<&CefString>, _disable_default: Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            // Only websites' workers: extensions and the browser itself are not filtered.
+            let origin = initiator.map(CefString::to_string).filter(|origin| origin.starts_with("https://") || origin.starts_with("http://"))?;
+            (browser.is_none() && download == 0).then(|| NetworkFilter::new(origin, String::new()))
+        }
+    }
 }
 
 wrap_resource_request_handler! {
@@ -610,6 +670,7 @@ mod tests {
         assert!(actual.injected_script.contains("jsonPrune("));
         assert!(actual.hide_selectors.iter().any(|rule| rule.contains("ytd-ad-slot-renderer")));
         assert_eq!(expected.hide_selectors.len(), actual.hide_selectors.len());
+        assert!(socket_listed("https://stats.g.doubleclick.net/live", "https://news.example/") && !socket_listed("https://chat.news.example/", "https://news.example/"));
         for url in ["https://googleads.g.doubleclick.net/pagead/id", "https://i.ytimg.com/vi/x/hqdefault.jpg"] {
             assert_eq!(cached.matches(url, site, "xmlhttprequest", "GET").unwrap(),
                        parsed.matches(url, site, "xmlhttprequest", "GET").unwrap());

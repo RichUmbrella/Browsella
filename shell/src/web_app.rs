@@ -97,6 +97,16 @@ pub fn default_scope(start: &Url) -> Url {
     scope
 }
 
+/// Whether `to` signs in for the app at `scope`: OAuth or SAML, or an address that names the app as where to return.
+pub fn signs_in(scope: &str, to: &str) -> bool {
+    let (Ok(scope), Ok(to)) = (Url::parse(scope), Url::parse(to)) else { return false };
+    let query: Vec<_> = to.query_pairs().map(|(name, value)| (name.to_ascii_lowercase(), value)).collect();
+    let has = |wanted: &str| query.iter().any(|(name, _)| name == wanted);
+    has("samlrequest") || (has("client_id") && (has("redirect_uri") || has("response_type")))
+        || query.iter().any(|(name, value)| ["redirect", "return", "continue", "next", "callback", "wreply"].iter().any(|start| name.starts_with(start))
+            && Url::parse(value).is_ok_and(|back| http_url(&back) && back.host_str() == scope.host_str()))
+}
+
 /// Is `url` inside `scope`? Same origin and the path starts with the
 /// scope's path (manifest spec "within scope").
 pub fn in_scope(scope: &str, url: &str) -> bool {

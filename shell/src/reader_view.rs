@@ -17,6 +17,15 @@ pub fn open_tab() -> Option<i32> {
     (tab >= 0 && open).then_some(tab)
 }
 
+/// Keys go to the reader, not to the page it covers. False when `tab` shows its page.
+pub fn take_keyboard(tab: Option<i32>) -> bool {
+    if tab.is_none() || open_tab() != tab { return false; }
+    let Some(reader) = READER_VIEW.with_borrow(Option::clone) else { return false };
+    reader.request_focus();
+    if let Some(host) = reader.browser().and_then(|b| b.host()) { host.set_focus(1); }
+    true
+}
+
 pub fn close() -> bool {
     READER_TAB.with(|c| c.set(-1));
     let overlay = OVERLAY.with_borrow_mut(Option::take);
@@ -91,7 +100,7 @@ pub fn set_theme(theme: &str) {
     frame.execute_java_script(Some(&script), None, 0);
 }
 
-/// The reader closed by the user: its page takes the keyboard back.
+/// The reader opened, or was closed by the user: it, or its page, takes the keyboard.
 fn refocus() { post_delayed_task(ThreadId::UI, Some(&mut super::Refocus::new()), 30); }
 
 pub fn open(browser: &Browser) -> Option<()> {
@@ -129,7 +138,7 @@ wrap_string_visitor! {
             remember(reader.clone());
             OVERLAY.with_borrow_mut(|slot| *slot = Some((overlay, (-1).into())));
             super::peek(|slot| { if let Some(shell) = slot { shell.layout_views(); } });
-            reader.request_focus();
+            refocus();
         }
     }
 }

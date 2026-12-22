@@ -157,9 +157,9 @@ pub(super) fn start_stream(root: &std::path::Path) -> Option<StreamReader> {
     // to the page's origin, so the glass there blurs exactly what the page shows.
     let background = if appearance.background != "transparent" || image != "none" {
         format!(
-            "{rules}<style>::-webkit-scrollbar-track{{background:#{track:06x}}}</style><div class=\"start-bg{art}\" aria-hidden=\"true\"><div class=\"start-bg-image\" style=\"background-color:{colour};background-image:{image};background-size:{size};background-position:{position};filter:{filter}\"></div><div class=\"start-bg-dim\" style=\"opacity:{dim}\"></div></div>",
+            "{rules}<style>html,::-webkit-scrollbar-track{{background:#{track:06x}}}</style><div class=\"start-bg{art}\" aria-hidden=\"true\"><div class=\"start-bg-image\" style=\"background-color:{colour};background-image:{image};background-size:{size};background-position:{position};filter:{filter}\"></div><div class=\"start-bg-dim\" style=\"opacity:{dim}\"></div></div>",
             rules = start_zoom_rules(f64::from(scale_milli) / 1000.0),
-            track = START_BG.load(Ordering::Relaxed) & 0xff_ffff, // the photo ends at the scrollbar: white showed there
+            track = START_BG.load(Ordering::Relaxed) & 0xff_ffff, // white showed beside the photo at the scrollbar, and in its place until it was drawn
             art = if image == "none" { "" } else { " has-image" },
             colour = escape_html(&appearance.background),
             // Quotes in url("...") would end the attribute if left raw.
@@ -178,7 +178,7 @@ pub(super) fn start_stream(root: &std::path::Path) -> Option<StreamReader> {
         format!(
             "<form class=\"search\" action=\"{action}\" method=\"get\" role=\"search\">\
              <svg class=\"search-icon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-4-4\"/></svg>\
-             <input type=\"search\" name=\"{param}\" placeholder=\"Search the web\" aria-label=\"Search the web\" autocomplete=\"off\" spellcheck=\"false\" required />\
+             <input type=\"search\" name=\"{param}\" placeholder=\"Search the web\" aria-label=\"Search the web\" autocomplete=\"off\" spellcheck=\"false\" title=\"\" required />\
              <button type=\"submit\" aria-label=\"Search\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h13m-6-6 6 6-6 6\"/></svg></button>\
              </form><p class=\"start-hint\">Search from here or the address bar above.</p>",
             action = escape_html(&appearance.search_action),
@@ -266,6 +266,23 @@ pub(super) fn apply_start_zoom(frame: &Frame, level: f64) {
     let script = format!("document.documentElement.style.setProperty('--page-zoom','{factor:.4}')");
     frame.execute_java_script(Some(&script.as_str().into()), None, 0);
 }
+
+/// What the start page says on its console once it is on screen as it should be, photo included.
+pub(super) const DRAWN: &str = "browsella-start-drawn";
+thread_local! { static DRAWN_TABS: std::cell::RefCell<std::collections::BTreeSet<i32>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) }; }
+
+/// Asks a loaded start page to say when it has drawn: Chromium shows a page before its photo is decoded.
+pub(super) fn report_drawn(frame: &Frame) {
+    let script = format!("(async()=>{{const url=/url\\(\"(.+)\"\\)/.exec(getComputedStyle(document.querySelector('.start-bg-image')??document.body).backgroundImage)?.[1];\
+        if(url){{const photo=new Image();photo.src=url;await photo.decode().catch(()=>{{}})}}\
+        requestAnimationFrame(()=>requestAnimationFrame(()=>console.debug('{DRAWN}')))}})()");
+    frame.execute_java_script(Some(&script.as_str().into()), None, 0);
+}
+
+pub(super) fn tab_drawn(id: i32) { DRAWN_TABS.with_borrow_mut(|tabs| { tabs.insert(id); }); }
+
+/// Whether tab `id` has said so; asked again, no longer.
+pub(super) fn take_drawn(id: i32) -> bool { DRAWN_TABS.with_borrow_mut(|tabs| tabs.remove(&id)) }
 
 impl Shell {
     /// Apply a new start cleared colour to every tab currently showing the

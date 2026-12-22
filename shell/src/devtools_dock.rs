@@ -203,7 +203,7 @@ fn embedder(message: &str) {
             let url = text(0);
             if super::web_url(&url).is_some() {
                 if let Some(opener) = inspected() {
-                    super::defer(super::Pending::OpenPopupTab { url, foreground: true, current: false, opener });
+                    super::defer(super::Pending::OpenPopupTab { url, made: None, foreground: true, current: false, opener });
                 }
             }
         }

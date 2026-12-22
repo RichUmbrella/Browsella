@@ -54,7 +54,7 @@ export function AskCard({ask, closing, bridge, focus}: {
     onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}>
     <div ref={body}>
       <form onSubmit={event => { event.preventDefault(); answer(true, 1); }}>
-        <strong id="save-password-title"><KeyRound aria-hidden="true" /> Save password for {ask.site}?</strong>
+        <strong id="save-password-title"><KeyRound aria-hidden="true" /> {ask.update ? 'Update' : 'Save'} password for {ask.site}?</strong>
         <div className="save-password-login">
           <span>{ask.username || 'No username'}</span>
           <span aria-label="Password hidden">••••••••</span>
@@ -63,7 +63,7 @@ export function AskCard({ask, closing, bridge, focus}: {
         <div className="actions">
           <Button type="button" onClick={() => answer(true, 2)}>Never for this site</Button>
           <Button type="button" onClick={() => answer(false)}>Not now</Button>
-          <Button type="submit" variant="filled">Save</Button>
+          <Button type="submit" variant="filled">{ask.update ? 'Update' : 'Save'}</Button>
         </div>
       </form>
     </div>

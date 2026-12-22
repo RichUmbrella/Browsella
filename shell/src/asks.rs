@@ -43,7 +43,7 @@ fn passive(reply: &Reply) -> bool { matches!(reply, Reply::FillPassword(..)) }
 pub struct Answer { pub text: String, pub item: i32, pub secret: String }
 
 /// `page` asked; `tab` is what on screen it belongs to (`owner`).
-struct Ask { id: u64, tab: i32, page: i32, kind: String, card: Value, reply: Reply }
+struct Ask { id: u64, tab: i32, page: i32, kind: String, card: Value, reply: Reply, at: std::time::Instant }
 thread_local! {
     /// Logins and dialogs whose tab is not on screen: (page, card, reply), asked when it is.
     static HELD: RefCell<Vec<(i32, Value, Reply)>> = const { RefCell::new(Vec::new()) };
@@ -118,7 +118,7 @@ fn show(tab: i32, page: i32, mut card: Value, at: Option<(i32, i32)>, reply: Rep
     card["id"] = id.into();
     LAST_PAGE.set(page);
     let kind = at.map_or(format!("ask:{id}"), |(x, y)| format!("ask:{id}:{x}:{y}"));
-    ASK.with_borrow_mut(|slot| *slot = Some(Ask { id, tab, page, kind: kind.clone(), card, reply }));
+    ASK.with_borrow_mut(|slot| *slot = Some(Ask { id, tab, page, kind: kind.clone(), card, reply, at: std::time::Instant::now() }));
     defer(Pending::Ask(kind));
 }
 
@@ -236,11 +236,11 @@ pub fn tab() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask
 pub fn card() -> Option<Value> { ASK.with_borrow(|slot| slot.as_ref().map(|ask| ask.card.clone())) }
 
 /// "Save password for this site?" after a sign-in. Shows the username only, never the password.
-/// `stored`: where a save goes (`vault::Store::label`), so the card doesn't promise more.
-pub fn save_password(tab: i32, site: &str, login: super::session::StoredPassword, stored: &str) {
+/// `stored`: where a save goes (`vault::Store::label`), so the card doesn't promise more. `update`: this login is known with another password.
+pub fn save_password(tab: i32, site: &str, login: super::session::StoredPassword, stored: &str, update: bool) {
     // Only the fill offer gives way to it; another card goes first.
     if !on_screen(tab) { return; }
-    let card = json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored});
+    let card = json!({"type": "savePassword", "site": site, "username": login.username, "stored": stored, "update": update});
     if open() { wait_once(tab, tab, card, Reply::SavePassword(login)); } else { show(tab, tab, card, None, Reply::SavePassword(login)); }
 }
 /// "Sign in to this site?" on a sign-in page with saved logins. Usernames only; the password stays in the vault until a click.
@@ -253,6 +253,8 @@ pub fn fill_password(tab: i32, site: &str, origin: String, usernames: Vec<String
 pub fn filling() -> Option<i32> { ASK.with_borrow(|slot| slot.as_ref().and_then(|ask| matches!(ask.reply, Reply::FillPassword(..)).then_some(ask.tab))) }
 /// The sign-in's own page load resets its dialogs; the save card outlives that.
 pub fn saving_password() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SavePassword(_)))) }
+/// "Open in Mail?" is open. A site may move on ("You're signed in") right after asking: the question stays.
+pub fn opening_app() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::External(_)))) }
 /// A website login is open: it belongs to the page's next address, so its old dialogs going away doesn't close it.
 pub fn signing_in() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| matches!(ask.reply, Reply::SignIn(_)))) }
 /// A site's permission question is open: it hangs from the site icon in the address bar.
@@ -283,6 +285,8 @@ pub fn stuck(browser: &Browser) {
 }
 /// A card the page waits for, or that waits for the user. The fill offer does neither.
 pub fn open() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !passive(&ask.reply))) }
+/// It opened just now: the address bar's suggestions, still on their way for what was typed before it, don't replace it.
+pub fn just_opened() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| !passive(&ask.reply) && ask.at.elapsed().as_millis() < 700)) }
 /// The open card leaves the keyboard in the page.
 pub fn quiet() -> bool { ASK.with_borrow(|slot| slot.as_ref().is_some_and(|ask| passive(&ask.reply))) }
 
@@ -365,6 +369,8 @@ wrap_jsdialog_handler! {
             let (Some(browser), Some(callback)) = (browser, callback) else { return 0 };
             // The window is already closing: `leave` asked before it started.
             if super::CLOSE_ATTEMPTS.load(Ordering::Relaxed) > 0 { callback.cont(1, None); return 1; }
+            // So has a closed tab's page, which now goes to an empty one (`leave_first`).
+            if super::CLOSING_TABS.with_borrow(|ids| ids.contains(&browser.identifier())) { callback.cont(1, None); return 1; }
             let Some(tab) = owner(browser) else { return 0 };
             let card = json!({"type": if is_reload != 0 { "reload" } else { "leave" }});
             if taken(browser) { wait(tab, browser.identifier(), card, Reply::Dialog(callback.clone())); }

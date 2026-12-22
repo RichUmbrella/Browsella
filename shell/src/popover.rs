@@ -512,6 +512,7 @@ impl Shell {
         overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height }));
         overlay.set_visible(0);
         self.popover_rect.set(-1); self.popover_activatable = activatable;
+        self.popover_room.set(0);
         self.popover = Some(view);
         self.popover_overlay = Some(overlay);
         Some(())

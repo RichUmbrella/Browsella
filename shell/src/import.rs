@@ -30,8 +30,13 @@ pub(super) fn import_sources() -> Vec<ImportSource> {
         ("vivaldi", "Vivaldi", "vivaldi"),
         ("helium", "Helium", "net.imput.helium"),
         ("opera", "Opera", "opera"),
+        ("google-chrome-flatpak", "Google Chrome (Flatpak)", "../.var/app/com.google.Chrome/config/google-chrome"),
+        ("chromium-flatpak", "Chromium (Flatpak)", "../.var/app/org.chromium.Chromium/config/chromium"),
+        ("brave-flatpak", "Brave (Flatpak)", "../.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+        ("edge-flatpak", "Microsoft Edge (Flatpak)", "../.var/app/com.microsoft.Edge/config/microsoft-edge"),
+        ("vivaldi-flatpak", "Vivaldi (Flatpak)", "../.var/app/com.vivaldi.Vivaldi/config/vivaldi"),
     ] {
-        let root = config.join(rel);
+        let root = match rel.strip_prefix("../") { Some(rel) => home.join(rel), None => config.join(rel) };
         let Ok(entries) = std::fs::read_dir(&root) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -47,15 +52,20 @@ pub(super) fn import_sources() -> Vec<ImportSource> {
             });
         }
     }
-    let firefox_root = home.join(".mozilla/firefox");
-    if let Ok(entries) = std::fs::read_dir(&firefox_root) {
+    for (id, label, root) in [
+        ("firefox", "Firefox", home.join(".mozilla/firefox")),
+        ("firefox-config", "Firefox", config.join("mozilla/firefox")), // newer installs
+        ("firefox-flatpak", "Firefox (Flatpak)", home.join(".var/app/org.mozilla.firefox/.mozilla/firefox")),
+        ("firefox-snap", "Firefox (Snap)", home.join("snap/firefox/common/.mozilla/firefox")),
+    ] {
+        let Ok(entries) = std::fs::read_dir(&root) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() && path.join("places.sqlite").is_file() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 sources.push(ImportSource {
-                    id: format!("firefox:{name}"),
-                    label: format!("Firefox — {name}"),
+                    id: format!("{id}:{name}"),
+                    label: format!("{label} — {name}"),
                     dir: path, firefox: true, bookmarks: true, history: true,
                 });
             }
@@ -185,37 +195,45 @@ pub(super) fn chromium_decrypt_cookie_value(keys: &[[u8; 16]], hex_blob: &str, h
 
 /// Candidate os_crypt keys: Secret Service (per-browser application names),
 /// KWallet Safe Storage folders, then the "peanuts" fallback.
-pub(super) fn chromium_secret_keys() -> Vec<[u8; 16]> {
+/// Waits for the keyring, which may ask for its password first: never on the UI thread.
+fn chromium_secret_keys() -> Vec<[u8; 16]> {
     let mut passwords: Vec<String> = Vec::new();
-    for app in ["chrome", "chromium", "brave", "Brave", "google-chrome"] {
-        if let Ok(out) = crate::command("secret-tool")
-            .args(["lookup", "application", app])
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                if !s.is_empty() && !passwords.contains(&s) { passwords.push(s); }
-            }
+    // None: it never answered, so the next question would hang as well.
+    let mut ask = |program: &str, args: &[&str]| -> Option<()> {
+        let Ok(child) = crate::command(program).args(args).stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() else { return Some(()) };
+        let out = vault::finish(child, vault::KEYRING_WAIT)?;
+        if out.status.success() {
+            let raw = String::from_utf8_lossy(&out.stdout);
+            let raw = raw.trim();
+            let s = raw.strip_prefix("Password:").map_or(raw, str::trim).to_owned();
+            if !s.is_empty() && !passwords.contains(&s) { passwords.push(s); }
         }
-    }
+        Some(())
+    };
+    let _ = ["chrome", "chromium", "brave", "Brave", "google-chrome"].iter().try_for_each(|app| ask("secret-tool", &["lookup", "application", app]));
     // KWallet layout used by Chromium-family builds: folder "<App> Keys",
     // entry "<App> Safe Storage" (kwallet-query may prompt to unlock).
-    for app in ["Chrome", "Chromium", "Brave"] {
-        let folder = format!("{app} Keys");
-        let entry = format!("{app} Safe Storage");
-        if let Ok(out) = crate::command("kwallet-query")
-            .args(["-r", &entry, "-f", &folder, "kdewallet"])
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).output()
-        {
-            if out.status.success() {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                let s = raw.trim().strip_prefix("Password:").map(|s| s.trim()).unwrap_or(raw.trim()).to_owned();
-                if !s.is_empty() && !passwords.contains(&s) { passwords.push(s); }
-            }
-        }
-    }
+    let _ = ["Chrome", "Chromium", "Brave"].iter()
+        .try_for_each(|app| ask("kwallet-query", &["-r", &format!("{app} Safe Storage"), "-f", &format!("{app} Keys"), "kdewallet"]));
     if !passwords.iter().any(|p| p == "peanuts") { passwords.push("peanuts".to_owned()); }
     passwords.iter().map(|p| chromium_os_crypt_key(p)).collect()
+}
+
+wrap_task! {
+    // The keys are known (or not needed): the import itself, on the UI thread.
+    struct ImportNow { source: ImportSource, cookies: bool, passwords: bool, keys: Vec<[u8; 16]> }
+    impl Task {
+        fn execute(&self) {
+            SHELL.with_borrow_mut(|slot| {
+                let Some(shell) = slot.as_mut() else { return };
+                if shell.import_browser(&self.source, self.cookies, self.passwords, &self.keys).is_none() {
+                    shell.import_result = Some(format!("Couldn't import from {}.", self.source.label));
+                }
+            });
+            changed();
+        }
+    }
 }
 
 pub(super) fn sqlite_json(db: &std::path::Path, sql: &str) -> Vec<serde_json::Value> {
@@ -298,7 +316,7 @@ impl Shell {
         let Some(src_db) = src_db else { return 0 };
         let Some(db) = copy_sqlite(&src_db, tmpdir, "cookies-db") else { return 0 };
         let now_chrome = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0) + 11_644_473_600_000_000;
-        let rows = sqlite_json(&db, &format!("SELECT host_key, name, hex(encrypted_value) AS enc, value, path, expires_utc, is_secure, is_httponly, samesite FROM cookies WHERE expires_utc <= 0 OR expires_utc > {now_chrome} LIMIT 5000"));
+        let rows = sqlite_json(&db, &format!("SELECT host_key, name, hex(encrypted_value) AS enc, value, path, expires_utc, is_secure, is_httponly, samesite FROM cookies WHERE top_frame_site_key = '' AND (expires_utc <= 0 OR expires_utc > {now_chrome}) LIMIT 5000"));
         let Some(manager) = cookie_manager_get_global_manager(None) else { return 0 };
         let mut added = 0;
         for row in rows {
@@ -326,7 +344,8 @@ impl Shell {
     pub(super) fn import_firefox_cookies(&mut self, dir: &std::path::Path, tmpdir: &std::path::Path) -> usize {
         let Some(db) = copy_sqlite(&dir.join("cookies.sqlite"), tmpdir, "moz-cookies-db") else { return 0 };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let rows = sqlite_json(&db, &format!("SELECT name, value, host, path, expiry, isSecure, isHttpOnly, sameSite FROM moz_cookies WHERE expiry < 0 OR expiry > {now} LIMIT 5000"));
+        // `expiry` is in milliseconds since Firefox 142. Containers' and one embedding site's cookies stay behind: here they would count everywhere.
+        let rows = sqlite_json(&db, &format!("SELECT name, value, host, path, iif(expiry > 100000000000, expiry / 1000, expiry) AS until, isSecure, isHttpOnly, sameSite FROM moz_cookies WHERE originAttributes = '' AND (expiry < 0 OR until > {now}) LIMIT 5000"));
         let Some(manager) = cookie_manager_get_global_manager(None) else { return 0 };
         let mut added = 0;
         for row in rows {
@@ -339,7 +358,7 @@ impl Shell {
             let path = row.get("path").and_then(|v| v.as_str()).unwrap_or("/");
             let secure = row.get("isSecure").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
             let httponly = row.get("isHttpOnly").and_then(|v| v.as_i64()).unwrap_or(0) != 0;
-            let expiry = row.get("expiry").and_then(|v| v.as_i64()).unwrap_or(0);
+            let expiry = row.get("until").and_then(|v| v.as_i64()).unwrap_or(0);
             let basetime = if expiry > 0 { (expiry + 11_644_473_600) * 1_000_000 } else { 0 };
             // Firefox: 1 lax, 2 strict; 0 also means "not set", so leave it unspecified.
             let same_site = row.get("sameSite").and_then(|v| v.as_i64()).filter(|v| *v == 1 || *v == 2).unwrap_or(-1);
@@ -420,9 +439,20 @@ sys.stdout.write(json.dumps(out))
     }
 
     /// Imports from `source_id`; cookies and passwords only when asked for (the setup asks separately).
-    pub(super) fn import_browser(&mut self, source_id: &str, cookies: bool, passwords: bool) -> Option<()> {
-        let src = self.cached_import_sources().into_iter().find(|s| s.id == source_id)?;
+    /// `import_result` stays empty until it is done.
+    pub(super) fn start_import(&mut self, source_id: &str, cookies: bool, passwords: bool) -> Option<()> {
+        let source = self.cached_import_sources().into_iter().find(|s| s.id == source_id)?;
+        self.import_result = None;
+        std::thread::spawn(move || {
+            let keys = if !source.firefox && (cookies || passwords) { chromium_secret_keys() } else { Vec::new() };
+            post_task(ThreadId::UI, Some(&mut ImportNow::new(source, cookies, passwords, keys)));
+        });
+        Some(())
+    }
+
+    fn import_browser(&mut self, src: &ImportSource, cookies: bool, passwords: bool, keys: &[[u8; 16]]) -> Option<()> {
         let label = src.label.clone();
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
         let (mut added_bookmarks, mut added_history) = (0usize, 0usize);
         let (mut added_cookies, mut added_passwords) = (0usize, 0usize);
         let mut imported_bookmarks: Vec<(String, String)> = Vec::new();
@@ -517,9 +547,8 @@ sys.stdout.write(json.dumps(out))
                 if cookies { added_cookies += self.import_firefox_cookies(&src.dir, &tmpdir); }
                 if passwords { added_passwords += self.import_firefox_passwords(&src.dir, &tmpdir); }
             } else {
-                let keys = chromium_secret_keys();
-                if cookies { added_cookies += self.import_chromium_cookies(&src.dir, &tmpdir, &keys); }
-                if passwords { added_passwords += self.import_chromium_passwords(&src.dir, &tmpdir, &keys); }
+                if cookies { added_cookies += self.import_chromium_cookies(&src.dir, &tmpdir, keys); }
+                if passwords { added_passwords += self.import_chromium_passwords(&src.dir, &tmpdir, keys); }
             }
             let _ = std::fs::remove_dir_all(&tmpdir);
         }
@@ -531,8 +560,9 @@ sys.stdout.write(json.dumps(out))
             added_bookmarks += 1;
         }
         self.import_result = Some(format!(
-            "Imported {added_bookmarks} bookmark{}, {added_history} history entries, {added_cookies} cookies and {added_passwords} passwords from {label}.",
-            if added_bookmarks == 1 { "" } else { "s" }));
+            "Imported {added_bookmarks} bookmark{}, {added_history} history entr{}, {added_cookies} cookie{} and {added_passwords} password{} from {label}.{}",
+            plural(added_bookmarks), if added_history == 1 { "y" } else { "ies" }, plural(added_cookies), plural(added_passwords),
+            if crate::command("sqlite3").arg("-version").output().is_ok() { "" } else { " Only bookmarks from Chrome-like browsers can be read without the program “sqlite3”, which isn't installed." }));
         Some(())
     }
 }

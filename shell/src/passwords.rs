@@ -74,9 +74,10 @@ wrap_task! {
             let offer = SHELL.with_borrow_mut(|slot| {
                 let shell = slot.as_mut()?;
                 let (_, login) = shell.pending_login.take_if(|(tab, _)| *tab == self.tab)?;
-                Some((login, shell.vault.as_ref()?.label()))
+                let update = shell.passwords.iter().any(|p| p.origin == login.origin && p.username == login.username);
+                Some((login, shell.vault.as_ref()?.label(), update))
             });
-            if let Some((login, stored)) = offer { asks::save_password(self.tab, &site_of(&login.origin), login, stored); }
+            if let Some((login, stored, update)) = offer { asks::save_password(self.tab, &site_of(&login.origin), login, stored, update); }
         }
     }
 }
@@ -145,8 +146,16 @@ pub fn capture(request: &Request, top: &str, initiator: &str, tab: i32) {
     if CefString::from(&request.method()).to_string() != "POST" { return; }
     // Only the top page's own requests, on https, so a frame or another site can't plant a login.
     let Some(origin) = web_url(top).filter(|url| url.scheme() == "https").map(|url| url.origin().ascii_serialization()) else { return };
-    // The initiator can be the page's address or its bare origin.
-    if web_url(initiator).map(|url| url.origin().ascii_serialization()).as_deref() != Some(origin.as_str()) { return; }
+    // CEF names no initiator for a navigation, and the page around a frame would stand in for it: its `Origin` tells.
+    // A page may hide that ("null"): then only a sign-in to the top page's own site counts, and none inside a frame.
+    let header = CefString::from(&request.header_by_name(Some(&"Origin".into()))).to_string();
+    let sender = match request.resource_type() {
+        ResourceType::MAIN_FRAME if !header.starts_with("http") => CefString::from(&request.url()).to_string(),
+        ResourceType::MAIN_FRAME | ResourceType::SUB_FRAME => header,
+        _ => initiator.to_owned(),
+    };
+    // It can be the page's address or its bare origin.
+    if web_url(&sender).map(|url| url.origin().ascii_serialization()).as_deref() != Some(origin.as_str()) { return; }
     let Some(body) = request.post_data().and_then(|data| post_bytes(&data)) else { return };
     let Some((username, password)) = login_fields(&body) else {
         // A page's own form, or an address that says sign-in: not a search or a newsletter sent in the background.

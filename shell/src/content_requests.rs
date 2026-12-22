@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use cef::{rc::*, *};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, sync::Mutex, time::{Duration, Instant}};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::Mutex, time::{Duration, Instant}};
 
 struct Prompt {
     id: u64,
@@ -168,10 +168,18 @@ pub fn external_scheme(url: &str) -> Option<&str> {
     (plain && url.len() <= 8192 && !OURS.iter().any(|own| scheme.eq_ignore_ascii_case(own))).then_some(scheme)
 }
 
-/// A link for another program: never followed here, offered only after a click. True when `url` is one.
-fn offer_external(browser: Option<&Browser>, url: &str, gesture: bool) -> bool {
+// Tabs whose page has asked to open another program without a click, until the user does something there.
+thread_local! { static ASKED_UNPROMPTED: RefCell<BTreeSet<i32>> = const { RefCell::new(BTreeSet::new()) }; }
+
+/// The user clicked, typed an address or opened the program: the page in `tab` may ask once more by itself.
+pub fn user_acted(tab: i32) { ASKED_UNPROMPTED.with_borrow_mut(|all| { all.remove(&tab); }); }
+
+/// A link for another program: never followed here, only offered. True when `url` is one.
+/// Without a click just once, and only by the page itself (`main`): a finished sign-in returns to its program that way.
+fn offer_external(browser: Option<&Browser>, url: &str, gesture: bool, main: bool) -> bool {
     if external_scheme(url).is_none() { return false; }
-    if let Some(browser) = browser.filter(|_| gesture) { super::defer(super::Pending::External(browser.identifier(), url.to_owned())); }
+    let may = |tab| gesture || (main && ASKED_UNPROMPTED.with_borrow_mut(|all| all.insert(tab)));
+    if let Some(browser) = browser.filter(|browser| may(browser.identifier())) { super::defer(super::Pending::External(browser.identifier(), url.to_owned())); }
     true
 }
 
@@ -310,12 +318,24 @@ thread_local! {
     static CRASHED: RefCell<std::collections::BTreeSet<i32>> = const { RefCell::new(std::collections::BTreeSet::new()) };
     static DOWNLOADS: RefCell<BTreeMap<u32, Download>> = const { RefCell::new(BTreeMap::new()) };
     static SAVE_AS: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// File names extensions gave their downloads, by address, until each one starts.
+    static NAMED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     static DEFAULT_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 /// Files a page made itself (blob:, data:) count too.
 /// A `data:` address is the file itself: the list and its history don't carry it.
 fn kept_url(url: String) -> String { if url.starts_with("data:") || url.len() > 8192 { String::new() } else { url } }
+
+/// Starts a download an extension's worker asked for, in the tab `host`.
+pub fn download_for_extension(host: &BrowserHost, url: &str, name: String, ask: bool) {
+    if !downloadable(url) { return; }
+    if !name.is_empty() {
+        NAMED.with_borrow_mut(|all| { all.truncate(63); all.insert(0, (url.to_owned(), name)); });
+    }
+    if ask { SAVE_AS.with_borrow_mut(|wanted| *wanted = Some(url.to_owned())); }
+    host.start_download(Some(&url.into()));
+}
 
 fn downloadable(url: &str) -> bool {
     ["blob:", "data:", "chrome-extension://"].iter().any(|scheme| url.starts_with(scheme)) || super::web_url(url).is_some()
@@ -528,15 +548,21 @@ wrap_request_handler! {
         fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>,
                             request: Option<&mut Request>, gesture: i32, redirect: i32) -> i32 {
             let url = request.as_ref().map(|request| CefString::from(&request.url()).to_string()).unwrap_or_default();
-            if offer_external(browser.as_deref(), &url, gesture != 0) { return 1; }
+            if let Some(browser) = browser.as_deref().filter(|_| gesture != 0) { user_acted(browser.identifier()); }
+            if offer_external(browser.as_deref(), &url, gesture != 0, frame.as_ref().is_some_and(|frame| frame.is_main() != 0)) { return 1; }
             let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return 0 };
+            // A page can only close itself with this, which no redirect may do to it.
+            if url == super::CLOSE_MARK {
+                if let Some(browser) = browser.filter(|_| redirect == 0) { super::defer(super::Pending::CloseTab(browser.identifier())); }
+                return 1;
+            }
             if browser.as_deref().is_some_and(|browser| blank_popup_goes_to_ad(browser, &frame, &url) || popup_tab_goes_to_ad(browser, &url, gesture != 0)) { return 1; }
             if request.as_deref().is_some_and(|request| page_sent_to_ad(browser.as_deref(), &frame, request, &url, gesture != 0)) { return 1; }
             if let Some(browser) = browser {
                 GOING_TO.with_borrow_mut(|all| all.insert(browser.identifier(), url.clone()));
                 if let Some(request) = request.as_ref().filter(|_| redirect == 0) { super::heads_for(browser.identifier(), &CefString::from(&request.url()).to_string()); }
                 if redirect == 0 && url.starts_with("http") && request.as_ref().is_some_and(|r| CefString::from(&r.method()).to_string() == "GET") { watch_start(browser.identifier(), &url); }
-                forget(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier()));
+                forget(browser.identifier());
             }
             // Installed app windows: a link the user follows out of the
             // app's scope opens in a normal Browsella tab instead.
@@ -575,7 +601,7 @@ wrap_request_handler! {
                                target_url: Option<&CefString>, target_disposition: WindowOpenDisposition,
                                user_gesture: i32) -> i32 {
             if target_disposition == WindowOpenDisposition::CURRENT_TAB { return 0; }
-            if offer_external(browser.as_deref(), &target_url.map(|url| url.to_string()).unwrap_or_default(), user_gesture != 0) { return 1; }
+            if offer_external(browser.as_deref(), &target_url.map(|url| url.to_string()).unwrap_or_default(), user_gesture != 0, false) { return 1; }
             // Middle-click and Ctrl-click on an ad link: the same check as a pop-up.
             if let (Some(browser), Some(url)) = (browser.as_deref(), target_url) {
                 let opener = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
@@ -587,7 +613,8 @@ wrap_request_handler! {
                     return 1;
                 }
             }
-            super::open_popup_as_tab(browser.map_or(-1, |b| b.identifier()), target_url, target_disposition)
+            super::open_popup_as_tab(browser.map_or(-1, |b| b.identifier()), target_url, target_disposition);
+            1 // 0 would load it in this tab
         }
     }
 }
@@ -601,9 +628,12 @@ wrap_life_span_handler! {
             let Some(id) = browser.map(|b| b.identifier()) else { return 0 };
             // A pop-up card: left alone, CEF would close the browser window holding it.
             if super::popup_closing(id) { return 1; }
-            if !super::CLOSING_TABS.with_borrow(|ids| ids.contains(&id)) { return 0; }
-            super::defer(super::Pending::TabClosed(id));
-            1
+            if super::CLOSING_TABS.with_borrow(|ids| ids.contains(&id)) { super::defer(super::Pending::TabClosed(id)); return 1; }
+            // A page closing its own tab (`window.close()`): left alone, CEF would close the whole window. An installed app's window does go.
+            let own = super::APP_IDENTITY.get().is_none() && super::CLOSE_ATTEMPTS.load(super::Ordering::Relaxed) == 0
+                && super::peek(|slot| slot.as_ref().is_some_and(|shell| shell.tab_index(id).is_some()));
+            if own { super::defer(super::Pending::CloseTab(id)); }
+            own as i32
         }
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             if let Some(browser) = browser { GOING_TO.with_borrow_mut(|all| all.remove(&browser.identifier())); forget(browser.identifier()); super::pip::page_gone(browser.identifier()); super::defer(super::Pending::TabClosed(browser.identifier())); }
@@ -616,7 +646,7 @@ wrap_life_span_handler! {
                            _settings: Option<&mut BrowserSettings>,
                            _extra_info: Option<&mut Option<DictionaryValue>>,
                            _no_javascript_access: Option<&mut i32>) -> i32 {
-            if offer_external(_browser.as_deref(), &target_url.map(|url| url.to_string()).unwrap_or_default(), user_gesture != 0) { return 1; }
+            if offer_external(_browser.as_deref(), &target_url.map(|url| url.to_string()).unwrap_or_default(), user_gesture != 0, false) { return 1; }
             if !popup_allowed(_browser.as_deref(), user_gesture != 0, target_disposition == WindowOpenDisposition::NEW_POPUP) { return 1; }
             // Ad pop-ups and pop-unders ride on a click anywhere on the page.
             if let (Some(browser), Some(url)) = (_browser.as_deref(), target_url) {
@@ -640,7 +670,10 @@ wrap_life_span_handler! {
                 // White behind pages that set no background, as in tabs.
                 if let Some(settings) = _settings { settings.background_color = 0xffff_ffff; }
             }
-            super::open_popup_as_tab(_browser.map_or(-1, |b| b.identifier()), target_url, target_disposition)
+            else if let Some(settings) = _settings { settings.background_color = 0xffff_ffff; }
+            let opener = _browser.map_or(-1, |b| b.identifier());
+            if super::popup_becomes_tab(opener, target_url, target_disposition) { return 0; }
+            super::open_popup_as_tab(opener, target_url, target_disposition)
         }
     }
 }
@@ -718,7 +751,8 @@ pub fn open_download(id: u32, reveal_dir: bool) -> Option<()> {
 
 fn runs_when_opened(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    const RUNS: [&str; 14] = ["desktop", "sh", "bash", "run", "bin", "appimage", "py", "pl", "jar", "exe", "msi", "bat", "cmd", "command"];
+    const RUNS: [&str; 20] = ["desktop", "sh", "bash", "run", "bin", "appimage", "py", "pl", "jar", "exe", "msi", "bat", "cmd", "command",
+        "com", "scr", "lnk", "vbs", "ps1", "jnlp"]; // the last six through Wine or Java
     path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
         || path.extension().is_some_and(|ext| RUNS.iter().any(|r| ext.eq_ignore_ascii_case(r)))
 }
@@ -1004,14 +1038,16 @@ wrap_download_handler! {
                             items.remove(&id);
                         } else { return; }
                     }
-                    let name: String = name.map_or_else(|| "Download".into(), |name| name.to_string().chars().take(200).collect());
+                    let first = CefString::from(&item.original_url()).to_string();
+                    let given = NAMED.with_borrow_mut(|all| all.iter().rposition(|(of, _)| *of == first || *of == url).map(|at| all.remove(at).1));
+                    let name: String = sanitize_name(&given.or_else(|| name.map(CefString::to_string)).unwrap_or_default());
                     let mime = CefString::from(&item.mime_type()).to_string();
                     let is_pdf = mime.eq_ignore_ascii_case("application/pdf")
                         || name.to_ascii_lowercase().ends_with(".pdf");
                     // Save straight to the downloads folder (no confirm step);
                     // the Downloads card opens to show progress. A page's .crx is
                     // only a file: extensions install from the store alone.
-                    let target = default_dir().map(|dir| collision_path(&dir, &sanitize_name(&name),
+                    let target = default_dir().map(|dir| collision_path(&dir, &name,
                         // Kept for a download that may still resume.
                         |path| items.values().any(|record| !matches!(record.state, "complete" | "cancelled") && record.target.as_deref() == Some(path))));
                     items.insert(item.id(), Download { name, url: kept_url(url), state: "saving", percent: 0,
@@ -1036,7 +1072,12 @@ wrap_download_handler! {
                     let was = record.state;
                     {
                         let full = CefString::from(&item.full_path()).to_string();
-                        if !full.is_empty() { record.target = Some(PathBuf::from(full)); }
+                        if !full.is_empty() {
+                            let path = PathBuf::from(full);
+                            // As saved: "report (1).pdf", or what the file picker was given.
+                            if let Some(name) = path.file_name() { record.name = name.to_string_lossy().into_owned(); }
+                            record.target = Some(path);
+                        }
                         record.percent = item.percent_complete();
                         record.received = item.received_bytes();
                         record.total = item.total_bytes();
@@ -1106,8 +1147,10 @@ fn human_error(code: &str, text: &str) -> String {
         ("TIMED_OUT", "The server took too long to respond."),
         ("ERR_TIMED_OUT", "The server took too long to respond."),
         ("ERR_TOO_MANY_REDIRECTS", "The site redirected too many times."),
-        ("ERR_CERT", "The connection is not private; the site's certificate could not be verified."),
+        ("ERR_CERT_DATE", "The site's certificate has run out, or this computer's clock is wrong. Browsella sent nothing to it."),
+        ("ERR_CERT", "The site could not prove it is the real one: it may be set up wrongly, or someone may be in between. Browsella sent nothing to it."),
         ("ERR_SSL", "The connection could not be established securely."),
+        ("ERR_HTTP_RESPONSE_CODE_FAILURE", "The site answered with an error and no page. Try again in a moment."),
         ("ERR_EMPTY_RESPONSE", "The server closed the connection without responding."),
         ("ERR_UNSAFE_PORT", "That address uses a port web browsers are not allowed to open."),
     ] {
@@ -1125,6 +1168,8 @@ pub fn error_html(browser_id: i32) -> Option<String> {
         1 => "sepia", 2 => "gray", 3 => "night", 4 => "midnight", _ => "light",
     };
     let message = escape_html(&human_error(&code, &text));
+    // A warning, not an outage.
+    let title = if code.contains("ERR_CERT") { "This connection isn't private" } else { "Page didn't load" };
     let code_display = code.trim_start_matches("Errorcode(").trim_end_matches(')').to_string();
     let host = escape_html(super::web_url(&failed_url)
         .and_then(|url| url.host_str().map(str::to_string)).as_deref().unwrap_or(&failed_url));
@@ -1137,7 +1182,7 @@ pub fn error_html(browser_id: i32) -> Option<String> {
     let html = format!(r##"<!doctype html>
 <html lang="en" data-theme="{theme}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Page didn't load</title>
+<title>{title}</title>
 <style>
   :root {{ --bg: linear-gradient(135deg,#ccd9e9,#f6f8fc 58%,#cad9e9); --fg:#172433; --card:rgba(255,255,255,.72); --edge:rgba(23,36,51,.12); --accent:#1b61b7; --on-accent:#fff; }}
   html[data-theme="sepia"] {{ --bg: linear-gradient(135deg,#e6dcc4,#f4eedd 58%,#e6dcc4); --fg:#3a3027; --card:rgba(251,246,234,.78); --edge:rgba(58,48,39,.16); --accent:#a5502b; }}
@@ -1176,7 +1221,7 @@ pub fn error_html(browser_id: i32) -> Option<String> {
 </style></head>
 <body><main>
   <div class="icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 L22 20 H2 Z"/><line x1="12" y1="10" x2="12" y2="14"/><circle cx="12" cy="17" r="1.3" fill="currentColor"/></svg></div>
-  <h1>Page didn't load</h1>
+  <h1>{title}</h1>
   <p class="host">{host}</p>
   <p class="msg">{message}</p>
   {code_html}
@@ -1227,6 +1272,7 @@ wrap_load_handler! {
             let Some(frame) = frame else { return };
             if frame.is_main() == 0 { return; }
             super::defer(super::Pending::PageBase(browser.identifier(), CefString::from(&frame.url()).to_string().starts_with(super::START)));
+            if CefString::from(&frame.url()).to_string().starts_with(super::START) { super::report_drawn(frame); }
             super::record_visit(browser);
             super::page_traits::probe(browser);
             super::schedule_page_corners(browser.identifier());
@@ -1479,7 +1525,7 @@ wrap_context_menu_handler! {
                 CTX_VIEW_SOURCE => if let Some(b) = browser {
                     let url = b.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
                     if super::web_url(&url).is_some() {
-                        super::defer(super::Pending::OpenPopupTab { url: format!("view-source:{url}"), foreground: true, current: false, opener: b.identifier() });
+                        super::defer(super::Pending::OpenPopupTab { url: format!("view-source:{url}"), made: None, foreground: true, current: false, opener: b.identifier() });
                     }
                 },
                 CTX_SAVE_IMAGE => { if let Some(host) = browser.and_then(|b| b.host()) {

@@ -1,0 +1,4 @@
+! Title: Browsella's own fixes
+! What the community lists do not cover yet. Kept when those are updated; drop a rule once they have it.
+! "Ad or script blocking software is interfering with this page"
+dailymail.co.uk,dailymail.com##body > div[style*="position: fixed"]:has-text(ad or script blocking software)

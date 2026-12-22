@@ -8,7 +8,7 @@ const EASY: &str = "https://easylist.to/easylist/";
 const UBO: &str = "https://ublockorigin.github.io/uAssetsCDN/filters/";
 /// Per profile file: the lists it joins, as (address, bundled copy).
 fn sources() -> [(&'static str, Vec<(String, &'static str)>); 2] {
-    let [(easylist, _), (easyprivacy, _), (filters, _), (privacy, _), (unbreak, _), (fixes, _), (badware, _)] = browsella_blocker::BUNDLED_LISTS;
+    let [(easylist, _), (easyprivacy, _), (filters, _), (privacy, _), (unbreak, _), (fixes, _), (badware, _), _] = browsella_blocker::BUNDLED_LISTS;
     [("network-filters.txt", vec![(format!("{EASY}easylist.txt"), easylist), (format!("{EASY}easyprivacy.txt"), easyprivacy)]),
      ("ublock-filters.txt", vec![(format!("{UBO}filters.min.txt"), filters), (format!("{UBO}privacy.min.txt"), privacy),
         (format!("{UBO}unbreak.min.txt"), unbreak), (format!("{UBO}quick-fixes.min.txt"), fixes), (format!("{UBO}badware.min.txt"), badware)])]

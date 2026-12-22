@@ -344,6 +344,7 @@ impl Shell {
                 let (mut width, height) = self.popover_size;
                 let mut x = (win_w - width - 10).max(0);
                 let mut y = toolbar_bottom;
+                let mut room = win_h - 16;
                 if self.popover_kind.as_deref() == Some("suggestions") {
                     if let (Some(px), Some(pw)) = (self.popover_x, self.popover_w) {
                         width = pw.clamp(160, win_w.max(160));
@@ -373,6 +374,15 @@ impl Shell {
                 } else if let Some((px, py)) = self.popover_kind.as_deref().and_then(|kind| tab_menu_anchor(kind).or_else(|| asks::anchor(kind))) {
                     x = px.clamp(0, (win_w - width).max(0));
                     y = py.clamp(1, (win_h - height).max(1));
+                } else {
+                    room = win_h - toolbar_bottom - 8;
+                }
+                // A card taller than its room ran off the window, its last rows out of reach: its page limits it and scrolls.
+                if self.popover_kind.as_deref() != Some("suggestions") && room != self.popover_room.get() && (height > room || self.popover_room.get() != 0) {
+                    if let Some(frame) = self.popover_frame() {
+                        self.popover_room.set(room);
+                        frame.execute_java_script(Some(&format!("window.browsellaRoom={};dispatchEvent(new Event('browsella-room'))", room.max(48)).as_str().into()), None, 0);
+                    }
                 }
                 // popover_size is already fitted to the card's device pixels
                 // (see Command::PopoverSize); suggestions use the omnibox width.

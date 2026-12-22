@@ -39,10 +39,14 @@
     body.style.setProperty('zoom', '1', 'important');
     body.style.setProperty('--browsella-height', 'none');
     root.style.setProperty('width', preferred + 'px', 'important');
+    // Without a doctype the body fills the window, so it would report the window's own height for ever.
+    const quirks = document.compatMode === 'BackCompat', ownHeight = body.style.height;
+    if (quirks) body.style.height = 'fit-content';
     const rect = body.getBoundingClientRect();
     const width = Math.max(rect.width, body.scrollWidth + body.offsetWidth - body.clientWidth);
     const height = Math.max(rect.height, body.scrollHeight);
     root.style.cssText = original;
+    if (quirks) body.style.height = ownHeight;
 
     // Let the extension reflow at the real width first. Scale only when the
     // body or a fixed child still overflows, allowing for a vertical gutter.

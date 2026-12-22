@@ -31,6 +31,9 @@ struct State {
     frozen: BTreeSet<i32>,
     /// Outstanding busy probes as (browser id, DevTools message id); ids are per browser.
     probes: BTreeSet<(i32, i32)>,
+    /// Idle by the probe, now asked for sound the page makes itself (Web Audio); `playing` has those that do.
+    listening: BTreeMap<i32, i32>,
+    playing: BTreeSet<i32>,
     observers: BTreeMap<i32, Registration>,
 }
 
@@ -108,7 +111,7 @@ pub fn hidden(id: i32) { STATE.with_borrow_mut(|s| { s.hidden_at.entry(id).or_in
 pub fn forget(id: i32) {
     STATE.with_borrow_mut(|s| {
         s.hidden_at.remove(&id); s.frozen.remove(&id); s.observers.remove(&id);
-        s.probes.retain(|(b, _)| *b != id);
+        s.probes.retain(|(b, _)| *b != id); s.listening.remove(&id); s.playing.remove(&id);
     });
 }
 
@@ -117,7 +120,7 @@ pub fn forget(id: i32) {
 pub fn consider(browser: &Browser, exempt: bool) {
     let minutes = delay(minutes(), saver());
     let id = browser.identifier();
-    let due = STATE.with_borrow(|s| !s.frozen.contains(&id) && !s.probes.iter().any(|(b, _)| *b == id)
+    let due = STATE.with_borrow(|s| !s.frozen.contains(&id) && !s.probes.iter().any(|(b, _)| *b == id) && !s.listening.contains_key(&id)
         && s.hidden_at.get(&id).is_some_and(|t| t.elapsed() >= Duration::from_secs(minutes as u64 * 60)));
     if minutes == 0 || exempt || !due { return; }
     let url = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
@@ -144,6 +147,14 @@ fn lifecycle(browser: &Browser, state: &str) {
     host.execute_dev_tools_method(0, Some(&"Page.setWebLifecycleState".into()), Some(&mut params));
 }
 
+/// Whether a `WebAudio.contextCreated` event is about one that is running (offline ones only compute).
+fn playing_context(params: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(params).is_ok_and(|v| {
+        let is = |key: &str, value: &str| v.pointer(&format!("/context/{key}")).and_then(|v| v.as_str()) == Some(value);
+        is("contextType", "realtime") && is("contextState", "running")
+    })
+}
+
 /// Parses a `Runtime.evaluate` result; anything but a plain `false` counts as busy.
 fn probe_idle(result: &[u8]) -> bool {
     serde_json::from_slice::<serde_json::Value>(result).ok()
@@ -153,14 +164,27 @@ fn probe_idle(result: &[u8]) -> bool {
 wrap_dev_tools_message_observer! {
     struct FreezeObserver;
     impl DevToolsMessageObserver {
+        fn on_dev_tools_event(&self, browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
+            if !method.is_some_and(|m| m.to_string() == "WebAudio.contextCreated") || !params.is_some_and(playing_context) { return; }
+            if let Some(browser) = browser { STATE.with_borrow_mut(|s| { s.playing.insert(browser.identifier()); }); }
+        }
+
         fn on_dev_tools_method_result(&self, browser: Option<&mut Browser>, message_id: i32, success: i32, result: Option<&[u8]>) {
             let Some(browser) = browser else { return; };
             let id = browser.identifier();
-            if !STATE.with_borrow_mut(|s| s.probes.remove(&(id, message_id))) { return; }
-            // Still hidden (not shown meanwhile) and idle: freeze.
-            let freeze = success != 0 && result.is_some_and(probe_idle)
-                && STATE.with_borrow(|s| s.hidden_at.contains_key(&id));
-            if freeze {
+            if STATE.with_borrow_mut(|s| s.probes.remove(&(id, message_id))) {
+                if success == 0 || !result.is_some_and(probe_idle) { return; }
+                // Lists the page's audio contexts as events, then answers.
+                let message = browser.host().map_or(0, |host| host.execute_dev_tools_method(0, Some(&"WebAudio.enable".into()), None));
+                if message != 0 { STATE.with_borrow_mut(|s| { s.listening.insert(id, message); }); }
+                return;
+            }
+            let asked = STATE.with_borrow(|s| s.listening.get(&id).copied());
+            if asked != Some(message_id) { return; }
+            if let Some(host) = browser.host() { host.execute_dev_tools_method(0, Some(&"WebAudio.disable".into()), None); }
+            // Quiet, and still hidden (not shown meanwhile): freeze.
+            let freeze = STATE.with_borrow_mut(|s| { s.listening.remove(&id); !s.playing.remove(&id) && s.hidden_at.contains_key(&id) });
+            if success != 0 && freeze {
                 STATE.with_borrow_mut(|s| { s.frozen.insert(id); });
                 lifecycle(browser, "frozen");
             }
@@ -171,6 +195,14 @@ wrap_dev_tools_message_observer! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_running_realtime_audio_keeps_a_tab_awake() {
+        assert!(playing_context(br#"{"context":{"contextType":"realtime","contextState":"running"}}"#));
+        assert!(!playing_context(br#"{"context":{"contextType":"realtime","contextState":"suspended"}}"#));
+        assert!(!playing_context(br#"{"context":{"contextType":"offline","contextState":"running"}}"#));
+        assert!(!playing_context(b"nonsense"));
+    }
 
     #[test]
     fn probe_result_parsing_defaults_to_busy() {

@@ -16,7 +16,7 @@ import { SHORTCUTS, comboFromEvent, defaultBindings, formatCombo, loadBindings, 
 import type { Bindings, ShortcutAction } from './shortcuts';
 import { THEMES, applyAccent, applyAppearance, bindGlisseTheme, loadAppearance, noPageMenu, saveAppearance } from './appearance';
 import type { Appearance } from './appearance';
-import { backgroundLayers, loadBackground, loadCustomBackground, quantizedDisp, saveBackground, saveCustomBackground, searchForm, startAppearance } from './backgrounds';
+import { BUILTIN_BACKGROUNDS, backgroundLayers, loadBackground, loadCustomBackground, quantizedDisp, saveBackground, saveCustomBackground, searchForm, startAppearance } from './backgrounds';
 import type { BackgroundSettings } from './backgrounds';
 import { AppearancePanel, BackgroundPanel, GlassPanel, ThemePanel } from './appearance-settings';
 import { createCefBridge } from './cef';
@@ -753,7 +753,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       if (!(card instanceof HTMLElement)) return;
       const dpr = devicePixelRatio || 1;
       // A card that ends partway into a pixel would lose its bottom edge to the rounding below: grow it to a whole one.
-      card.style.minHeight = '';
+      const scrolled = card.scrollTop;
+      card.style.minHeight = card.style.maxHeight = card.style.overflowY = '';
+      // Taller than the window has room for (the shell says how much): scroll instead of running off its edge.
+      const room = (window as {browsellaRoom?: number}).browsellaRoom;
+      if (room && !rows && card.getBoundingClientRect().height > room) { card.style.maxHeight = `${room / uiZoom()}px`; card.style.overflowY = 'auto'; }
+      card.scrollTop = scrolled;
       card.style.minHeight = `${Math.ceil(card.getBoundingClientRect().height * dpr - 0.05) / dpr / uiZoom()}px`;
       const rect = card.getBoundingClientRect();
       // Report the card's far edges, not just its size: the card currently
@@ -775,7 +780,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       document.documentElement.style.setProperty('--win-h', `${outerHeight / uiZoom()}px`);
       const next = document.querySelector('.suggestions-room, .chrome-popover');
       const nextRows = document.querySelector('.omnibox-suggestions-card');
-      if (next === card && nextRows === rows) return;
+      // Other rows in the same card (a submenu): its least height, set below, keeps it from shrinking by itself.
+      if (next === card && nextRows === rows) { if (!rows) report(); return; }
       if (card) observer.unobserve(card);
       if (rows) observer.unobserve(rows);
       card = next; rows = nextRows;
@@ -783,11 +789,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       if (card) { observer.observe(card); report(); }
     };
     attach();
+    addEventListener('browsella-room', report);
     // Not via requestAnimationFrame: the view stays hidden until this report, and a hidden view runs no frames,
     // so cards that mount late (dialogs and permission questions wait for the state) were never shown.
     const mutations = new MutationObserver(attach);
     mutations.observe(document.body, {childList: true, subtree: true});
-    return () => { observer.disconnect(); mutations.disconnect(); };
+    return () => { observer.disconnect(); mutations.disconnect(); removeEventListener('browsella-room', report); };
   }, [isSurface, native, bridge, popoverKind]);
 
   // The header view follows kinds that the popover view switches on its own.
@@ -833,6 +840,10 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   function newTab() {
     navigate(() => bridge.dispatch({type: 'newTab'}));
     if (!isSurface) requestAnimationFrame(() => address.current?.focus());
+  }
+  function openLink(url: string) {
+    setTabMenuId(null);
+    navigate(async () => { await bridge.dispatch({type: 'newTab'}); bridge.dispatch({type: 'navigate', input: url}); });
   }
   function closeActive() {
     navigate(() => bridge.dispatch({type: 'closeActive'}));
@@ -941,8 +952,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     setFindText('');
     bridge.dispatch({type: 'stopFind'});
     // Escape returns focus to the page that was being searched.
-    if (restoreFocus && isSurface) bridge.dispatch({type: 'activate', id: active.id});
-    else if (restoreFocus && native) { bridge.dispatch({type: 'chromeFocus', owned: false}); bridge.dispatch({type: 'activate', id: active.id}); }
+    if (restoreFocus && (isSurface || native)) bridge.dispatch({type: 'focusPage', id: active.id});
     else if (restoreFocus) address.current?.focus();
   }
   const address = useRef<HTMLInputElement>(null);
@@ -1008,14 +1018,36 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // and focusing it steals host focus from the chrome view (typing stops
   // when the suggestions popover is created).
   const focusedByStart = useRef(false);
+  const typedAhead = useRef(0); // the tab whose first letters came before the focus: selecting would lose them
+  const early = useRef(''); // letters the shell handed on before this page knew of the new tab
+  const earlyCount = useRef(0);
+  const typeEarly = useRef(() => {});
+  typeEarly.current = () => {
+    if (!early.current || !isStartUrl(active.url) || !address.current) return;
+    const field = address.current;
+    if (document.activeElement !== field) field.focus();
+    if (typedAhead.current !== active.id) { typedAhead.current = active.id; earlyCount.current = 0; }
+    // They were typed before anything that reached the field directly, but can arrive after it.
+    const typed = field.value.slice(0, field.selectionStart ?? undefined), at = earlyCount.current;
+    earlyCount.current += early.current.length;
+    field.select();
+    document.execCommand('insertText', false, typed.slice(0, at) + early.current + typed.slice(at)); // as if typed: suggestions follow
+    early.current = '';
+  };
   useEffect(() => {
     if (isSurface) return;
+    const typed = (event: Event) => { early.current += (event as CustomEvent<string>).detail; typeEarly.current(); };
+    addEventListener('browsella-typed', typed);
+    return () => removeEventListener('browsella-typed', typed);
+  }, [isSurface]);
+  useEffect(() => {
+    if (isSurface || (native && !active.id)) return; // the real tabs are still on their way
     if (!isStartUrl(active.url)) {
       // Started with a web address: the start page before it focused the address bar, and suggestions would open.
       if (focusedByStart.current && !addressTyped.current) {
         if (document.activeElement === address.current) address.current?.blur();
         // The page is what Browsella started on: it gets the keyboard.
-        if (native) { bridge.dispatch({type: 'chromeFocus', owned: false}); bridge.dispatch({type: 'activate', id: active.id}); }
+        if (native) bridge.dispatch({type: 'focusPage', id: active.id});
       }
       focusedByStart.current = false;
       return;
@@ -1029,7 +1061,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       bridge.dispatch({type: 'chromeFocus', owned: true});
       if (tries) timer = window.setTimeout(() => { if (!document.hasFocus()) claim(tries - 1); }, 60);
     };
-    const frame = requestAnimationFrame(() => { focusedByStart.current = true; address.current?.focus(); address.current?.select(); claim(10); });
+    const frame = requestAnimationFrame(() => { focusedByStart.current = true; address.current?.focus(); if (typedAhead.current !== active.id) address.current?.select(); typeEarly.current(); claim(10); });
     return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [active.id, active.url]);
   const permission = browser.permission;
@@ -1125,6 +1157,13 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     };
     const shortcuts = (event: KeyboardEvent) => {
       if (capturing) return;
+      // Typed before the new tab's address bar has the focus: the letter goes there all the same.
+      if (native && !isSurface && isStartUrl(active.url) && !tallPage && document.activeElement === document.body
+        && event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (typedAhead.current !== active.id) { typedAhead.current = active.id; earlyCount.current = 0; }
+        address.current?.focus();
+        return;
+      }
       if (event.key === 'Escape') {
         // One layer per press, topmost first; layer-local handlers also
         // stopPropagation when they consume Escape.
@@ -1306,7 +1345,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); setShowSiteInfo(false);
   }
   const tabs = (inSidebar = false) => <TabStrip inSidebar={inSidebar} tabs={orderedTabs} allTabs={browser.tabs} groups={browser.groups} activeId={active.id}
-    splitId={browser.splitId} native={native} bridge={bridge} navigate={navigate} pinTab={pinTab}
+    splitId={browser.splitId} native={native} bridge={bridge} navigate={navigate} openLink={openLink} pinTab={pinTab}
     onMenu={(tab, rect) => openTabMenu(tab, rect, inSidebar)} closeMenu={() => setTabMenuId(null)}
     onPreview={(tab, rect) => showPreview(tab, rect, inSidebar)} />;
 
@@ -2002,12 +2041,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             key={browser.customFilters ?? ''} defaultValue={browser.customFilters ?? ''} placeholder={'||ads.example.com^\n@@||example.org/allowed.js'} />
           <Button size="sm" type="submit">Save filters</Button>
         </form>
-        <div className="setting"><span>Clear browsing data (history &amp; cookies)</span>
+        <div className="setting"><span>Clear browsing data (history, cookies, cache and what sites stored)</span>
           <Button size="sm" tint="var(--lg-destructive)" {...confirmAction('clear-data', 'Clear data', () => bridge.dispatch({type: 'clearBrowsingData'}))} /></div>
         <div className="setting"><span>Private browsing</span>
           <Button size="sm" onClick={() => bridge.dispatch({type: 'newPrivateWindow'})}>New private window</Button></div>
-        <p className="settings-note">Site Isolation, strict CSP, Trusted Types, and the local-only audit stay on.
-          Extensions run under six enabled DNR rulesets; the chrome surface stays isolated from web content.</p>
+        <p className="settings-note">Every site runs in its own sandboxed process, and web pages and extensions can't reach Browsella's own interface.</p>
       </section>}
       {native && <section className="settings-section" aria-label="Zoom">
         <h2>Zoom</h2>
@@ -2179,8 +2217,11 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
   // would paint over the settings workspace. Settings already draws the
   // background via its own workspace layer.
   const photoGlass = native && !isSurface && !tallPage && background.mode !== 'none' && !zen;
+  // Under the photo until it is decoded, else the theme's near-black shows at every start.
+  const photoAverage = background.mode === 'image' && (background.fit === 'cover' || background.fit === 'stretch')
+    ? BUILTIN_BACKGROUNDS.find(item => item.id === background.builtin)?.average : undefined;
   const wallStyle = {
-    ...backgroundStyle,
+    ...backgroundStyle, ...(photoAverage && { '--bg-solid': photoAverage }),
     '--win-w': `${windowSize.width}px`, '--win-h': `${windowSize.height}px`,
   } as CSSProperties;
   // The sidebar copy must continue the PAGE's photo across the sidebar/page
@@ -2358,7 +2399,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
                     onPointerDown={event => event.stopPropagation()}
                     onMouseDown={event => { event.preventDefault(); event.stopPropagation(); }}
                     onClick={event => { event.stopPropagation(); captureOmniRect(); setShowSiteInfo(value => !value); setShowMore(false); setShowExtensions(false); setShowBookmarks(false); setShowHistory(false); setShowDownloads(false); }}>
-                    {active.url.startsWith('http://') ? <ShieldAlert aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
+                    {active.url.startsWith('http://') || active.failedUrl ? <ShieldAlert aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
                   </button>}
               trailing={<>
                 {!native && browser.readable && <Tool label="Reader" hint={combo('reader')} icon={<BookOpen />} pressed={reader} onClick={() => setReader(!reader)} />}
@@ -2390,7 +2431,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
               aria-label="Smart Search" autoComplete="off" spellCheck={false}
               role="combobox" aria-autocomplete="list" aria-expanded={omniOpen} aria-controls="popover-suggestions"
               aria-activedescendant={omniIndex >= 0 ? `suggestion-${omniIndex}` : undefined}
-              placeholder="Search or enter a website"
+              placeholder={native && !active.id ? '' : 'Search or enter a website'}
               onPointerDown={() => { focusedAtDown.current = document.activeElement === address.current; if (native) bridge.dispatch({type: 'chromeFocus', owned: true}); }}
               onFocus={event => {
                 // Focusing the omnibox dismisses other popovers (their kind
@@ -2423,6 +2464,12 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
               onKeyDown={event => {
                 if (event.key === 'Escape') {
                   event.preventDefault(); event.stopPropagation();
+                  // Nothing left to undo: the page gets the keyboard back.
+                  if (native && !omniOpen && !isStartUrl(active.url) && event.currentTarget.value === shownUrlRef.current) {
+                    event.currentTarget.blur();
+                    bridge.dispatch({type: 'focusPage', id: active.id});
+                    return;
+                  }
                   setOmniOpen(false); setOmniIndex(-1);
                   if (!isStartUrl(active.url)) {
                     setEditText(active.failedUrl ?? active.url);
@@ -2981,7 +3028,9 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
             </div>
           </div>
           <div className="settings-layout" data-empty={settingsEmpty}>
-            <nav className="settings-nav" aria-label="Settings sections">
+            <nav className="settings-nav" aria-label="Settings sections"
+              // In a narrow window the list is one row: a vertical wheel scrolls it sideways, like the tabs.
+              onWheel={event => { if (!event.ctrlKey && !event.deltaX) event.currentTarget.scrollLeft += event.deltaY; }}>
               {SETTINGS_NAV.map(label => <button type="button" key={label}
                 aria-current={settingsNav === label ? 'true' : undefined}
                 onClick={() => scrollToSettings(label)}>{label}</button>)}

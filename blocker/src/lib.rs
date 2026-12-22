@@ -9,7 +9,7 @@ use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
 
 /// Bundled lists: (text, trusted). Trusted lists (uBlock Origin's own) may use
 /// uBO's `requiresTrust` scriptlets; third-party lists may not.
-pub const BUNDLED_LISTS: [(&str, bool); 7] = [
+pub const BUNDLED_LISTS: [(&str, bool); 8] = [
     (include_str!("../lists/easylist.txt"), false),
     (include_str!("../lists/easyprivacy.txt"), false),
     (include_str!("../lists/ublock-filters.txt"), true),
@@ -17,7 +17,10 @@ pub const BUNDLED_LISTS: [(&str, bool); 7] = [
     (include_str!("../lists/ublock-unbreak.txt"), true),
     (include_str!("../lists/ublock-quick-fixes.txt"), true),
     (include_str!("../lists/ublock-badware.txt"), true),
+    (OWN_LIST, false),
 ];
+/// Browsella's own rules: stays when the others are replaced by updated copies.
+pub const OWN_LIST: &str = include_str!("../lists/browsella.txt");
 const SCRIPTLETS: &str = include_str!("../lists/ublock-scriptlets.tsv");
 const REDIRECTS: &str = include_str!("../lists/ublock-redirects.tsv");
 const TRUSTED: PermissionMask = PermissionMask::from_bits(1);
@@ -233,6 +236,38 @@ fn ad_domain(line: &str) -> Option<&str> {
     (plain && matches!(options, "" | "third-party" | "3p")).then_some(pattern)
 }
 
+/// FNV-1a.
+fn hash(host: &str) -> u64 { host.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
+
+/// The lists' whole-host rules (`||ads.example^`) as sorted 8-byte hashes, for `host_listed`.
+/// A host any exception rule names is left out: this table can't tell when the exception applies.
+pub fn listed_hosts(lists: &[(&str, bool)]) -> Vec<u8> {
+    let (mut hosts, mut kept) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for (text, _) in lists {
+        for line in preprocess(text).lines() {
+            if let Some(exception) = line.strip_prefix("@@||") {
+                let (pattern, options) = exception.split_once('$').unwrap_or((exception, ""));
+                // Exceptions for one path or another kind of request don't concern a socket.
+                let every_kind = options.split(',').all(|o| o.is_empty() || o == "important" || o.contains('=') || matches!(o.trim_start_matches('~'), "3p" | "1p" | "third-party" | "first-party"));
+                if options.split(',').any(|o| o == "websocket") || every_kind && pattern.ends_with('^') { kept.insert(hash(pattern.split(['^', '/', '*', ':']).next().unwrap_or(""))); }
+            }
+            else if let Some(host) = ad_domain(line) { hosts.insert(hash(&host[2..host.len() - 1])); }
+        }
+    }
+    hosts.difference(&kept).flat_map(|h| h.to_be_bytes()).collect()
+}
+
+/// Is `host`, or a domain it is under, in a `listed_hosts` table?
+pub fn host_listed(table: &[u8], host: &str) -> bool {
+    let entry = |i: usize| u64::from_be_bytes(table[i * 8..i * 8 + 8].try_into().unwrap());
+    let listed = |name: &str| {
+        let (mut low, mut high, wanted) = (0, table.len() / 8, hash(name));
+        while low < high { let mid = (low + high) / 2; match entry(mid).cmp(&wanted) { std::cmp::Ordering::Equal => return true, std::cmp::Ordering::Less => low = mid + 1, _ => high = mid } }
+        false
+    };
+    std::iter::successors(Some(host), |name| name.split_once('.').map(|(_, rest)| rest)).filter(|name| name.contains('.')).any(listed)
+}
+
 /// The lists' `$urlskip` rules: pages that only pass the visitor on, often past a tracker or an ad.
 pub struct Skips(Vec<(translate::Skip, Blocker)>);
 
@@ -301,6 +336,16 @@ pub fn third_party(url: &str, top: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_hosts_cover_their_subdomains_and_skip_excepted_ones() {
+        let table = listed_hosts(&[("||ads.example^\n||track.example^$third-party\n||kept.example^\n@@||kept.example^$websocket\n@@||ads.example/ok$image\n@@||track.example^$script\n||one.example^$script\n||path.example/x", false)]);
+        for (host, listed) in [("ads.example", true), ("a.b.ads.example", true), ("track.example", true), ("example", false),
+            ("notads.example", false), ("kept.example", false), ("one.example", false), ("path.example", false)] {
+            assert_eq!(host_listed(&table, host), listed, "{host}");
+        }
+        assert!(host_listed(&listed_hosts(&BUNDLED_LISTS), "stats.g.doubleclick.net") && !host_listed(&[], "ads.example"));
+    }
 
     #[test]
     fn third_party_uses_registrable_domain() {

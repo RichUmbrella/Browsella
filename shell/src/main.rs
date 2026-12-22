@@ -117,13 +117,13 @@ thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Work queued by CEF callbacks that need `&mut Shell`.
-///
-/// CEF can invoke load/find/title handlers re-entrantly from inside a CEF API
-/// call made while `dispatch()` already holds `SHELL` (for example a new tab
-/// starting to load during layout). Mutating the shell
-/// directly there would panic with "RefCell already borrowed". Queue the
-/// mutation and apply it once no borrow is active.
+// Work queued by CEF callbacks that need `&mut Shell`.
+//
+// CEF can invoke load/find/title handlers re-entrantly from inside a CEF API
+// call made while `dispatch()` already holds `SHELL` (for example a new tab
+// starting to load during layout). Mutating the shell
+// directly there would panic with "RefCell already borrowed". Queue the
+// mutation and apply it once no borrow is active.
 thread_local! {
     /// Browser ids of tabs the user closed. Their DoClose must not fall
     /// through to the window close handler (that would close the app).
@@ -150,6 +150,8 @@ pub(crate) enum Pending {
     /// A tab's main frame started loading: match its cleared colour to it.
     PageBase(i32, bool),
     TabClosed(i32),
+    /// The Chrome-style first tab's page closed itself: its browser is already gone.
+    TabEnded(i32),
     /// The page agreed (or the user did): close this tab.
     CloseTab(i32),
     /// Show "Leave this page?" for a tab.
@@ -174,7 +176,10 @@ pub(crate) enum Pending {
     /// A `window.open` popup whose native window was cancelled; open as a tab.
     /// A pop-up window an extension asked for: a card in this window instead.
     OpenPopupCard(String),
-    OpenPopupTab { url: String, foreground: bool, current: bool, opener: i32 },
+    /// An extension's worker wants this address saved.
+    Download { url: String, name: String, ask: bool },
+    /// `made`: the page itself, when CEF made it so that its opener keeps the window (`window.open`).
+    OpenPopupTab { url: String, made: Option<BrowserView>, foreground: bool, current: bool, opener: i32 },
     /// A permission prompt decision to persist (resolve runs inside dispatch,
     /// where SHELL is already mutably borrowed — defer the mutation).
     PersistPermission { origin: String, kind: String, allow: bool },
@@ -206,6 +211,10 @@ fn size_popup(features: Option<&PopupFeatures>, window_info: Option<&mut WindowI
 }
 
 thread_local! { static POPUP_SIZE: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) }; }
+thread_local! {
+    /// The pop-up CEF is making is a tab of this page's.
+    static POPUP_TAB_OF: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
 
 /// A pop-up (window.open with a size: sign-in, payment) shown as a card inside the browser window:
 /// a header Browsella draws, naming the site, over the page. `overlay` is the header, `page` the page.
@@ -227,6 +236,10 @@ static POPUP_BARS: Mutex<std::collections::BTreeSet<i32>> = Mutex::new(std::coll
 /// extension_windows.js opens an extension's `windows.create({type: 'popup'})` here, with the real
 /// address in `u`: on Wayland no X11 window role tells a pop-up window from a tab. Never loaded.
 const POPUP_MARK: &str = "https://browsella.invalid/popup-window?";
+/// extension_windows.js asks here for a download of a worker: address `u`, `name`, `ask` where to save.
+const DOWNLOAD_MARK: &str = "https://browsella.invalid/download?";
+/// extension_windows.js sends a tab here to close it.
+pub(crate) const CLOSE_MARK: &str = "https://browsella.invalid/close-tab";
 thread_local! { static POPUP_ADDRESSES: std::cell::RefCell<Vec<PopupAddress>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
 /// What a pop-up's header says: the site only, so nothing the page
@@ -426,15 +439,46 @@ wrap_task! {
     }
 }
 
+thread_local! { static LEFT: RefCell<std::collections::BTreeSet<i32>> = const { RefCell::new(std::collections::BTreeSet::new()) }; }
+/// How long a page gets to close its dialogs (ms).
+const LEAVE_MS: i64 = 250;
+
+/// A dialog of Chromium's own (printing) that outlives its page ends the browser; going to an empty page closes it.
+/// Ask before destroying a page's view: true means not yet, ask again after `LEAVE_MS`.
+fn leave_first(view: &BrowserView) -> bool {
+    let Some(browser) = view.browser().filter(|browser| browser.is_valid() != 0) else { return false };
+    let id = browser.identifier();
+    if LEFT.with_borrow_mut(|left| left.remove(&id)) { return false; }
+    let Some(frame) = browser.main_frame() else { return false };
+    LEFT.with_borrow_mut(|left| left.insert(id));
+    frame.load_url(Some(&"about:blank".into()));
+    true
+}
+
+wrap_task! {
+    struct EndClosedTab { id: i32 }
+    impl Task {
+        fn execute(&self) { defer(Pending::TabClosed(self.id)); }
+    }
+}
+
 wrap_task! {
     // A pop-up's page has closed: remove its card.
     struct RemovePopupCard { id: i32 }
     impl Task {
         fn execute(&self) {
-            let gone = POPUP_ADDRESSES.with_borrow_mut(|all| {
-                let at = all.iter().position(|e| e.popup.browser().is_none_or(|b| b.identifier() == self.id))?;
-                Some(all.remove(at))
-            });
+            let of = |e: &PopupAddress| e.popup.browser().is_none_or(|b| b.identifier() == self.id);
+            let popup = POPUP_ADDRESSES.with_borrow(|all| all.iter().find(|e| of(e)).map(|e| e.popup.clone()));
+            if popup.is_some_and(|popup| leave_first(&popup)) {
+                POPUP_ADDRESSES.with_borrow_mut(|all| if let Some(entry) = all.iter_mut().find(|e| of(e)) {
+                    entry.opener = -1; // no tab shows it any more
+                    entry.overlay.set_visible(0);
+                    if let Some(page) = &entry.page { page.set_visible(0); }
+                });
+                post_delayed_task(ThreadId::UI, Some(&mut RemovePopupCard::new(self.id)), LEAVE_MS);
+                return;
+            }
+            let gone = POPUP_ADDRESSES.with_borrow_mut(|all| Some(all.remove(all.iter().position(of)?)));
             if let Some(entry) = gone {
                 entry.overlay.destroy();
                 if let Some(page) = entry.page { page.destroy(); }
@@ -461,6 +505,8 @@ wrap_window_delegate! {
         fn can_resize(&self, _w: Option<&mut Window>) -> i32 { 1 }
         // A child of the browser window, without a frame: no taskbar entry, and it stays over Browsella like a card.
         fn parent_window(&self, _w: Option<&mut Window>, _menu: Option<&mut i32>, _activate: Option<&mut i32>) -> Option<Window> {
+            // CEF ties the two through a call Chromium has only for X11; on Wayland it ends the browser.
+            if window_shape::wayland() { return None; }
             peek(|slot| slot.as_ref().map(|shell| shell.window.clone()))
         }
         fn is_frameless(&self, _w: Option<&mut Window>) -> i32 { 1 }
@@ -652,6 +698,18 @@ fn close_popups_of(tab: i32) {
     for window in windows { window.close(); }
 }
 
+/// `window.open` without a size from a tab: CEF makes the page, so its opener gets the window it asked for (null
+/// reads as "pop-up blocked"), and it becomes a tab. Not from the first tab: its pop-ups are
+/// Chrome-style too, and asking for the other style there crashes CEF 158.
+fn popup_becomes_tab(opener: i32, target_url: Option<&CefString>, disposition: WindowOpenDisposition) -> bool {
+    let url = target_url.map(CefString::to_string).unwrap_or_default();
+    let web = url.starts_with("https://") || url.starts_with("http://") || matches!(url.as_str(), "" | "about:blank");
+    let from_tab = || peek(|slot| slot.as_ref().is_some_and(|shell| shell.tab_index(opener).is_some_and(|at| shell.tabs[at].runtime_style() == RuntimeStyle::ALLOY)));
+    let as_tab = disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB && web && url.len() <= 8192 && from_tab();
+    POPUP_TAB_OF.set(as_tab.then_some(opener));
+    as_tab
+}
+
 fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: WindowOpenDisposition) -> i32 {
     let (current, foreground) = if disposition == WindowOpenDisposition::CURRENT_TAB {
         (true, true)
@@ -688,7 +746,7 @@ fn open_popup_as_tab(opener: i32, target_url: Option<&CefString>, disposition: W
     });
     if duplicate { return 1; }
     LAST_POPUP.with_borrow_mut(|last| *last = Some((std::time::Instant::now(), url.clone())));
-    defer(Pending::OpenPopupTab { url, foreground, current, opener });
+    defer(Pending::OpenPopupTab { url, made: None, foreground, current, opener });
     1
 }
 
@@ -722,11 +780,12 @@ static APP_IDENTITY: std::sync::OnceLock<AppIdentity> = std::sync::OnceLock::new
 /// for a normal Browsella tab? Only user-initiated, non-redirect moves from
 /// inside the app's scope to another web page outside it. Redirects and
 /// script navigations stay, so sign-in flows through identity providers
-/// (and their redirects back) complete inside the app.
+/// (and their redirects back) complete inside the app. So does a plain link
+/// to a provider: signing in elsewhere would leave the app signed out.
 fn app_leaves_scope(scope: &str, from: &str, to: &str, gesture: bool, redirect: bool) -> bool {
     gesture && !redirect && web_url(to).is_some()
         && (from.is_empty() || web_app::in_scope(scope, from))
-        && !web_app::in_scope(scope, to)
+        && !web_app::in_scope(scope, to) && !web_app::signs_in(scope, to)
 }
 
 /// Open a URL in the main Browsella profile: a running instance takes it
@@ -763,10 +822,39 @@ fn drain_pending() {
         loop {
             let events = PENDING.with_borrow_mut(std::mem::take);
             if events.is_empty() { break; }
-            for event in events { apply_pending(shell, event); }
+            for event in events {
+                if ends_a_page(&event) {
+                    ENDING.with_borrow_mut(|all| all.push(event));
+                    post_task(ThreadId::UI, Some(&mut EndPages::new()));
+                } else { apply_pending(shell, event); }
+            }
             changed();
         }
     });
+}
+
+/// Destroys a page's browser. Callbacks from that very page (a DevTools answer, a key press, `window.close()`) lead
+/// here, and Chromium ends the whole browser if the page goes before they return: `EndPages` does it afterwards.
+fn ends_a_page(event: &Pending) -> bool {
+    matches!(event, Pending::CloseTab(_) | Pending::TabClosed(_) | Pending::TabEnded(_) | Pending::CloseExtPopup(_))
+}
+
+thread_local! { static ENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) }; }
+
+wrap_task! {
+    struct EndPages;
+    impl Task {
+        fn execute(&self) {
+            let events = ENDING.with_borrow_mut(std::mem::take);
+            if events.is_empty() { return; }
+            SHELL.with(|cell| match cell.try_borrow_mut() {
+                Ok(mut slot) => if let Some(shell) = slot.as_mut() { for event in events { apply_pending(shell, event); } changed(); },
+                // Busy: whoever has the shell drains the queue, which posts them again.
+                Err(_) => PENDING.with_borrow_mut(|queue| queue.extend(events)),
+            });
+            drain_pending();
+        }
+    }
 }
 
 fn apply_pending(shell: &mut Shell, event: Pending) {
@@ -797,7 +885,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
         }
         Pending::SignInGone(page) => if asks::page() == Some(page) && asks::signing_in() { let _ = shell.set_popover(None); },
         Pending::AskGone(page) => {
-            if asks::page() == Some(page) && !asks::saving_password() && !asks::signing_in() { let _ = shell.set_popover(None); }
+            if asks::page() == Some(page) && !asks::saving_password() && !asks::signing_in() && !asks::opening_app() { let _ = shell.set_popover(None); }
         }
         Pending::DesktopLaunch(urls) => {
             // The launcher starts a second process even if this profile is
@@ -862,6 +950,10 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
         Pending::CloseExtPopup(browser_id) => { shell.destroy_closed_ext_popup(browser_id); }
         // A download started: show its progress, unless another card is open.
         Pending::TabClosed(id) => {
+            if shell.closing_tabs.iter().find(|(tab, ..)| *tab == id).is_some_and(|(_, view, _)| leave_first(view)) {
+                post_delayed_task(ThreadId::UI, Some(&mut EndClosedTab::new(id)), LEAVE_MS);
+                return;
+            }
             CLOSING_TABS.with_borrow_mut(|ids| { ids.remove(&id); });
             if let Some(pos) = shell.closing_tabs.iter().position(|(tab, _, _)| *tab == id) {
                 let (_, view, overlay) = shell.closing_tabs.remove(pos);
@@ -870,6 +962,11 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                     None => shell.content_panel.remove_child_view(Some(&mut View::from(&view))),
                 }
             }
+        }
+        Pending::TabEnded(id) => {
+            // Its view may still name the ended browser, or none by now.
+            let gone = shell.tabs.iter().position(|tab| tab.runtime_style() == RuntimeStyle::CHROME && tab.browser().is_none_or(|b| b.identifier() == id));
+            if let Some(index) = gone { let _ = shell.close_tab(index); shell.clean_up_tab(id); }
         }
         Pending::PageFullscreen(id, on) => shell.set_page_fullscreen(id, on),
         Pending::CloseTab(id) => {
@@ -897,7 +994,7 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             // other unsaved ones open, upgrade to a queue if that annoys.
             if asks::leaving() { return; }
             if index != shell.active {
-                shell.active = index;
+                shell.go_to(index);
                 shell.tabs_dirty.set(true);
                 shell.remember_tab(id);
                 shell.show_active();
@@ -964,6 +1061,10 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
             shell.ext_reported.set(Some((width, height)));
             if !shell.ext_loading.get() { shell.size_ext_popup(); }
         }
+        Pending::Download { url, name, ask } => {
+            let host = shell.tabs.get(shell.active).and_then(|tab| tab.browser()).and_then(|browser| browser.host());
+            if let Some(host) = host { content_requests::download_for_extension(&host, &url, name, ask); }
+        }
         Pending::OpenPopupCard(url) => {
             if let Some(id) = url.strip_prefix("chrome-extension://").and_then(|rest| rest.split('/').next()) {
                 let dir = shell.extensions.iter().find(|dir| shell.loaded_extensions.contains(*dir) && extensions::read_extension_meta(dir).id == id).cloned();
@@ -974,8 +1075,10 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 post_task(ThreadId::UI, Some(&mut OpenWebCard::new(shell.window.clone(), popup)));
             }
         }
-        Pending::OpenPopupTab { url, foreground, current, opener } => {
-            if url.starts_with("chrome-extension://") {
+        Pending::OpenPopupTab { url, made, foreground, current, opener } => {
+            if made.is_some() {
+                // Checked when it was asked for; it may have no address yet.
+            } else if url.starts_with("chrome-extension://") {
                 let id = url["chrome-extension://".len()..].split('/').next().unwrap_or("");
                 if id.is_empty() || !shell.extensions.iter().any(|dir| extensions::read_extension_meta(dir).id == id) {
                     return;
@@ -989,8 +1092,14 @@ fn apply_pending(shell: &mut Shell, event: Pending) {
                 }
                 return;
             }
-            if shell.tabs.len() >= 128 { return; }
-            shell.add_tab(&url, RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
+            if shell.tabs.len() >= 128 {
+                if let Some(host) = made.and_then(|page| page.browser()).and_then(|b| b.host()) { host.close_browser(1); }
+                return;
+            }
+            match made {
+                Some(page) => shell.take_tab(page, &url, RuntimeStyle::ALLOY),
+                None => shell.add_tab(&url, RuntimeStyle::ALLOY, ChromeToolbarType::NONE),
+            }
             let mut index = shell.tabs.len() - 1;
             // Like Chrome: right after the opener and the tabs it opened before.
             if let Some(from) = find_after(&shell.tabs, opener) {
@@ -1276,9 +1385,8 @@ wrap_render_process_handler! {
             self.router.on_context_released(b.cloned(), f.cloned(), c.cloned());
         }
         fn on_process_message_received(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, source: ProcessId, m: Option<&mut ProcessMessage>) -> i32 {
-            if let Some(message) = m.as_deref().filter(|m| source == ProcessId::BROWSER && CefString::from(&m.name()).to_string() == network_blocker::ALLOWED_MESSAGE) {
-                let list = message.argument_list().map(|args| CefString::from(&args.string(0)).to_string()).unwrap_or_default();
-                network_blocker::receive_allowed(&list);
+            if let Some(message) = m.as_deref().filter(|m| source == ProcessId::BROWSER && CefString::from(&m.name()).to_string() == network_blocker::RULES_MESSAGE) {
+                network_blocker::receive_rules(message);
                 return 1;
             }
             if let (Some(message), Some(frame)) = (m.as_deref().filter(|m| source == ProcessId::BROWSER && CefString::from(&m.name()).to_string() == network_blocker::COSMETIC_MESSAGE), f.as_deref()) {
@@ -1563,6 +1671,11 @@ wrap_display_handler! {
                               message: Option<&CefString>, source: Option<&CefString>, _line: i32) -> i32 {
             if let Some(message) = message {
                 let message = message.to_string();
+                if message == start_page::DRAWN {
+                    let id = browser.filter(|b| b.main_frame().is_some_and(|f| CefString::from(&f.url()).to_string().starts_with(START))).map(|b| b.identifier());
+                    if let Some(id) = id { start_page::tab_drawn(id); }
+                    return 1;
+                }
                 if let Some(id) = message.strip_prefix(WEBSTORE_PREFIX) {
                     let source = source.map(|source| source.to_string()).unwrap_or_default();
                     // CEF does not always fill the console source; the page that
@@ -1627,17 +1740,49 @@ thread_local! {
     static TABS_SHOWN: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
+wrap_keyboard_handler! {
+    // A new start tab takes the keyboard for a moment while it is shown. Letters typed right after Ctrl+T
+    // belong in the address bar: hand them on, in the order they come.
+    struct StartKeys;
+    impl KeyboardHandler {
+        fn on_pre_key_event(&self, browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: Option<&mut cef::sys::_XEvent>, _shortcut: Option<&mut i32>) -> i32 {
+            const CONTROL_ALT_COMMAND: u32 = 1 << 2 | 1 << 3 | 1 << 7;
+            let (Some(browser), Some(event)) = (browser, event) else { return 0 };
+            let letter = event.type_ == KeyEventType::RAWKEYDOWN && event.character > 0x20 && event.character != 0x7f
+                && event.modifiers & CONTROL_ALT_COMMAND == 0 && event.focus_on_editable_field == 0;
+            if !letter || !tab_url(browser).is_some_and(|url| url.starts_with(START)) { return 0; }
+            // By event: the toolbar may not have the focus, or not know of the new tab yet.
+            let toolbar = browser_host_get_browser_by_identifier(UI_BROWSER.load(Ordering::Relaxed)).and_then(|b| b.main_frame());
+            let (Some(toolbar), Some(typed)) = (toolbar, char::from_u32(event.character.into())) else { return 0 };
+            let script = format!("dispatchEvent(new CustomEvent('browsella-typed',{{detail:{}}}))", json!(typed.to_string()));
+            toolbar.execute_java_script(Some(&script.as_str().into()), None, 0);
+            1
+        }
+    }
+}
+
 wrap_focus_handler! {
     // The half of a split view the user clicks is the one the toolbar works on.
     struct PageFocus;
     impl FocusHandler {
+        // A closed tab on its way to an empty page (`leave_first`) must not take the keyboard with it.
+        fn on_set_focus(&self, browser: Option<&mut Browser>, _source: FocusSource) -> i32 {
+            browser.is_some_and(|b| CLOSING_TABS.with_borrow(|ids| ids.contains(&b.identifier()))) as i32
+        }
         fn on_got_focus(&self, browser: Option<&mut Browser>) {
             let Some(id) = browser.map(|b| b.identifier()) else { return };
-            let shown = TABS_SHOWN.get().is_some_and(|at| at.elapsed().as_millis() < 150);
+            // Not a click: a tab was just shown, or none yet (the window's own first focus at start).
+            let shown = TABS_SHOWN.get().is_none_or(|at| at.elapsed().as_millis() < 150);
             if !shown && asks::SPLIT_TAB.load(Ordering::Relaxed) == id { defer(Pending::HalfFocused(id)); }
             post_delayed_task(ThreadId::UI, Some(&mut PageKeepsFocus::new()), 150);
         }
     }
+}
+
+wrap_completion_callback! {
+    // Nothing to do, but CEF 158 calls it without checking that there is one, and crashes.
+    struct CacheCleared;
+    impl CompletionCallback { fn on_complete(&self) {} }
 }
 
 wrap_task! {
@@ -1663,6 +1808,7 @@ wrap_client! {
         fn download_handler(&self) -> Option<DownloadHandler> { Some(content_requests::ContentDownloads::new()) }
         fn find_handler(&self) -> Option<FindHandler> { Some(PageFind::new()) }
         fn focus_handler(&self) -> Option<FocusHandler> { Some(PageFocus::new()) }
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(StartKeys::new()) }
         fn display_handler(&self) -> Option<DisplayHandler> { Some(PageDisplay::new()) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(asks::PageDialogs::new()) }
         fn dialog_handler(&self) -> Option<DialogHandler> { Some(file_picker::FilePicker::new()) }
@@ -1678,6 +1824,8 @@ wrap_client! {
 enum Command {
     State, NewTab, Back, Forward, Reload, MinimizeWindow, ToggleMaximizeWindow, CloseWindow,
     Activate { id: i32 }, Close { id: i32 },
+    /// The toolbar lets go of the keyboard for the page in tab `id`, if that is still the one on screen.
+    FocusPage { id: i32 },
     Navigate { input: String },
     Resize { height: i32, #[serde(default, skip_serializing_if = "Option::is_none")] overlay_height: Option<i32>, #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_width: Option<i32>,
         #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_right: Option<bool>, #[serde(default, skip_serializing_if = "Option::is_none")] sidebar_sliding: Option<bool> },
@@ -1987,20 +2135,39 @@ wrap_task! {
 
 wrap_task! {
     // Looks at the new start tab every frame; once painted it goes over the tab it replaces.
-    struct TabArrived { id: i32, seen: tabs::Arrival }
+    struct TabArrived { id: i32, looks: u32 }
     impl Task {
         fn execute(&self) {
             SHELL.with_borrow(|slot| {
                 let Some(shell) = slot else { return };
                 if shell.arriving.get().is_none_or(|(new, _)| new != self.id) { return; }
-                let wallpaper = START_APPEARANCE.lock().is_ok_and(|a| a.as_ref().is_some_and(|a| !a.image.is_empty() && a.image != "none"));
-                let mut seen = self.seen.clone();
-                let ready = if window_shape::wayland() {
-                    let loaded = browser_host_get_browser_by_identifier(self.id).is_some_and(|b| b.is_loading() == 0);
-                    seen.look_blind(loaded)
-                } else { seen.look(shell.arriving_column(), wallpaper) };
+                // Half a second at most: then as it is.
+                let ready = start_page::take_drawn(self.id) || self.looks > 30;
                 if ready { shell.tab_arrived(self.id); }
-                else { post_delayed_task(ThreadId::UI, Some(&mut TabArrived::new(self.id, seen)), 16); }
+                else { post_delayed_task(ThreadId::UI, Some(&mut TabArrived::new(self.id, self.looks + 1)), 16); }
+            });
+        }
+    }
+}
+
+wrap_task! {
+    // An address given to a start tab that is still beside the window, one pixel wide (`arrive_from`): a page laid
+    // out like that opens scrolled down to the field it focuses. It loads as soon as the tab is in place.
+    struct LoadOnArrival { id: i32, url: String }
+    impl Task {
+        fn execute(&self) {
+            SHELL.with_borrow(|slot| {
+                let Some(shell) = slot else { return };
+                if shell.arriving.get().is_some_and(|(new, _)| new == self.id) {
+                    post_delayed_task(ThreadId::UI, Some(&mut LoadOnArrival::new(self.id, self.url.clone())), 16);
+                    return;
+                }
+                let Some(index) = shell.tab_index(self.id) else { return };
+                let Some(frame) = shell.tabs[index].browser().and_then(|browser| browser.main_frame()) else { return };
+                typed_url(self.id, &self.url);
+                frame.load_url(Some(&self.url.as_str().into()));
+                shell.tabs[index].set_background_color(0xffff_ffff);
+                if let Some(cell) = shell.tab_bg_colours.get(index) { cell.set(0xffff_ffff); }
             });
         }
     }
@@ -2090,7 +2257,8 @@ impl BrowserSideHandler for Queries {
             });
             return true;
         }
-        let result = command.and_then(|command| SHELL.with_borrow_mut(|state| state.as_mut()?.dispatch(command)));
+        // Busy (a native dialog or drag runs its own event loop inside a command): no answer, where a second borrow would end the browser.
+        let result = command.and_then(|command| SHELL.with(|cell| cell.try_borrow_mut().ok()?.as_mut()?.dispatch(command)));
         drain_pending();
         post_task(ThreadId::UI, Some(&mut SendReply::new(callback, result))) != 0
     }
@@ -2131,6 +2299,10 @@ wrap_browser_view_delegate! {
             let (Some(view), Some(popup), 0) = (view, popup, is_devtools) else { return 0 };
             let (width, height) = POPUP_SIZE.with(|cell| cell.take()).unwrap_or((800, 600));
             let opener = view.browser().map_or(-1, |b| b.identifier());
+            if POPUP_TAB_OF.take() == Some(opener) {
+                defer(Pending::OpenPopupTab { url: "about:blank".into(), made: Some(popup.clone()), foreground: true, current: false, opener });
+                return 1;
+            }
             // The first tab is Chrome-style, and so are its pop-ups: CEF crashes when one is put in an overlay.
             if self.style == RuntimeStyle::CHROME {
                 // One opened from a pop-up belongs to the same tab.
@@ -2233,9 +2405,15 @@ fn chrome_view(url: &str, mut client: Client) -> BrowserView {
     // Our toolbar alone may write to the clipboard without focus or a click: it clears copied passwords later.
     // Extension pop-ups come through here too and must not.
     let clipboard = if url == CHROME { cef::State::ENABLED } else { cef::State::DEFAULT };
-    let settings = BrowserSettings { background_color: 0, javascript_access_clipboard: clipboard, ..Default::default() };
+    // The toolbar starts in its photo's colour, not in slate.
+    let base = if url == CHROME { current_start_bg() } else { 0 };
+    let settings = BrowserSettings { background_color: base, javascript_access_clipboard: clipboard, ..Default::default() };
+    // Requests that belong to no tab (service and shared workers') go to the handler of any context on the same
+    // storage that a browser uses: the toolbar's.
+    let mut context = request_context_get_global_context().filter(|_| url == CHROME)
+        .and_then(|global| request_context_cef_create_context_shared(Some(&mut global.clone()), Some(&mut network_blocker::WorkerRequests::new())));
     let view = browser_view_create(Some(&mut client), Some(&url.into()), Some(&settings),
-        None, None, Some(&mut ViewStyle::new(RuntimeStyle::ALLOY, ChromeToolbarType::NONE)))
+        None, context.as_mut(), Some(&mut ViewStyle::new(RuntimeStyle::ALLOY, ChromeToolbarType::NONE)))
         .expect("create chrome browser view");
     view.set_background_color(0);
     view
@@ -2351,6 +2529,8 @@ struct Shell {
     /// Rect-key guard for popover overlay bounds: a same-rect set_bounds
     /// still resizes/repaints the surface and presents a cleared frame.
     popover_rect: std::cell::Cell<i64>,
+    /// The height last given to the popover's page as its limit; 0: none yet (see layout_views).
+    popover_room: std::cell::Cell<i32>,
     /// Generation for corner-sample tasks, bumped on size/kind change so a
     /// stale delayed task cannot show stale-kind geometry.
     popover_gen: std::cell::Cell<u64>,
@@ -2485,6 +2665,7 @@ struct Shell {
     /// Where saved passwords go; None until the vault has opened (or in private windows).
     /// A new start tab still painting outside the window, and the tab that stays in view until then.
     arriving: std::cell::Cell<Option<(i32, i32)>>,
+    was_maximized: std::cell::Cell<bool>,
     vault: Option<vault::Store>,
     zoom_by_origin: std::collections::BTreeMap<String, i32>,
     site_permissions: std::collections::BTreeMap<String, String>,
@@ -2590,6 +2771,7 @@ impl Shell {
     fn give_keyboard(&self, toolbar: bool) {
         let Some(tab) = self.tabs.get(self.active) else { return };
         if !toolbar { self.drop_page_focus(); }
+        if !toolbar && reader_view::take_keyboard(tab.browser().map(|b| b.identifier())) { return; }
         tab.request_focus();
         if let Some(win) = tab.window() { win.activate(); }
         // Through the page on purpose: the toolbar already counts as focused,
@@ -2732,6 +2914,7 @@ impl Shell {
             }
             Command::ClearHistory => {
                 self.history.clear();
+                self.forget_closed_tabs();
                 refresh_top_sites(&self.history);
             }
             Command::DeleteHistory { urls } => {
@@ -2745,7 +2928,7 @@ impl Shell {
                 active.host()?.start_download(Some(&url.into()));
             }
             Command::ImportFromBrowser { source, cookies, passwords } => {
-                self.import_browser(&source, cookies.unwrap_or(true), passwords.unwrap_or(true))?;
+                self.start_import(&source, cookies.unwrap_or(true), passwords.unwrap_or(true))?;
             }
             Command::OpenPage { page } => {
                 if !["history", "downloads", "bookmarks", "extensions", "performance"].contains(&page.as_str()) { return None; }
@@ -2791,6 +2974,7 @@ impl Shell {
             Command::Find { .. } => return None,
             Command::SetBlocking { enabled } => {
                 network_blocker::set_enabled(enabled).ok()?;
+                self.announce_rules();
             }
             Command::SetTabFreezing { minutes } => { tab_freezer::set_minutes(minutes).ok()?; }
             Command::SetPerformanceSaver { enabled } => { tab_freezer::set_saver(enabled).ok()?; if enabled { tab_preview::clear(); } }
@@ -2875,6 +3059,8 @@ impl Shell {
             Command::Forward => active.go_forward(),
             Command::Reload => active.reload(),
             Command::Navigate { input } => {
+                content_requests::user_acted(active.identifier());
+                if asks::opening_app() { let _ = self.set_popover(None); }
                 self.tabs_dirty.set(true);
                 if reader_view::open_tab() == Some(active.identifier()) { reader_view::close(); }
                 let trimmed = input.trim();
@@ -2892,6 +3078,10 @@ impl Shell {
                 } else {
                     let url = web_url(trimmed).or_else(|| local_file_url(trimmed, false))?;
                     typed_url(active.identifier(), url.as_str());
+                    if self.arriving.get().is_some_and(|(new, _)| new == active.identifier()) {
+                        post_delayed_task(ThreadId::UI, Some(&mut LoadOnArrival::new(active.identifier(), url.into())), 16);
+                        return self.state();
+                    }
                     active.main_frame()?.load_url(Some(&url.as_str().into()));
                     // Web pages clear to opaque white (CEF default), matching
                     // a normal page background during loads/resizes.
@@ -2946,6 +3136,7 @@ impl Shell {
             Command::Popover { kind: None } if asks::kind().is_some() => {}
             // A tab's hover card never replaces a question or an extension's pop-up.
             Command::Popover { kind: Some(kind) } if kind.starts_with("tabpreview:") && (asks::kind().is_some() || self.ext_popup.is_some()) => {}
+            Command::Popover { kind: Some(kind) } if kind == "suggestions" && asks::just_opened() => {}
             Command::Popover { kind } => { self.set_popover(kind)?; }
             Command::Answer { id, ok, text, item, secret } => {
                 asks::answer(id, ok.then_some(asks::Answer { text, item, secret }))?;
@@ -3069,11 +3260,15 @@ impl Shell {
             Command::InstallWebStoreExtension { id } => {
                 self.install_webstore_extension(&id)?;
             }
-            Command::Activate { id } if self.split_shown() == Some(id) => { self.activate_half(id); self.remember_tab(id); self.show_active(); }
+            Command::FocusPage { id } => {
+                if id != active.identifier() { return self.state(); }
+                self.chrome_focus = false;
+                return self.dispatch(Command::Activate { id });
+            }
             Command::Activate { id } => {
-                // The toolbar also sends this for the tab on screen, to give the page the keyboard (closing Find).
+                // Also the tab on screen (`FocusPage`): its page gets the keyboard.
                 let same = find(id)? == self.active;
-                self.active = find(id)?; self.tabs_dirty.set(true); self.remember_tab(id); self.show_active();
+                self.go_to(find(id)?); self.tabs_dirty.set(true); self.remember_tab(id); self.show_active();
                 if same && !self.chrome_focus && self.window.is_active() != 0 && HEADER_HEIGHT.load(Ordering::Relaxed) < self.window.size().height { self.refocus(); }
             }
             Command::Close { id } => {
@@ -3109,7 +3304,7 @@ impl Shell {
                     _ => return None,
                 };
                 let next_id = mru[next_index];
-                self.active = find(next_id)?;
+                self.go_to(find(next_id)?);
                 self.tabs_dirty.set(true);
                 self.show_active();
             }
@@ -3194,7 +3389,10 @@ impl Shell {
             }
             Command::MoveTab { id, to } => {
                 let from = find(id)?;
-                self.move_tab(from, to.min(self.tabs.len() - 1));
+                // Pinned tabs stay first.
+                let pins = self.pinned_count();
+                let to = if self.pinned.contains(&id) { to.min(pins - 1) } else { to.clamp(pins, self.tabs.len() - 1) };
+                self.move_tab(from, to);
                 self.regroup_moved(id);
             }
             Command::CloseActive => {
@@ -3202,7 +3400,7 @@ impl Shell {
                 if !self.pinned.contains(&id) { leave::close_tab(&self.tabs[self.active].browser()?); return self.state(); }
                 // Pinned tabs are kept: go to the first other tab instead.
                 let next = (0..self.tabs.len()).find(|&i| self.workspace_at(i) == self.workspace.get() && self.tabs[i].browser().is_some_and(|b| !self.pinned.contains(&b.identifier())));
-                match next { Some(index) => { self.active = index; self.tabs_dirty.set(true); self.show_active(); } None => { self.dispatch(Command::NewTab); } }
+                match next { Some(index) => { self.go_to(index); self.tabs_dirty.set(true); self.show_active(); } None => { self.dispatch(Command::NewTab); } }
             }
             Command::NewGroup { id } => { find(id)?; self.new_group(id)?; }
             Command::SetGroup { id, group } => { find(id)?; self.set_group(id, group); }
@@ -3280,10 +3478,10 @@ impl Shell {
                     url::Url::parse(&url).ok()?.host_str()?.to_owned()
                 } };
                 network_blocker::set_allowed(&site, allowed).ok()?;
-                network_blocker::announce_allowed(self.tabs.iter().filter_map(|t| t.browser()?.main_frame()));
+                self.announce_rules();
                 if let Some(browser) = self.tabs.get(self.active).and_then(|t| t.browser()) { browser.reload(); }
             }
-            Command::SetCustomFilters { text } => { network_blocker::set_custom_filters(&text).ok()?; }
+            Command::SetCustomFilters { text } => { network_blocker::set_custom_filters(&text).ok()?; self.announce_rules(); }
             Command::SetAskWhereToSave { enabled } => { content_requests::set_ask_where(enabled).ok()?; }
             Command::AddExtension { dir } => {
                 let path = PathBuf::from(dir.trim());
@@ -3580,7 +3778,24 @@ impl Shell {
                 spawn_detached(&mut cmd);
             }
             Command::ClearBrowsingData => {
+                // What sites stored goes site by site: all at once would take Browsella's own settings along.
+                let open = self.tabs.iter().filter_map(|tab| tab_url(&tab.browser()?));
+                let origins: std::collections::BTreeSet<String> = self.history.iter().map(|v| v.url.clone()).chain(self.closed_tabs.iter().map(|c| c.0.clone())).chain(open)
+                    .filter_map(|url| Some(web_url(&url)?.origin().ascii_serialization())).collect();
+                if let Some(host) = active.host() {
+                    for origin in origins {
+                        let Some(mut params) = dictionary_value_create() else { break };
+                        params.set_string(Some(&"origin".into()), Some(&origin.as_str().into()));
+                        params.set_string(Some(&"storageTypes".into()), Some(&"all".into()));
+                        host.execute_dev_tools_method(0, Some(&"Storage.clearDataForOrigin".into()), Some(&mut params));
+                    }
+                }
+                if let Some(context) = request_context_get_global_context() { context.clear_http_cache(Some(&mut CacheCleared::new())); }
+                let kept: Vec<_> = self.bookmarks.iter().chain(&self.start_shortcuts).filter_map(|b| Some(web_url(&b.url)?.host_str()?.to_owned())).collect();
+                self.favicons.retain(|host, _| kept.contains(host));
+                publish_favicons(&self.favicons);
                 self.history.clear();
+                self.forget_closed_tabs();
                 refresh_top_sites(&self.history);
                 if let Some(cookies) = cookie_manager_get_global_manager(None) {
                     cookies.delete_cookies(None, None, None);
@@ -3599,6 +3814,11 @@ impl Shell {
                     _ => return None,
                 };
                 reader_view::set_theme(if theme == "aurora" { "midnight" } else { &theme });
+                // A light theme asks sites for their light look too (and a light scrollbar); a dark one leaves that to the desktop.
+                if let Some(context) = request_context_get_global_context() {
+                    let wanted = if code <= 2 { ColorVariant::LIGHT } else { ColorVariant::SYSTEM };
+                    if context.chrome_color_scheme_mode() != wanted { context.set_chrome_color_scheme(wanted, 0); }
+                }
                 // Seed the cleared surface even if the saved palette already matches.
                 let changed = START_THEME.swap(code, Ordering::Relaxed) != code;
                 let bg = self.start_appearance.as_ref().map(appearance_bg_color).unwrap_or_else(window_bg_color);
@@ -3719,6 +3939,8 @@ impl Shell {
         self.state()
     }
 
+    fn announce_rules(&self) { network_blocker::announce_rules(self.tabs.iter().filter_map(|t| t.browser()?.main_frame())); }
+
     /// Writes on its own thread; `force` (closing, restarting) writes before it returns.
     fn save_session(&mut self, force: bool) {
         // can_close saved the final session while every tab was alive; a
@@ -3728,10 +3950,13 @@ impl Shell {
         if self.saving.as_ref().is_some_and(|write| force || write.is_finished()) {
             self.unsaved = !self.saving.take().is_some_and(|write| write.join().unwrap_or(false));
         }
-        let maximized = self.window.is_maximized() != 0;
+        // Minimized, a window no longer says it is maximized: what it was before counts.
+        let minimized = self.window.is_minimized() != 0;
+        if !minimized { self.was_maximized.set(self.window.is_maximized() != 0); }
+        let maximized = self.was_maximized.get();
         let size = self.window.size();
         // Maximized or fullscreen: keep the last normal size, not the screen's.
-        let (width, height) = if maximized || self.window.is_fullscreen() != 0 {
+        let (width, height) = if maximized || minimized || self.window.is_fullscreen() != 0 {
             self.saved_session.as_ref().map_or((1080, 720), |s| (s.width, s.height))
         } else { (size.width, size.height) };
         // Saved tab urls for opt-in session restore (web tabs only).
@@ -4183,6 +4408,13 @@ wrap_window_delegate! {
             // windows on the next start. Save the session first, while the
             // tabs still have their URLs.
             let Some(window) = window else { return 1 };
+            // The first tab's page closed itself (`window.close()`, or an extension did it): Chromium closes a
+            // Chrome-style tab first, then asks for the whole window. Only that tab goes.
+            if CLOSE_ATTEMPTS.load(Ordering::Relaxed) == 0 && APP_IDENTITY.get().is_none() {
+                let ended = peek(|slot| slot.as_ref()?.tabs.iter().find(|tab| tab.runtime_style() == RuntimeStyle::CHROME)?
+                    .browser().filter(|browser| browser.is_valid() == 0).map(|browser| browser.identifier()));
+                if let Some(id) = ended { defer(Pending::TabEnded(id)); return 0; }
+            }
             // A close can arrive while the shell is busy: try again shortly.
             let may_close = SHELL.with(|cell| cell.try_borrow().map(|slot| slot.as_ref().is_none_or(|shell| leave::window_may_close(&shell.tabs, leave::Closing::Window))));
             let Ok(may_close) = may_close else {
@@ -4223,6 +4455,14 @@ wrap_window_delegate! {
             }
             1
         }
+        // The first tab's hidden Chromium toolbar sends an arrow flying up the window's edge for each download.
+        // Nothing switches it off, so it is drawn in no colour. Ids from cef_color_ids.h
+        // (CEF_ColorDownloadToolbarButtonAnimationBackground, ...Foreground): they move between CEF versions.
+        fn on_theme_colors_changed(&self, window: Option<&mut Window>, _chrome_theme: i32) {
+            if let (Some(window), 158) = (window, cef::sys::CEF_VERSION_MAJOR) {
+                for id in [715, 716] { window.set_theme_color(id, 0); }
+            }
+        }
         fn on_window_created(&self, window: Option<&mut Window>) {
             let Some(window) = window else { return };
             // Web-app windows carry the site's icon (installed beside the
@@ -4250,6 +4490,11 @@ wrap_window_delegate! {
                 window.set_window_icon(Some(&mut icon));
                 window.set_window_app_icon(Some(&mut icon));
             }
+            let restored = self.restored_session.as_ref();
+            if let Some(appearance) = restored.and_then(|session| session.start_appearance.clone()) {
+                START_BG.store(appearance_bg_color(&appearance), Ordering::Relaxed);
+                if let Ok(mut slot) = START_APPEARANCE.lock() { *slot = Some(appearance); }
+            }
             let router = BrowserSideRouter::new(MessageRouterConfig::default());
             router.add_handler(Arc::new(Queries), false);
             let chrome = chrome_view(CHROME, ChromeClient::new(router));
@@ -4270,11 +4515,6 @@ wrap_window_delegate! {
             layout.set_flex_for_view(Some(&mut View::from(&content_panel)), 1);
             window.set_background_color(window_bg_color());
             content_panel.set_background_color(window_bg_color());
-            let restored = self.restored_session.as_ref();
-            if let Some(appearance) = restored.and_then(|session| session.start_appearance.clone()) {
-                START_BG.store(appearance_bg_color(&appearance), Ordering::Relaxed);
-                if let Ok(mut slot) = START_APPEARANCE.lock() { *slot = Some(appearance); }
-            }
             // Window/panel cleared colour follows the restored start
             // appearance from the first frame (pre-presentation frames
             // blend with the artwork instead of showing theme slate).
@@ -4306,14 +4546,19 @@ wrap_window_delegate! {
             };
             let downloads_dir = restored.and_then(|session| session.downloads_dir.as_deref())
                 .map(PathBuf::from)
+                // A new profile starts with the desktop's own folder; one that saved no folder asks each time.
+                .or_else(|| if restored.is_none() { desktop::downloads_folder() } else { None })
                 .filter(|path| path.is_absolute() && std::fs::create_dir_all(path).is_ok());
             content_requests::set_default_dir(downloads_dir.clone());
             // The keyring can ask to be unlocked: open the vault in the background.
             if !self.private && passwords::on() { if let Some(profile) = self.session_path.as_ref().and_then(|p| p.parent()) { vault::start(profile.to_path_buf()); } }
             let passwords = Vec::new();
+            // Not reopened by themselves: "Reopen closed tab" brings last time's tabs back, first tab first.
+            let closed_tabs = restored.filter(|_| !restores).map_or_else(Vec::new, |s| s.saved_tab_urls.iter().enumerate().take(25).rev().map(|(i, url)|
+                (url.clone(), i, s.saved_pinned_tabs.contains(&i), s.saved_tab_workspaces.get(i).copied().flatten().unwrap_or(0))).collect());
             let mut shell = Shell { window: window.clone(), chrome, chrome_overlay: None,
                 popover: None, popover_overlay: None, popover_clip: None, popover_clip_h: std::cell::Cell::new(None), popover_painted: std::cell::Cell::new(false), popover_low: std::cell::Cell::new(false), popover_kind: None, popover_size: (350, 320), popover_activatable: true,
-                popover_rect: std::cell::Cell::new(-1), popover_gen: std::cell::Cell::new(0),
+                popover_rect: std::cell::Cell::new(-1), popover_room: std::cell::Cell::new(0), popover_gen: std::cell::Cell::new(0),
                 popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_ghost: RefCell::new(None), popover_up: std::cell::Cell::new(false), popover_ready: std::cell::Cell::new(false),
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
                 popover_x: None, popover_w: None, popover_y: None, omni_query: String::new(), omni_open: false, omni_index: -1,
@@ -4339,7 +4584,7 @@ wrap_window_delegate! {
                 tabs_dirty: std::cell::Cell::new(false),
                 chrome_focus: false, presented: std::cell::Cell::new(false), closing_tabs: Vec::new(), page_fullscreen: std::cell::Cell::new(None), startup_link: None,
                 downloads_dir,
-                pinned: std::collections::BTreeSet::new(), mru: Vec::new(), closed_tabs: Vec::new(), openers: BTreeMap::new(),
+                pinned: std::collections::BTreeSet::new(), mru: Vec::new(), closed_tabs, openers: BTreeMap::new(),
                 extensions: {
                     let mut list = restored.map_or_else(Vec::new, |session| session.extensions.clone());
                     if let Some(ext_dir) = self.session_path.as_ref().and_then(|p| p.parent()).map(|p| p.join("extensions")) {
@@ -4384,11 +4629,14 @@ wrap_window_delegate! {
                 tab_rects: Vec::new(),
                 tab_bg_colours: Vec::new(),
                 layout_inset: std::cell::Cell::new(-1),
-                layout_sidebar: std::cell::Cell::new(0), layout_right: std::cell::Cell::new(false), arriving: std::cell::Cell::new(None), shape_key: std::cell::Cell::new(-1) };
+                layout_sidebar: std::cell::Cell::new(0), layout_right: std::cell::Cell::new(false), arriving: std::cell::Cell::new(None), was_maximized: Default::default(), shape_key: std::cell::Cell::new(-1) };
             refresh_top_sites(&shell.history);
             // Chrome-style first tab must precede any overlay view; every
             // later tab must follow the chrome overlay (see ensure_chrome_overlay).
             if shell.style == RuntimeStyle::ALLOY { shell.ensure_chrome_overlay(); }
+            // A page asked for while an extension's blocking rules still load at startup never arrives (Chromium):
+            // with such an extension every tab waits for the window, and `show_active` wakes the one on screen.
+            let rules = shell.loaded_extensions.iter().any(|dir| extensions::read_extension_meta(dir).permissions.iter().any(|p| p.starts_with("declarativeNetRequest")));
             for (index, url) in urls.iter().enumerate() {
                 if index == 1 { shell.ensure_chrome_overlay(); }
                 let style = if index == 0 { shell.style } else { RuntimeStyle::ALLOY };
@@ -4400,7 +4648,7 @@ wrap_window_delegate! {
                     shell.add_tab(START, style, toolbar);
                     shell.startup_link = Some((shell.tabs[0].clone(), url.clone()));
                 } else {
-                    if restores && index != active && index < restored.map_or(0, |s| s.saved_tab_urls.len()) { shell.add_sleeping_tab(url, style, toolbar); }
+                    if (restores && index != active && index < restored.map_or(0, |s| s.saved_tab_urls.len())) || (rules && index == active && web_url(url).is_some()) { shell.add_sleeping_tab(url, style, toolbar); }
                     else {
                         shell.add_tab(url, style, toolbar);
                         if let Some(browser) = shell.tabs.last().filter(|_| restores).and_then(|tab| tab.browser()) { opening_url(browser.identifier(), url); }
@@ -4724,12 +4972,20 @@ wrap_request_handler! {
             let (Some(browser), Some(request)) = (b, r) else { return 0 };
             if !f.is_some_and(|f| f.is_main() != 0) { return 0; }
             let mut url = CefString::from(&request.url()).to_string();
+            if let Some(query) = url.strip_prefix(DOWNLOAD_MARK) {
+                let ask: std::collections::HashMap<_, _> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+                let get = |key: &str| ask.get(key).cloned().unwrap_or_default();
+                defer(Pending::Download { url: get("u"), name: get("name"), ask: !get("ask").is_empty() });
+                post_task(ThreadId::UI, Some(&mut CloseForeign::new(browser.clone())));
+                drain_pending();
+                return 1;
+            }
             let marked = url.strip_prefix(POPUP_MARK).and_then(|query| url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "u").map(|(_, u)| u.into_owned()));
             if let Some(real) = &marked { url.clone_from(real); }
             // DevTools and view-source windows also get this client: leave them.
             if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("chrome-extension://")) { return 0; }
             let popup = marked.is_some() || browser.host().is_some_and(|host| window_shape::is_popup_window(host.window_handle()));
-            defer(if popup { Pending::OpenPopupCard(url) } else { Pending::OpenPopupTab { url, foreground: true, current: false, opener: -1 } });
+            defer(if popup { Pending::OpenPopupCard(url) } else { Pending::OpenPopupTab { url, made: None, foreground: true, current: false, opener: -1 } });
             post_task(ThreadId::UI, Some(&mut CloseForeign::new(browser.clone())));
             drain_pending();
             1
@@ -4831,6 +5087,8 @@ wrap_app! {
                     // under the page (SettleExt) had no frame when raised and a cold one showed a flat square. Only
                     // occluded becomes visible: tabs hidden with set_visible(0) stay hidden.
                     if window_shape::wayland() { command.append_switch(Some(&"disable-backgrounding-occluded-windows".into())); }
+                    // Without it only the first (Chrome-style) tab can print: the others silently do nothing.
+                    command.append_switch(Some(&"enable-print-preview".into()));
                     privacy::apply(command);
                     let extensions: Vec<String> = self.extensions.iter()
                         .filter(|dir| extension_manifest_ok(std::path::Path::new(dir)))
@@ -4914,6 +5172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .filter_map(|a| local_file_url(a, true).or_else(|| web_url(a)).map(|u| u.to_string())).take(128).collect(),
     };
     let private = arguments.iter().any(|arg| arg == "--incognito");
+    let mut main_profile = None;
     let profile = if subprocess { None } else {
         let config_root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
@@ -4926,9 +5185,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None => root.join("browsella"),
             }))
             .ok_or("Missing profile directory")?;
-        sweep_private_profiles(&profile, |pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
-        let profile = if private { profile.join(format!("private-{}", std::process::id())) } else { profile };
+        let alive = |pid: u32| std::path::Path::new(&format!("/proc/{pid}")).exists();
+        sweep_private_profiles(&profile, "private-", alive);
+        sweep_private_profiles(std::path::Path::new(MEMORY), MEMORY_PROFILE, alive);
+        // Chromium keeps the cache of a profile in ~/.config under ~/.cache: private windows of older versions left theirs.
+        if let Some(cache) = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache"))) {
+            sweep_private_profiles(&cache.join("browsella"), "private-", alive);
+        }
+        main_profile = Some(profile.clone());
+        let profile = if private { memory_profile(std::path::Path::new(MEMORY)).unwrap_or_else(|| profile.join(format!("private-{}", std::process::id()))) } else { profile };
         std::fs::create_dir_all(&profile)?;
+        // Other users of this computer have no business in it. A folder named on the command line keeps its own permissions.
+        if !arguments.iter().any(|a| a.starts_with("--user-data-dir=")) {
+            let _ = std::fs::set_permissions(&profile, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        }
         Some(profile.canonicalize()?)
     };
     let session_path = profile.as_ref().filter(|_| !private).map(|profile| profile.join("browsella-session.json"));
@@ -4963,7 +5233,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exit = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if exit >= 0 { std::process::exit(exit); }
     let profile = profile.ok_or("Missing browser profile")?;
-    if private { if let Some(main) = profile.parent() { network_blocker::configure_read_only(main.to_path_buf()); } }
+    if private { if let Some(main) = main_profile { network_blocker::configure_read_only(main); } }
     if !private { network_blocker::configure(profile.clone()); tab_freezer::configure(profile.clone()); passwords::configure(&profile); content_requests::configure(profile.clone()); devtools_dock::configure(profile.clone()); }
     let settings = Settings {
         root_cache_path: profile.to_string_lossy().as_ref().into(),
@@ -4992,14 +5262,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::thread::spawn(move || if desktop::unforce_launchers(&apps) > 0 { desktop::refresh_desktop_databases(&apps.parent().map(PathBuf::from).unwrap_or_default()); });
         }
     }
-    if private && profile.file_name().is_some_and(|n| n.to_string_lossy().starts_with("private-")) {
+    if private {
         let _ = PRIVATE_PROFILE.set(profile.clone());
     }
     if frameless { desktop::hide_kwin_title_bars(); }
     run_message_loop();
     shutdown();
     stop_helpers();
-    if private && profile.file_name().is_some_and(|n| n.to_string_lossy().starts_with("private-")) {
+    if private {
         let _ = std::fs::remove_dir_all(&profile);
     }
     Ok(())
@@ -5041,15 +5311,32 @@ wrap_task! {
     }
 }
 
-/// Delete private-window profiles (`private-<pid>`) left by processes that
+/// Memory seen as files.
+const MEMORY: &str = "/dev/shm";
+const MEMORY_PROFILE: &str = "browsella-private-";
+
+/// A new folder in memory for a private window's profile. CEF puts the global context on disk whatever
+/// `cache_path` says, so the folder itself must not be on one. None when it can't be made (or is there already).
+fn memory_profile(memory: &std::path::Path) -> Option<PathBuf> {
+    let dir = memory.join(format!("{MEMORY_PROFILE}{}", std::process::id()));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir).ok()?;
+    Some(dir)
+}
+
+/// Delete private-window profiles (`<start><pid>`) left by processes that
 /// are gone: a private window's cookies and cache must not outlive it, and
 /// shutdown can be cut short by the exit watchdog. `alive` checks a pid.
-fn sweep_private_profiles(root: &std::path::Path, alive: impl Fn(u32) -> bool) -> usize {
+fn sweep_private_profiles(root: &std::path::Path, start: &str, alive: impl Fn(u32) -> bool) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else { return 0 };
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(pid) = name.strip_prefix("private-").and_then(|p| p.parse::<u32>().ok()) else { continue };
+        // A session or vault file half-written when Browsella died.
+        if let Some(pid) = ["browsella-session.", "passwords."].iter().find_map(|start| name.strip_prefix(start)?.strip_suffix(".tmp")?.parse::<u32>().ok()) {
+            if !alive(pid) && std::fs::remove_file(entry.path()).is_ok() { removed += 1; }
+            continue;
+        }
+        let Some(pid) = name.strip_prefix(start).and_then(|p| p.parse::<u32>().ok()) else { continue };
         if !alive(pid) && entry.file_type().is_ok_and(|t| t.is_dir()) && std::fs::remove_dir_all(entry.path()).is_ok() {
             removed += 1;
         }
@@ -5202,9 +5489,14 @@ mod desktop_tests {
     fn stale_private_profiles_are_swept() {
         let root = std::env::temp_dir().join(format!("browsella-sweep-{}", std::process::id()));
         for d in ["private-11", "private-22", "privately", "Default"] { std::fs::create_dir_all(root.join(d).join("Cookies")).unwrap(); }
-        assert_eq!(sweep_private_profiles(&root, |pid| pid == 22), 1);
+        assert_eq!(sweep_private_profiles(&root, "private-", |pid| pid == 22), 1);
         assert!(!root.join("private-11").exists() && root.join("private-22").exists());
         assert!(root.join("privately").exists() && root.join("Default").exists());
+        // In memory: only its owner may look in, and a folder somebody else made first is not used.
+        let dir = memory_profile(&root).unwrap();
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&dir).unwrap().permissions()) & 0o777, 0o700);
+        assert!(memory_profile(&root).is_none());
+        assert_eq!(sweep_private_profiles(&root, MEMORY_PROFILE, |_| false), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5257,6 +5549,12 @@ mod desktop_tests {
         assert!(!app_leaves_scope(scope, "https://accounts.example/consent", "https://accounts.example/next", true, false));
         // Non-web targets are not routed to the browser.
         assert!(!app_leaves_scope(scope, "https://github.com/", "mailto:a@b.example", true, false));
+        // Sign-in links stay; sharing the app's address elsewhere is no sign-in.
+        for to in ["https://accounts.example/auth?client_id=1&redirect_uri=https%3A%2F%2Fauth.example%2Fcb", "https://sso.example/?SAMLRequest=abc",
+            "https://accounts.example/login?continue=https://github.com/x"] { assert!(!app_leaves_scope(scope, "https://github.com/x", to, true, false), "{to}"); }
+        for to in ["https://share.example/?url=https://github.com/x", "https://accounts.example/login?next=https://other.example/", "https://a.example/?client_id=1"] {
+            assert!(app_leaves_scope(scope, "https://github.com/x", to, true, false), "{to}");
+        }
     }
 
 

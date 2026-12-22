@@ -34,7 +34,7 @@ export type Ask = { id: number } & (
   | { type: 'signIn'; site: string; realm: string | null; proxy: boolean }
   /** A page wants to open a link in another app (mailto: and the like): ok with item 1 opens it. */
   | { type: 'external'; site: string; scheme: string; app?: string }
-  | { type: 'savePassword'; site: string; username: string; stored?: string }
+  | { type: 'savePassword'; site: string; username: string; stored?: string; update?: boolean }
   /** A site asks for a permission: item 1 allows, item 0 blocks. */
   | { type: 'permission'; origin: string; kind: string }
   /** A sign-in page with saved logins: answer item N fills usernames[N-1]. */
@@ -209,6 +209,8 @@ export type BrowserCommand =
   | { type: 'setStartShortcuts'; shortcuts: {url: string; title: string}[] }
   | { type: 'setStartGeometry'; size: string; position: string }
   | { type: 'chromeFocus'; owned: boolean }
+  /** Gives the page the keyboard; does nothing if another tab is on screen by now (`activate` would switch back). */
+  | { type: 'focusPage'; id: number }
   | { type: 'activate' | 'close' | 'duplicateTab' | 'closeOthers' | 'openDownload' | 'revealDownload' | 'endTab'; id: number }
   | { type: 'setMuted'; id: number; muted: boolean }
   | { type: 'addExtension' | 'removeExtension' | 'openExtensionOptions'; dir: string }

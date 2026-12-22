@@ -17,7 +17,9 @@ pub fn apply(command: &CommandLine) {
     }
     command.append_switch_with_value(
         Some(&"disable-features".into()),
-        Some(&"AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,AutofillServerCommunication,GlicActor,GlicActorUi".into()),
+        // FedCm: Chromium's own "Sign in with Google" dialog needs a Chrome tab, which CEF views lack: it crashed the
+        // browser (Reddit). Without it sites use their ordinary sign-in window.
+        Some(&"AimEnabled,NetworkTimeServiceQuerying,PreconnectToSearch,AutofillServerCommunication,GlicActor,GlicActorUi,FedCm".into()),
     );
     // Global Privacy Control: Chromium's own implementation sends `Sec-GPC: 1`
     // and exposes `navigator.globalPrivacyControl`. `GlobalPrivacyControlForce`

@@ -3,6 +3,7 @@
 // Throwaway profile, *.localhost addresses only. Needs an X display (xvfb-run). Exit code = failures.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import http from 'node:http';
+import { skipSetup } from './skip-setup.mjs';
 
 const bin = process.argv[2];
 if (!bin) { console.log('usage: node bench/ad-types.mjs <browsella binary>'); process.exit(2); }
@@ -54,7 +55,7 @@ try {
   const tab = async () => (await targets()).find(t => !t.url.startsWith('browsella://'));
   const run = async (expression, userGesture = false) => (await call(await tab(), 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture }))?.result?.value;
   for (let i = 0; i < 40 && !(await tab()); i++) await sleep(250);
-  await sleep(1500);
+  await sleep(1500); await skipSetup(debug);
   const open = async address => { hits.length = 0; await call(await tab(), 'Page.navigate', { url: address.startsWith('http') ? address : site + address }); await sleep(900); };
 
   await open('/network'); check('ad script blocked, content script kept', !hits.includes('ads.localhost/ad.js') && hits.includes('cdn.localhost/ok.js'), hits.join());

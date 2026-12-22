@@ -830,6 +830,8 @@ html[data-theme] .browser.native[data-wallpaper="true"] { background: transparen
 /* Tabs: the same liquid glass as the bars - a blurred pane, a 1px rim, a
    top-lit highlight and one soft shadow (no accent glow). */
 .tab-row .tab { border-radius: var(--tab-radius); }
+/* Before the shell has answered there is one made-up tab: keep its place, show nothing. */
+.tab:has([data-tab-id="0"]) { visibility: hidden; }
 .tab {
   border: 1px solid transparent;
   background: transparent;
@@ -1980,6 +1982,18 @@ html body .browser.native:not([data-wallpaper="true"]) { background: var(--surfa
 @media (min-width: 865px) {
   .settings-page.v2 .settings-nav { gap: 0; scroll-padding-block: 8px; }
   .settings-page.v2 .settings-nav button { padding-block: 5px; }
+}
+/* A thin bar that stops before the card's rounded corners. */
+.settings-page.v2 .settings-nav::-webkit-scrollbar { width: 5px; height: 5px; }
+.settings-page.v2 .settings-nav::-webkit-scrollbar-track { margin: 12px; }
+/* The search box floats over the settings column, not over the section list beside it. */
+@media (min-width: 865px) {
+  .settings-page.v2 .settings-layout:not([data-empty="true"]) ~ .settings-search { left: calc(clamp(14px, calc(4 * var(--vw)), 48px) + 196px + var(--sp-5)); right: clamp(14px, calc(4 * var(--vw)), 48px); }
+}
+/* A short window has no room under the settings for it: beside the title instead. */
+@media (max-height: 500px) {
+  .settings-page.v2 .settings-search { top: 10px; bottom: auto; left: auto; right: clamp(14px, calc(4 * var(--vw)), 48px); width: min(392px, calc(100% - 250px)); }
+  .settings-layout > .settings-scroll { --lg-edge-bottom-size: 16px !important; }
 }
 .settings-nav button[hidden], .settings-layout[data-empty="true"] .settings-nav { display: none !important; }
 .settings-layout[data-empty="true"] { grid-template-columns: 1fr; }

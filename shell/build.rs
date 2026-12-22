@@ -7,6 +7,7 @@ fn main() {
     std::fs::write(out.join("bundled-rules.dat"), rules).expect("write bundled rules");
     let page_rules = browsella_blocker::Blocker::bundled_cosmetic().serialized_rules();
     std::fs::write(out.join("page-rules.dat"), page_rules).expect("write page rules");
+    std::fs::write(out.join("socket-hosts.dat"), browsella_blocker::listed_hosts(&browsella_blocker::BUNDLED_LISTS)).expect("write socket hosts");
     let root = std::env::var("BROWSELLA_CEF_LIB").expect("Run scripts/build-cef.sh");
     println!("cargo:rerun-if-env-changed=BROWSELLA_CEF_LIB");
     println!("cargo:rustc-link-search=native={root}");

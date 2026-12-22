@@ -23,13 +23,13 @@ function tabInitial(tab: Tab) {
 export const groupLabel = (group: TabGroup) => group.name || 'Unnamed group';
 
 /** The tabs, as a strip or (inSidebar) a column. */
-export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeId, splitId, native, bridge, navigate, pinTab, onMenu, closeMenu, onPreview}: {
+export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeId, splitId, native, bridge, navigate, openLink, pinTab, onMenu, closeMenu, onPreview}: {
   groups?: readonly TabGroup[];
   inSidebar?: boolean;
   /** Pinned tabs first; `allTabs` is the shell's own order, which moves use. */
   tabs: readonly Tab[]; allTabs: readonly Tab[];
   activeId: number; splitId?: number | null; native: boolean; bridge: BrowserBridge;
-  navigate: (action: () => void) => void; pinTab: (tab: Tab) => void;
+  navigate: (action: () => void) => void; openLink: (url: string) => void; pinTab: (tab: Tab) => void;
   onMenu: (tab: Tab, rect: DOMRect) => void; closeMenu: () => void;
   /** The pointer rests on `tab` (its hover card opens at `rect`), or left it. */
   onPreview?: (tab: Tab | null, rect?: DOMRect) => void;
@@ -72,6 +72,15 @@ export function TabStrip({inSidebar = false, tabs, allTabs, groups = [], activeI
     </Glass>;
   };
   return <nav ref={strip} className={inSidebar ? 'vertical tabs' : 'tabs'} aria-label="Tabs"
+    // A link dragged from a page opens in a new tab. The page chose what it holds: web addresses only.
+    onDragOver={event => {
+      if (event.defaultPrevented || !event.dataTransfer.types.includes('text/uri-list')) return;
+      event.preventDefault(); event.dataTransfer.dropEffect = event.dataTransfer.effectAllowed === 'link' ? 'link' : 'copy';
+    }}
+    onDrop={event => {
+      const url = event.dataTransfer.getData('text/uri-list').split(/\r?\n/).find(line => /^https?:\/\//i.test(line));
+      if (url) { event.preventDefault(); openLink(url); }
+    }}
     // The strip hides its scrollbar, so a vertical wheel scrolls it sideways.
     onWheel={inSidebar ? undefined : event => { if (!event.ctrlKey && !event.deltaX) event.currentTarget.scrollLeft += event.deltaY; }}
     // About to leave the tab on screen: its hover card picture is taken now, while it still draws.

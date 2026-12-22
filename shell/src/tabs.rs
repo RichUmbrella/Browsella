@@ -78,62 +78,6 @@ fn wake(browser: &Browser) {
     if let (Some(url), Some(frame)) = (url, browser.main_frame()) { frame.load_url(Some(&url.as_str().into())); }
 }
 
-/// How far a new start tab's first paint has come. It shows blank white, then
-/// the page, then (some frames later) the page with its wallpaper.
-#[derive(Clone, Default)]
-pub(super) struct Arrival { old: Option<Vec<u8>>, page: Option<Vec<u8>>, waited: u32, looks: u32 }
-
-impl Arrival {
-    /// Another look at the visible column: true once the tab can be shown.
-    pub(super) fn look(&mut self, column: Vec<u8>, wallpaper: bool) -> bool {
-        self.looks += 1;
-        if self.looks > 30 { return true; } // half a second: show it as it is
-        let white = !column.is_empty() && column.iter().all(|&c| c == 255);
-        // The white may come and go between two looks, so the old tab's own colours count too.
-        if *self.old.get_or_insert_with(|| column.clone()) == column || white { return false; }
-        self.waited += 1;
-        let first = self.page.get_or_insert_with(|| column.clone());
-        let flat = column.chunks_exact(4).all(|pixel| pixel == &column[..4]); // a photo is not
-        if wallpaper { !flat || *first != column || self.waited > 14 } else { self.waited > 3 }
-    }
-
-    /// Wayland, where the screen cannot be read: frames counted from the end of the page's load
-    /// (the wallpaper fades in after).
-    pub(super) fn look_blind(&mut self, loaded: bool) -> bool {
-        self.looks += 1;
-        if self.looks > 30 { return true; }
-        if !loaded { return false; }
-        self.waited += 1;
-        self.waited > 1
-    }
-}
-
-#[cfg(test)]
-mod arrival_tests {
-    use super::Arrival;
-    #[test]
-    fn a_new_tab_waits_for_its_wallpaper_but_not_for_ever() {
-        let (old, white, page, photo) = (vec![44; 8], vec![255; 8], vec![11; 8], vec![22; 8]);
-        let mut with = Arrival::default();
-        for column in [&old, &old, &page, &page] { assert!(!with.look(column.clone(), true)); }
-        assert!(with.look(photo, true));
-        let mut plain = Arrival::default();
-        assert!(!plain.look(old.clone(), false) && !plain.look(white, false));
-        assert_eq!((1..=9).find(|_| plain.look(page.clone(), false)), Some(4));
-        let mut stuck = Arrival::default();
-        assert_eq!((1..=99).find(|_| stuck.look(old.clone(), true)), Some(31));
-    }
-
-    #[test]
-    fn without_screen_reads_a_new_tab_waits_for_its_load_then_two_frames() {
-        let mut tab = Arrival::default();
-        assert!(!tab.look_blind(false) && !tab.look_blind(false));
-        assert_eq!((1..=9).find(|_| tab.look_blind(true)), Some(2));
-        let mut stuck = Arrival::default();
-        assert_eq!((1..=99).find(|_| stuck.look_blind(false)), Some(31));
-    }
-}
-
 impl Shell {
     /// A restored tab that loads when it is first opened.
     pub(super) fn add_sleeping_tab(&mut self, url: &str, style: RuntimeStyle, toolbar: ChromeToolbarType) {
@@ -183,9 +127,22 @@ impl Shell {
     }
 
     pub(super) fn add_tab(&mut self, url: &str, style: RuntimeStyle, toolbar: ChromeToolbarType) {
-        let tab = view(url, ContentClient::new(), style, toolbar);
+        self.take_tab(view(url, ContentClient::new(), style, toolbar), url, style);
+    }
+
+    /// Adds a page as a tab: a new one, or one CEF made for a page (`window.open`).
+    pub(super) fn take_tab(&mut self, tab: BrowserView, url: &str, style: RuntimeStyle) {
         tab.set_visible(0);
         let overlay = self.adopt_tab(&tab, style == RuntimeStyle::CHROME);
+        if !self.presented.get() {
+            // Nothing is laid out yet, and a page that loads without a height opens scrolled down to the field it focuses.
+            let size = self.saved_session.as_ref().map_or_else(|| self.window.size(), |s| Size { width: s.width, height: s.height });
+            let top = HEADER_HEIGHT.load(Ordering::Relaxed);
+            let area = Rect { x: 0, y: top, width: size.width.max(1), height: (size.height - top).max(1) };
+            match &overlay { Some(overlay) => overlay.set_bounds(Some(&area)), None => tab.set_bounds(Some(&Rect { y: 0, ..area })) } // in the panel, which starts below the header
+            // A hidden view passes no size on to its page. The window (and the overlay) stay hidden until `present`.
+            if self.tabs.len() == self.active { tab.set_visible(1); }
+        }
         if let Some(mut toolbar_view) = tab.chrome_toolbar() {
             self.window.add_child_view_at(Some(&mut toolbar_view), 0);
             toolbar_view.set_visible(1);
@@ -223,7 +180,10 @@ impl Shell {
 
     pub(super) fn close_tab(&mut self, index: usize) -> Option<()> {
         self.tabs_dirty.set(true);
-        if self.tabs.len() == 1 { self.add_tab(START, RuntimeStyle::ALLOY, ChromeToolbarType::NONE); }
+        if self.tabs.len() == 1 {
+            self.add_tab(START, RuntimeStyle::ALLOY, ChromeToolbarType::NONE);
+            if let Some(new) = self.tabs[1].browser() { self.arrive(new.identifier(), -1); }
+        }
         let view = self.tabs.remove(index);
         if self.startup_link.as_ref().is_some_and(|(tab, _)| tab.is_same(Some(&mut View::from(&view))) != 0) {
             self.startup_link = None;
@@ -234,8 +194,10 @@ impl Shell {
         if index < self.tab_rects.len() { self.tab_rects.remove(index); }
         if index < self.tab_bg_colours.len() { self.tab_bg_colours.remove(index); }
         // A view whose browser is already gone: nothing to close, only take it off screen.
-        let Some(browser) = view.browser() else {
+        let Some(browser) = view.browser().filter(|browser| browser.is_valid() != 0) else {
             match tab_overlay {
+                // Hidden, not destroyed: see the Chrome-style case below.
+                Some(overlay) if view.runtime_style() == RuntimeStyle::CHROME => { view.set_visible(0); overlay.set_visible(0); }
                 Some(overlay) => overlay.destroy(),
                 None => self.content_panel.remove_child_view(Some(&mut View::from(&view))),
             }
@@ -243,12 +205,6 @@ impl Shell {
             return Some(());
         };
         let id = browser.identifier();
-        if reader_view::open_tab() == Some(id) { reader_view::close(); }
-        super::devtools_dock::tab_closed(id);
-        LOAD_FAILED.with_borrow_mut(|failed| { failed.remove(&id); });
-        content_requests::clear_error(id);
-        content_requests::clear_crashed(id);
-        network_blocker::clear_blocked(id);
         if let Some(url) = tab_url(&browser) {
             if web_url(&url).is_some() {
                 self.closed_tabs.push((url, index, self.pinned.contains(&id), self.tab_workspace.get(&id).copied().unwrap_or(0)));
@@ -258,11 +214,7 @@ impl Shell {
                 }
             }
         }
-        self.forget_tab(id);
-        CORNER_GENERATIONS.with_borrow_mut(|m| { m.remove(&id); });
-        TITLES.with_borrow_mut(|titles| titles.remove(&id));
-        clear_favicon(id);
-        MATCHES.with_borrow_mut(|results| results.remove(&id));
+        self.clean_up_tab(id);
         if let Some(mut toolbar) = view.chrome_toolbar() { self.window.remove_child_view(Some(&mut toolbar)); }
         // Hiding the view left the page running (a closed video kept
         // playing, then crashed CEF later). Silence it and close the browser.
@@ -303,6 +255,21 @@ impl Shell {
         }
         self.settle_after_close(index, Some(id));
         Some(())
+    }
+
+    /// Forgets everything kept for a tab that is going.
+    pub(super) fn clean_up_tab(&mut self, id: i32) {
+        if reader_view::open_tab() == Some(id) { reader_view::close(); }
+        super::devtools_dock::tab_closed(id);
+        LOAD_FAILED.with_borrow_mut(|failed| { failed.remove(&id); });
+        content_requests::clear_error(id);
+        content_requests::clear_crashed(id);
+        network_blocker::clear_blocked(id);
+        self.forget_tab(id);
+        CORNER_GENERATIONS.with_borrow_mut(|m| { m.remove(&id); });
+        TITLES.with_borrow_mut(|titles| titles.remove(&id));
+        clear_favicon(id);
+        MATCHES.with_borrow_mut(|results| results.remove(&id));
     }
 
     /// After tab `index` (browser `id`) left the strip: pick the tab that is active now and show it.
@@ -367,7 +334,7 @@ impl Shell {
         if let Some(browser) = self.tabs[self.active].browser() { self.remember_tab(browser.identifier()); }
         let last = self.mru.iter().filter_map(|tab| self.tab_index(*tab)).find(|&i| self.workspace_at(i) == id);
         match last.or_else(|| (0..self.tabs.len()).find(|&i| self.workspace_at(i) == id)) {
-            Some(i) => self.active = i,
+            Some(i) => self.go_to(i),
             None => {
                 if self.tabs.len() >= 128 { return None; }
                 self.workspace.set(id);
@@ -385,22 +352,15 @@ impl Shell {
     /// as a view without a first frame shows white.
     pub(super) fn arrive_from(&self, leaving: usize) {
         let id = |i: usize| self.tabs.get(i).and_then(|t| t.browser()).map(|b| b.identifier());
-        let covered = HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height;
-        if !self.presented.get() || covered || self.split_shown().is_some() || self.page_fullscreen.get().is_some() { return; }
-        let (Some(new), Some(old)) = (id(self.active), id(leaving)) else { return };
-        self.arriving.set(Some((new, old)));
-        post_delayed_task(ThreadId::UI, Some(&mut TabArrived::new(new, Arrival::default())), 16);
+        if let (Some(new), Some(old)) = (id(self.active), id(leaving)) { self.arrive(new, old); }
     }
 
-    /// The one column of the arriving tab inside the window, as it shows now.
-    pub(super) fn arriving_column(&self) -> Vec<u8> {
-        let size = self.window.size();
-        let header = HEADER_HEIGHT.load(Ordering::Relaxed);
-        let (y, height) = (header + (size.height - header) / 2, 40);
-        let handle = self.window.window_handle();
-        let scale = window_shape::scale_for(handle, size.width);
-        let px = |v: i32| (f64::from(v) * scale).round() as i32;
-        window_shape::rect_rgba(handle, px(size.width) - 1, px(y), 1, height).unwrap_or_default()
+    /// `old`: the tab in view until then, or -1 for the window's own background.
+    fn arrive(&self, new: i32, old: i32) {
+        let covered = HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height;
+        if !self.presented.get() || covered || self.split_shown().is_some() || self.page_fullscreen.get().is_some() { return; }
+        self.arriving.set(Some((new, old)));
+        post_delayed_task(ThreadId::UI, Some(&mut TabArrived::new(new, 0)), 16);
     }
 
     pub(super) fn tab_arrived(&self, id: i32) {
@@ -417,6 +377,12 @@ impl Shell {
             }
         }
         self.show_active();
+    }
+
+    /// Clearing the history: the closed tabs, also those of last time, tell the same story.
+    pub(super) fn forget_closed_tabs(&mut self) {
+        self.closed_tabs.clear();
+        self.tabs_dirty.set(true); // or saving keeps last time's tabs
     }
 
     pub(super) fn show_active(&self) {
@@ -446,13 +412,29 @@ impl Shell {
         TABS_SHOWN.set(Some(std::time::Instant::now()));
         let new = self.focused_for.replace(active_id) != active_id;
         if let Some(tab) = self.tabs.get(self.active) {
+            let url = tab.browser().and_then(|b| tab_url(&b));
             // A tab just opened has no address yet: a page is on its way.
-            let web = tab.browser().and_then(|b| tab_url(&b)).is_none_or(|url| !url.starts_with("browsella:"));
-            if web && !self.chrome_focus {
+            let web = url.as_ref().is_none_or(|url| !url.starts_with("browsella:"));
+            let covered = HEADER_HEIGHT.load(Ordering::Relaxed) >= self.window.size().height;
+            // Going to another page leaves the address bar.
+            let to_page = !self.chrome_focus || (new && url.is_some() && !covered);
+            if web && to_page {
                 // Another tab than before: asking its view alone can leave the page without the keyboard.
                 if new && self.window.is_active() != 0 { self.give_keyboard(false); } else { tab.request_focus(); }
+            } else if web && new {
+                // Showing the page took the keyboard from the toolbar, and without this neither has it.
+                self.refocus();
             }
         }
+    }
+
+    /// Picks tab `index`. A split never holds the same tab twice: its half on screen just takes over, one
+    /// waiting in another workspace ends.
+    pub(super) fn go_to(&mut self, index: usize) {
+        let id = self.tabs[index].browser().map(|b| b.identifier());
+        if id.is_some() && id == self.split_shown() { return self.activate_half(id.unwrap()); }
+        if id.is_some() && id == self.split_id { self.split_id = None; self.split_left = None; }
+        self.active = index;
     }
 
     /// Makes the other half of the split on screen the active tab; both stay where they are.

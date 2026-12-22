@@ -556,10 +556,11 @@ impl Shell {
                 remove_web_app_files(&data_home, &slug_owned);
                 refresh_desktop_databases(&data_home);
             }
-            let config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-            if let Some(root) = config_home {
-                let _ = std::fs::remove_dir_all(root.join("browsella-apps").join(&slug_owned));
+            // Chromium keeps the profile's cache under ~/.cache.
+            for (variable, folder) in [("XDG_CONFIG_HOME", ".config"), ("XDG_CACHE_HOME", ".cache")] {
+                let root = std::env::var_os(variable).map(PathBuf::from)
+                    .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(folder)));
+                if let Some(root) = root { let _ = std::fs::remove_dir_all(root.join("browsella-apps").join(&slug_owned)); }
             }
             if let Ok(mut removing) = REMOVING_APPS.lock() { removing.retain(|s| *s != slug_owned); }
         });
@@ -569,8 +570,31 @@ impl Shell {
     }
 }
 
+/// The desktop's Downloads folder (xdg-user-dirs), else ~/Downloads.
+pub fn downloads_folder() -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let config = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), Into::into);
+    let named = std::fs::read_to_string(config.join("user-dirs.dirs")).ok().and_then(|text| downloads_in(&text, &home));
+    Some(named.unwrap_or_else(|| home.join("Downloads")))
+}
+
+fn downloads_in(user_dirs: &str, home: &std::path::Path) -> Option<std::path::PathBuf> {
+    let value = user_dirs.lines().find_map(|line| line.trim().strip_prefix("XDG_DOWNLOAD_DIR=\"")?.strip_suffix('"'))?;
+    let path = match value.strip_prefix("$HOME") { Some(rest) => home.join(rest.trim_start_matches('/')), None => value.into() };
+    // "$HOME/" itself is how xdg-user-dirs says "none".
+    (path.is_absolute() && path != home && path.as_os_str() != home.join("").as_os_str()).then_some(path)
+}
+
 #[cfg(test)]
 mod icon_tests {
+    #[test]
+    fn downloads_folder_follows_the_desktop() {
+        let find = |text: &str| super::downloads_in(text, std::path::Path::new("/home/a")).map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(find("# x\nXDG_DESKTOP_DIR=\"$HOME/D\"\nXDG_DOWNLOAD_DIR=\"$HOME/Laste ned\"\n").as_deref(), Some("/home/a/Laste ned"));
+        assert_eq!(find("XDG_DOWNLOAD_DIR=\"/data/dl\"").as_deref(), Some("/data/dl"));
+        for none in ["XDG_DOWNLOAD_DIR=\"$HOME/\"", "XDG_DOWNLOAD_DIR=\"relative\"", ""] { assert_eq!(find(none), None); }
+    }
+
     #[test]
     fn icons_never_come_from_this_machine_or_the_lan() {
         let local = |u: &str| url::Url::parse(u).unwrap().host().is_none_or(|h| super::is_local_host(&h));

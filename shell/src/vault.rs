@@ -92,10 +92,10 @@ fn entry_id(profile: &Path, entry: &[u8]) -> String {
 
 /// Long enough to answer an unlock prompt. A keyring that never answers (no prompter on the bus)
 /// must not leave secret-tool running after Browsella closes.
-const KEYRING_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+pub(super) const KEYRING_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// `child`'s output once it exits, or `None` (and the child stopped) after `KEYRING_WAIT`.
-fn finish(mut child: std::process::Child, wait: std::time::Duration) -> Option<std::process::Output> {
+pub(super) fn finish(mut child: std::process::Child, wait: std::time::Duration) -> Option<std::process::Output> {
     let until = std::time::Instant::now() + wait;
     loop {
         match child.try_wait() {

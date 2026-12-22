@@ -18,6 +18,8 @@ export interface BuiltinBackground {
   description: string;
   /** Where the subject sits, as fractions of the image (portrait-safe). */
   focal: readonly [number, number];
+  /** Mean colour, seen until the photo is decoded; the shell's `appearance_bg_color` has the same list. */
+  average: string;
 }
 
 export const BACKGROUND_CATEGORIES: readonly BackgroundCategory[] = ['Nature', 'Cosmic', 'City', 'Abstract'];
@@ -36,16 +38,16 @@ export interface BackgroundSettings {
 }
 
 export const BUILTIN_BACKGROUNDS: readonly BuiltinBackground[] = [
-  { id: 'aurora', name: 'Aurora', category: 'Nature', tone: 'dark', description: 'Northern lights over Kirkjufell.', focal: [0.45, 0.55] },
-  { id: 'alpine', name: 'Alpine', category: 'Nature', tone: 'light', description: 'The Sass Stria peaks in the Dolomites.', focal: [0.5, 0.5] },
-  { id: 'ocean', name: 'Ocean', category: 'Nature', tone: 'mixed', description: 'Sunlit waves on the Arabian Sea.', focal: [0.5, 0.55] },
-  { id: 'deep-space', name: 'Deep Space', category: 'Cosmic', tone: 'dark', description: 'Hubble’s 25th-anniversary star cluster.', focal: [0.5, 0.5] },
-  { id: 'nebula', name: 'Nebula', category: 'Cosmic', tone: 'dark', description: 'Eta Carinae’s glowing clouds.', focal: [0.5, 0.5] },
-  { id: 'japanese-night', name: 'Japanese Night', category: 'City', tone: 'dark', description: 'Shibuya Crossing after dark.', focal: [0.5, 0.52] },
-  { id: 'foggy-forest', name: 'Foggy Forest', category: 'Nature', tone: 'dark', description: 'Loch Tummel under fog.', focal: [0.5, 0.45] },
-  { id: 'glass-waves', name: 'Glass Waves', category: 'Abstract', tone: 'mixed', description: 'Ripples across a swimming pool.', focal: [0.5, 0.5] },
-  { id: 'midnight-blue', name: 'Midnight Blue', category: 'Abstract', tone: 'dark', description: 'Blue light flowing through darkness.', focal: [0.5, 0.5] },
-  { id: 'mountain-sunset', name: 'Mountain Sunset', category: 'Nature', tone: 'mixed', description: 'Last light on the Himalayas.', focal: [0.5, 0.5] },
+  { id: 'aurora', name: 'Aurora', category: 'Nature', tone: 'dark', description: 'Northern lights over Kirkjufell.', focal: [0.45, 0.55], average: '#426155' },
+  { id: 'alpine', name: 'Alpine', category: 'Nature', tone: 'light', description: 'The Sass Stria peaks in the Dolomites.', focal: [0.5, 0.5], average: '#7f95aa' },
+  { id: 'ocean', name: 'Ocean', category: 'Nature', tone: 'mixed', description: 'Sunlit waves on the Arabian Sea.', focal: [0.5, 0.55], average: '#575b5c' },
+  { id: 'deep-space', name: 'Deep Space', category: 'Cosmic', tone: 'dark', description: 'Hubble’s 25th-anniversary star cluster.', focal: [0.5, 0.5], average: '#58454c' },
+  { id: 'nebula', name: 'Nebula', category: 'Cosmic', tone: 'dark', description: 'Eta Carinae’s glowing clouds.', focal: [0.5, 0.5], average: '#806f59' },
+  { id: 'japanese-night', name: 'Japanese Night', category: 'City', tone: 'dark', description: 'Shibuya Crossing after dark.', focal: [0.5, 0.52], average: '#6c7488' },
+  { id: 'foggy-forest', name: 'Foggy Forest', category: 'Nature', tone: 'dark', description: 'Loch Tummel under fog.', focal: [0.5, 0.45], average: '#6d6042' },
+  { id: 'glass-waves', name: 'Glass Waves', category: 'Abstract', tone: 'mixed', description: 'Ripples across a swimming pool.', focal: [0.5, 0.5], average: '#346574' },
+  { id: 'midnight-blue', name: 'Midnight Blue', category: 'Abstract', tone: 'dark', description: 'Blue light flowing through darkness.', focal: [0.5, 0.5], average: '#090209' },
+  { id: 'mountain-sunset', name: 'Mountain Sunset', category: 'Nature', tone: 'mixed', description: 'Last light on the Himalayas.', focal: [0.5, 0.5], average: '#717c80' },
 ];
 
 export const DEFAULT_BACKGROUND: BackgroundSettings = {
