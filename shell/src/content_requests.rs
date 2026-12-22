@@ -1263,7 +1263,7 @@ wrap_load_handler! {
                 if let Some(data_url) = cached.as_ref().filter(|_| super::favicon_for(tab).is_none()) {
                     post_task(ThreadId::UI, Some(&mut super::FaviconArrived::new(tab, data_url.clone())));
                 }
-                if cached.is_none() && super::favicon_for(tab).is_none() {
+                if cached.is_none() && super::favicon_for(tab).is_none() && !super::network_blocker::page_blocked(&page_url) {
                     // Through Chromium as a favicon (no cookies), with the browser's own proxy, fingerprint and
                     // private session. A curl of its own went around all three, as a user agent that read as a bot.
                     if let Some(host) = browser.host() {

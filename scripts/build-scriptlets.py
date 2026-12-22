@@ -4,7 +4,10 @@
 tab-separated adblock-rust resources (name, aliases, dependencies, permission,
 base64 source; lists comma-separated) by reading the sources as text; nothing is run.
 
-Usage: python3 -I build-scriptlets.py UBO_SOURCE_DIR OUT.tsv
+With a second output, also the harmless files uBlock Origin answers blocked requests with
+(name, aliases, extension, permission, base64 content).
+
+Usage: python3 -I build-scriptlets.py UBO_SOURCE_DIR OUT.tsv [REDIRECTS_OUT.tsv]
 """
 import base64, pathlib, re, sys
 
@@ -24,10 +27,14 @@ def strings(body, key):
     return re.findall(r"[\w.'-]+", match.group(1)) if match else []
 
 entries = []
-for fn, body in re.findall(r'^registerScriptlet\((\w+),\s*\{(.*?)^\}\);', text, re.M | re.S):
+for fn, body in re.findall(r'^registerScriptlet\((\w+)\s*,\s*\{(.*?)^\}\);', text, re.M | re.S):
     entries.append((fn, body))
 for body in re.findall(r'^builtinScriptlets\.push\(\{(.*?)^\}\);', text, re.M | re.S):
     entries.append((re.search(r'\bfn:\s*(\w+)', body).group(1), body))
+
+# A spelling the patterns above don't know must stop the build: rules for a missing scriptlet do nothing, silently.
+declared = len(re.findall(r'^(?:registerScriptlet|builtinScriptlets\.push)\(', text, re.M))
+assert len(entries) == declared, f'read {len(entries)} of {declared} scriptlets'
 
 names = {fn: re.search(r"\bname:\s*'([^']+)'", body).group(1) for fn, body in entries}
 resources = []
@@ -43,3 +50,20 @@ for fn, body in entries:
 assert len(resources) > 100 and 'json-prune.js' in names.values()
 out.write_text('\n'.join(resources) + '\n')
 print(f'{len(resources)} scriptlets')
+
+if len(sys.argv) > 3:
+    table = (src / 'src/js/redirect-resources.js').read_text()
+    redirects = []
+    for name, body in re.findall(r"^    \[ '([^']+)', \{(.*?)^    \} \]", table, re.M | re.S):
+        # Pages of uBlock Origin's own need its extension.
+        if 'params:' in body:
+            continue
+        alias = re.search(r'\balias:\s*(\[.*?\]|\'[^\']+\')', re.sub(r'/\*.*?\*/', '', body), re.S)
+        aliases = re.findall(r"'([^']+)'", alias.group(1)) if alias else []
+        content = (src / 'src/web_accessible_resources' / name).read_bytes()
+        trusted = '1' if 'requiresTrust: true' in body else '0'
+        redirects.append('\t'.join([name, ','.join(aliases), name.rpartition('.')[2] if '.' in name else 'txt', trusted,
+                                    base64.b64encode(content).decode()]))
+    assert len(redirects) == len(re.findall(r"^    \[ '", table, re.M)) - table.count('params:'), 'unread redirect resource'
+    pathlib.Path(sys.argv[3]).write_text('\n'.join(redirects) + '\n')
+    print(f'{len(redirects)} redirect resources')

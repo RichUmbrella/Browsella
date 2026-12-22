@@ -748,6 +748,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     // The card can mount after this effect (suggestions wait for the relayed
     // omni state), so watch the DOM and (re)observe whichever card is current.
     let card: Element | null = null;
+    let rows: Element | null = null;
     const report = () => {
       if (!(card instanceof HTMLElement)) return;
       const dpr = devicePixelRatio || 1;
@@ -763,15 +764,22 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       // Device pixels, floored: the shell picks the view size that ends on
       // the card's last whole pixel (rounding up showed a 1px view-background
       // line; a DIP floor cut the rim off at fractional scales).
-      bridge.dispatch({type: 'popoverSize', width: Math.floor(rect.right * dpr + 0.05), height: Math.floor(rect.bottom * dpr + 0.05), scale: dpr});
+      bridge.dispatch({type: 'popoverSize', width: Math.floor(rect.right * dpr + 0.05), height: Math.floor(rect.bottom * dpr + 0.05), scale: dpr,
+        // Suggestions: the view has room for every row, only the card's part of it shows.
+        ...(rows && {clip: Math.floor(rows.getBoundingClientRect().bottom * dpr + 0.05)})});
     };
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(report);
     const attach = () => {
+      // The view is only as big as the card; the window's height caps how tall it may get.
+      document.documentElement.style.setProperty('--win-h', `${outerHeight / uiZoom()}px`);
       const next = document.querySelector('.suggestions-room, .chrome-popover');
-      if (next === card) return;
+      const nextRows = document.querySelector('.omnibox-suggestions-card');
+      if (next === card && nextRows === rows) return;
       if (card) observer.unobserve(card);
-      card = next;
+      if (rows) observer.unobserve(rows);
+      card = next; rows = nextRows;
+      if (rows) observer.observe(rows);
       if (card) { observer.observe(card); report(); }
     };
     attach();
@@ -1170,8 +1178,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
     // own suggestion closure for that index.
     const suggestionRun = (event: Event) => {
       const index = (event as CustomEvent<number>).detail;
-      if (index < 0) { setOmniOpen(false); address.current?.blur(); }
-      else suggestionsRef.current[index]?.run();
+      suggestionsRef.current[index]?.run();
     };
     const focusSearch = () => { address.current?.focus(); address.current?.select(); };
     addEventListener('keydown', shortcuts);
@@ -1990,7 +1997,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
           const text = (event.currentTarget.elements.namedItem('filters') as HTMLTextAreaElement).value;
           bridge.dispatch({type: 'setCustomFilters', text});
         }}>
-          <label htmlFor="custom-filters">My filters <span className="settings-note">(Adblock Plus / uBlock syntax, one per line; network rules only)</span></label>
+          <label htmlFor="custom-filters">My filters <span className="settings-note">(Adblock Plus / uBlock syntax, one per line)</span></label>
           <textarea id="custom-filters" name="filters" rows={4} spellCheck={false} maxLength={1048576}
             key={browser.customFilters ?? ''} defaultValue={browser.customFilters ?? ''} placeholder={'||ads.example.com^\n@@||example.org/allowed.js'} />
           <Button size="sm" type="submit">Save filters</Button>
@@ -2105,7 +2112,7 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
         <div className="setting"><span>First-launch setup</span>
           <Button size="sm" onClick={() => { setSettingsOpen(false); setSetupOpen(true); }}>Run setup again</Button></div>
         <p className="settings-note">
-          Browsella — private reading and browsing on a pinned Chromium Embedded Framework 156 (official, checksum-verified Linux x64 binaries; no Chromium source).
+          Browsella — private reading and browsing on a pinned Chromium Embedded Framework{/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1].replace(/^/, ' ')} (official, checksum-verified Linux x64 binaries; no Chromium source).
           <br />Mode: {native ? 'native (CEF chrome window — reader, downloads, history, find, start page)' : 'preview (mock bridge, no external requests)'}
         </p>
       </section>
@@ -2668,9 +2675,8 @@ function App({bridge, native, surface}: {bridge: BrowserBridge; native: boolean;
       {/* Pixels behind the card, from the shell: the glass's backdrop. */}
       {isSurface && <div className="popover-backdrop" data-glisse-backdrop="" aria-hidden="true" />}
       {/* The view opens at its full height and never resizes while typing (a
-          growing view shows a blank strip); clicking below the card closes it. */}
-      {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <div className="suggestions-room" aria-hidden="true"
-        onMouseDown={event => { event.preventDefault(); bridge.dispatch({type: 'suggestionRun', index: -1}); }} />}
+          growing view shows a blank strip); the shell shows only the card's part. */}
+      {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <div className="suggestions-room" aria-hidden="true" />}
       {cardShown('suggestions', suggestionsPopover) && isSurface && suggestions.length > 0 && <Glass id="popover-suggestions" className={`chrome-popover omnibox-suggestions omnibox-suggestions-card${cardClosing(suggestionsPopover) ? ' closing' : ''}`} variant="regular" role="listbox" aria-label="Omnibox suggestions" style={{position: 'fixed', '--rows': suggestions.length} as CSSProperties}>
         {suggestions.map((item, idx) => <button key={item.key} id={`suggestion-${idx}`} type="button" role="option" aria-selected={idx === omniIdx}
           data-kind={item.kind} title={item.title}

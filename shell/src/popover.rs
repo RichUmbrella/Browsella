@@ -49,6 +49,22 @@ fn under_photo_script(pixels: &[u8], pw: i32, ph: i32, rows: i32, (w, h): (f64, 
 #[derive(Clone)]
 struct UnderCapture { open: u64, card: i64, x: f64, y: f64, w: f64, h: f64, card_h: f64, tab_w: i32, at: (f64, f64), full: (f64, f64) }
 
+/// Where the popover's overlay goes: the card without the spare rows below it. Until it has drawn it waits past
+/// the window's last pixel (a view with nothing on screen draws no frames), whole: Chromium sizes the page of a
+/// view that is cropped to what is on screen, here one pixel, and enlarging it again shows a blank box.
+fn overlay_rect((x, y, w, h): (i32, i32, i32, i32), clip: Option<i32>, painted: bool, window: (i32, i32)) -> (i32, i32, i32, i32) {
+    if painted { (x, y, w, clip.map_or(h, |clip| clip.clamp(1, h))) } else { (window.0 - 1, window.1 - 1, w, h) }
+}
+
+#[test]
+fn only_the_drawn_card_is_shown() {
+    let window = (1100, 800);
+    assert_eq!(overlay_rect((190, 87, 590, 306), Some(121), true, window), (190, 87, 590, 121));
+    assert_eq!(overlay_rect((190, 87, 590, 306), Some(400), true, window), (190, 87, 590, 306));
+    assert_eq!(overlay_rect((190, 87, 350, 320), None, true, window), (190, 87, 350, 320));
+    assert_eq!(overlay_rect((190, 87, 590, 306), Some(121), false, window), (1099, 799, 590, 306));
+}
+
 thread_local! {
     /// Counts card openings; a capture belongs to one (the card's generation also moves on resizes).
     static UNDER_OPEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -222,6 +238,25 @@ wrap_task! {
     }
 }
 
+/// Reports the shown card once its backdrop is decoded and drawn: before that the view is one flat colour.
+const PAINTED: &str = "(async()=>{const s=document.documentElement.style;\
+for(const name of ['--under-photo','--under-base']){const url=/^url\\((.*)\\)$/.exec(s.getPropertyValue(name));if(url){const i=new Image();i.src=url[1].replace(/^\"|\"$/g,'');try{await i.decode()}catch{}}}\
+for(let n=0;n<3;n++)await new Promise(requestAnimationFrame);\
+cefQuery({request:JSON.stringify({type:'popoverPainted'}),onSuccess(){},onFailure(){}})})()";
+
+// In case the card never reports its frames.
+wrap_task! {
+    struct UncoverPopover { generation: u64 }
+    impl Task {
+        fn execute(&self) {
+            SHELL.with(|cell| if let Ok(slot) = cell.try_borrow() {
+                let Some(shell) = slot.as_ref() else { return };
+                if shell.popover_gen.get() == self.generation && shell.popover_shown.get() { shell.uncover_popover(); }
+            });
+        }
+    }
+}
+
 // Shows a card whose backdrop is late anyway, so it never waits long.
 wrap_task! {
     pub(super) struct ShowPopover { generation: u64 }
@@ -327,7 +362,7 @@ impl Shell {
         UNDER_WANT.set(None);
         // The last card's photos must not show at this one's place.
         if let Some(frame) = self.popover_frame() {
-            frame.execute_java_script(Some(&"{const r=document.documentElement.style;r.setProperty('--under-base','none');r.setProperty('--under-photo','none');}".into()), None, 0);
+            frame.execute_java_script(Some(&"{const r=document.documentElement.style;r.setProperty('--under-base','none');r.setProperty('--under-photo','none');document.documentElement.removeAttribute('data-under-late');}".into()), None, 0);
         }
         self.request_under_capture();
     }
@@ -422,11 +457,117 @@ impl Shell {
         })
     }
 
+    /// Sizes the overlay to the card. The view inside keeps its full size: resizing it shows a cleared
+    /// frame, and any part of it beyond the card is opaque and would hide the page.
+    pub(super) fn place_popover(&self) {
+        let Some(overlay) = &self.popover_overlay else { return };
+        if self.popover_rect.get() < 0 { return; }
+        let (x, y, w, h) = unpack_rect(self.popover_rect.get());
+        let window = self.window.client_area_bounds_in_screen();
+        let (x, y, width, height) = overlay_rect((x, y, w, h), self.popover_clip_h.get(), self.popover_painted.get(), (window.width, window.height));
+        let (x, y, width, height) = self.under_tab().unwrap_or((x, y, width, height));
+        let bounds = Rect { x, y, width, height };
+        let now = overlay.bounds();
+        if (now.x, now.y, now.width, now.height) != (x, y, width, height) { overlay.set_bounds(Some(&bounds)); }
+        // Set by hand: the toolkit's layouts squeeze a child into its panel.
+        if let Some(view) = &self.popover {
+            let size = view.size();
+            if (size.width, size.height) != (w, h) { view.set_bounds(Some(&Rect { x: 0, y: 0, width: w, height: h })); }
+        }
+    }
+
+    /// The card has drawn: show all of it.
+    pub(super) fn uncover_popover(&self) {
+        if self.popover_painted.replace(true) { return; }
+        let low = self.popover_low.replace(false);
+        self.place_popover();
+        if low {
+            if let Some(overlay) = &self.popover_overlay { overlay.set_visible(1); }
+            if self.popover_kind.as_deref() == Some("suggestions") && self.chrome_focus { self.focus_chrome(); }
+        }
+    }
+
+    /// The popover's page and overlay, hidden. `name`: the card it opens on, or none yet.
+    fn create_popover(&mut self, name: &str, passive: bool) -> Option<()> {
+        let url = format!("{POPOVER}#{name}");
+        let router = BrowserSideRouter::new(MessageRouterConfig::default());
+        router.add_handler(Arc::new(Queries), false);
+        let view = chrome_view(&url, PopoverClient::new(router));
+        view.set_visible(0);
+        // While showing the omnibox suggestions the popover view
+        // must never take keyboard focus: showing a focusable
+        // BrowserView steals it from the omnibox and the first
+        // keystrokes land in the popover view instead.
+        View::from(&view).set_focusable(if passive { 0 } else { 1 });
+        // Suggestions must never activate (can_activate=0): an
+        // activatable overlay steals host focus when shown,
+        // stopping omnibox typing after the first character.
+        // Other popovers keep activation for their inputs.
+        let activatable = !passive;
+        let panel = Self::clip_panel(&view)?;
+        let overlay = self.window.add_overlay_view(Some(&mut View::from(&panel)), DockingMode::CUSTOM,
+            if activatable { 1 } else { 0 })?;
+        self.popover_clip = Some(panel);
+        let (width, height) = self.popover_size;
+        overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height }));
+        overlay.set_visible(0);
+        self.popover_rect.set(-1); self.popover_activatable = activatable;
+        self.popover = Some(view);
+        self.popover_overlay = Some(overlay);
+        Some(())
+    }
+
+    /// Wayland, just before the tabs are first shown over it: parks the card below them, so the first one can draw
+    /// at full size unseen (`under_tab`). Only at launch: raising the tabs later takes the keyboard mid-word.
+    pub(super) fn park_popover(&mut self) {
+        if !window_shape::wayland() || APP_IDENTITY.get().is_some() || self.popover.is_some() || self.presented.get() { return; }
+        if self.create_popover("", true).is_none() { return; }
+        let window = self.window.client_area_bounds_in_screen();
+        if let Some(overlay) = &self.popover_overlay {
+            overlay.set_bounds(Some(&Rect { x: window.width / 2, y: window.height / 2, width: 1, height: 1 }));
+            overlay.set_visible(1);
+            self.popover_low.set(true);
+        }
+    }
+
+    /// Where a card parked below the active tab draws at full size, if it fits there.
+    fn under_tab(&self) -> Option<(i32, i32, i32, i32)> {
+        let (tab, card) = (self.tab_rects.get(self.active).map_or(-1, |c| c.get()), self.popover_rect.get());
+        if !self.popover_low.get() || tab < 0 || card < 0 { return None; }
+        let ((tx, ty, tw, th), (_, _, w, h)) = (unpack_rect(tab), unpack_rect(card));
+        (w <= tw && h <= th).then(|| (tx + (tw - w) / 2, ty + (th - h) / 2, w, h))
+    }
+
+    /// Hides the overlay; shown again, it is above the tabs.
+    pub(super) fn hide_popover_overlay(&self) {
+        self.popover_low.set(false);
+        if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+    }
+
+    /// The popover view in a panel that clips it.
+    fn clip_panel(view: &BrowserView) -> Option<Panel> {
+        let panel = panel_create(None)?;
+        panel.set_background_color(0);
+        panel.add_child_view(Some(&mut View::from(view)));
+        view.set_bounds(Some(&Rect { x: 0, y: 0, width: 350, height: 320 }));
+        Some(panel)
+    }
+
     /// Puts the measured card on screen and gives it the keyboard as its kind needs.
     pub(super) fn show_popover(&self) {
         let (was_active, in_page) = (self.window.is_active() != 0, self.tab_focused());
+        // Its backdrop is late: the card keeps its plain look, instead of turning to glass while it is read.
+        if window_shape::wayland() && UNDER_DONE.get() != (UNDER_OPEN.get(), self.popover_rect.get()) {
+            if let Some(frame) = self.popover_frame() { frame.execute_java_script(Some(&"document.documentElement.setAttribute('data-under-late','')".into()), None, 0); }
+        }
+        // Covered until it has drawn: a view just shown is a blank square for a frame or more.
+        self.popover_painted.set(false);
+        self.place_popover();
         if let Some(view) = &self.popover { view.set_visible(1); }
-        if let Some(overlay) = &self.popover_overlay { overlay.set_visible(1); }
+        // Parked below the tab it is visible already; showing it again would raise it before it has drawn.
+        if let Some(overlay) = self.popover_overlay.as_ref().filter(|_| !self.popover_low.get()) { overlay.set_visible(1); }
+        if let Some(frame) = self.popover_frame() { frame.execute_java_script(Some(&PAINTED.into()), None, 0); }
+        post_delayed_task(ThreadId::UI, Some(&mut UncoverPopover::new(self.popover_gen.get())), 300);
         self.popover_shown.set(true);
         self.popover_up.set(true);
         self.popover_shown_at.set(Some(std::time::Instant::now()));
@@ -748,7 +889,7 @@ impl Shell {
     /// Puts the open extension pop-up's own menu or dialog above it again; false when it has none.
     pub(super) fn raise_ext_card(&self) -> bool {
         if !ext_asks(&self.popover_kind) { return false; }
-        if self.popover_shown.get() { if let Some(card) = &self.popover_overlay { card.set_visible(1); } }
+        if self.popover_shown.get() && !self.popover_low.get() { if let Some(card) = &self.popover_overlay { card.set_visible(1); } }
         true
     }
 
@@ -796,33 +937,11 @@ impl Shell {
             }
             Some(name) => {
                 if self.popover.is_none() {
-                    let url = format!("{POPOVER}#{name}");
-                    let router = BrowserSideRouter::new(MessageRouterConfig::default());
-                    router.add_handler(Arc::new(Queries), false);
-                    let view = chrome_view(&url, PopoverClient::new(router));
-                    view.set_visible(0);
-                    // While showing the omnibox suggestions the popover view
-                    // must never take keyboard focus: showing a focusable
-                    // BrowserView steals it from the omnibox and the first
-                    // keystrokes land in the popover view instead.
-                    View::from(&view).set_focusable(if passive_popover(name) { 0 } else { 1 });
-                    // Suggestions must never activate (can_activate=0): an
-                    // activatable overlay steals host focus when shown,
-                    // stopping omnibox typing after the first character.
-                    // Other popovers keep activation for their inputs.
-                    let activatable = !passive_popover(name);
-                    let overlay = self.window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM,
-                        if activatable { 1 } else { 0 })?;
-                    let (width, height) = self.popover_size;
-                    overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height }));
-                    overlay.set_visible(0);
-                    self.popover_rect.set(-1); self.popover_activatable = activatable;
-                    self.popover = Some(view);
-                    self.popover_overlay = Some(overlay);
+                    self.create_popover(name, passive_popover(name))?;
                 } else if self.popover_kind.as_deref() != Some(name.as_str()) {
                     // Hide until the new card's size arrives and its corners
                     // have been sampled from the page pixels beneath.
-                    if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+                    if !self.popover_low.get() { self.hide_popover_overlay(); }
                     self.popover_up.set(false);
                     // Activation must match the new kind (see creation): a
                     // reused activatable overlay steals omnibox host focus
@@ -830,10 +949,11 @@ impl Shell {
                     // overlay controller with the right can_activate flag.
                     let needed = !passive_popover(name);
                     if needed != self.popover_activatable {
-                        if let Some(view) = self.popover.clone() {
+                        if let (Some(view), Some(panel)) = (self.popover.clone(), self.popover_clip.clone()) {
                             let window = self.window.clone();
                             if let Some(old) = self.popover_overlay.take() { old.destroy(); }
-                            if let Some(overlay) = window.add_overlay_view(Some(&mut View::from(&view)), DockingMode::CUSTOM, if needed { 1 } else { 0 }) {
+                            self.popover_low.set(false);
+                            if let Some(overlay) = window.add_overlay_view(Some(&mut View::from(&panel)), DockingMode::CUSTOM, if needed { 1 } else { 0 }) {
                                 let (width, height) = self.popover_size;
                                 overlay.set_bounds(Some(&Rect { x: 0, y: 0, width, height }));
                                 overlay.set_visible(0);
@@ -845,6 +965,7 @@ impl Shell {
                                 // leave the kind unset so that open starts clean.
                                 if let Some(host) = view.browser().and_then(|b| b.host()) { host.close_browser(1); }
                                 self.popover = None;
+                                self.popover_clip = None;
                                 self.popover_kind = None;
                                 if let Some(frame) = self.chrome.browser().and_then(|b| b.main_frame()) {
                                     let _ = frame.execute_java_script(Some(&"dispatchEvent(new CustomEvent('browsella-popover-kind', {detail: null}));".into()), Some(&CHROME.into()), 0);
@@ -885,7 +1006,7 @@ impl Shell {
         if kind.is_some() && changed && !self.popover_sample_pending.get() && !self.popover_shown.get() {
             // Hidden until the card's size report samples and shows it (a kind change resets popover_ready).
             // A sample timer here (30 ms) only delayed every card: the report came first and waited for it.
-            if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+            if !self.popover_low.get() { self.hide_popover_overlay(); }
         }
         // Suggestions: the popover view is non-focusable (see set_focusable
         // above), but showing its activatable overlay still steals host

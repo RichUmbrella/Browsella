@@ -51,7 +51,7 @@ Milestone 2 filter snapshots:
 
 Ad blocker additions (2026-12-11):
 
-- uBlock Origin filter lists (uBlock filters, Privacy, Unbreak, Quick fixes)
+- uBlock Origin filter lists (uBlock filters, Privacy, Unbreak, Quick fixes, Badware risks)
   — GPL-3.0-or-later, (c) Raymond Hill and uAssets contributors —
   https://github.com/uBlockOrigin/uAssets. Bundled as the prebuilt
   `*.min.txt` from https://ublockorigin.github.io/uAssetsCDN/filters/ as
@@ -60,4 +60,5 @@ Ad blocker additions (2026-12-11):
   arglist-parser.js, urlskip.js) — GPL-3.0-or-later, (c) Raymond Hill —
   https://github.com/gorhill/uBlock. Converted by scripts/build-scriptlets.py
   (text only, unmodified function sources) into
-  blocker/lists/ublock-scriptlets.tsv.
+  blocker/lists/ublock-scriptlets.tsv; its replacement files
+  (src/web_accessible_resources) into blocker/lists/ublock-redirects.tsv.

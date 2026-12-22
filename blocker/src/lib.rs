@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod translate;
+
 use adblock::engine::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::{Request, RequestError};
@@ -7,15 +9,17 @@ use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
 
 /// Bundled lists: (text, trusted). Trusted lists (uBlock Origin's own) may use
 /// uBO's `requiresTrust` scriptlets; third-party lists may not.
-pub const BUNDLED_LISTS: [(&str, bool); 6] = [
+pub const BUNDLED_LISTS: [(&str, bool); 7] = [
     (include_str!("../lists/easylist.txt"), false),
     (include_str!("../lists/easyprivacy.txt"), false),
     (include_str!("../lists/ublock-filters.txt"), true),
     (include_str!("../lists/ublock-privacy.txt"), true),
     (include_str!("../lists/ublock-unbreak.txt"), true),
     (include_str!("../lists/ublock-quick-fixes.txt"), true),
+    (include_str!("../lists/ublock-badware.txt"), true),
 ];
 const SCRIPTLETS: &str = include_str!("../lists/ublock-scriptlets.tsv");
+const REDIRECTS: &str = include_str!("../lists/ublock-redirects.tsv");
 const TRUSTED: PermissionMask = PermissionMask::from_bits(1);
 
 /// Owns the rules for one blocker sequence. Chromium integration must apply
@@ -76,8 +80,10 @@ impl Blocker {
     }
 
     /// The bundled lists' page rules only (hiding, scriptlets, `$generichide`): page processes never check requests.
-    pub fn bundled_cosmetic() -> Self {
-        let rules: Vec<(String, bool)> = BUNDLED_LISTS.iter().map(|(text, trusted)| (cosmetic_rules(text), *trusted)).collect();
+    pub fn bundled_cosmetic() -> Self { Self::cosmetic_from_lists(&BUNDLED_LISTS) }
+
+    pub fn cosmetic_from_lists(lists: &[(&str, bool)]) -> Self {
+        let rules: Vec<(String, bool)> = lists.iter().map(|(text, trusted)| (cosmetic_rules(text), *trusted)).collect();
         Self::from_lists(&rules.iter().map(|(text, trusted)| (text.as_str(), *trusted)).collect::<Vec<_>>())
     }
 
@@ -117,6 +123,13 @@ impl Blocker {
         })
     }
 
+    /// The lists' extra content security policies for a page or frame (`$csp`), one per entry.
+    pub fn csp(&self, url: &str) -> Vec<String> {
+        // shortcut: a frame counts as its own page, so `$csp` rules limited to the embedding site miss it.
+        Request::new(url, url, "document", "GET").ok().and_then(|request| self.engine.get_csp_directives(&request))
+            .map(|all| all.split(',').map(|policy| policy.trim().to_owned()).collect()).unwrap_or_default()
+    }
+
     /// Hostname-specific cosmetic filters and scriptlets for `url`.
     pub fn cosmetic(&self, url: &str) -> Cosmetic {
         let resources = self.engine.url_cosmetic_resources(url);
@@ -135,37 +148,28 @@ impl Blocker {
     }
 }
 
-/// Harmless content for `$redirect` rules, under uBO's names.
-// shortcut: no media and no fakes of whole ad libraries (google-ima.js): those requests are only blocked,
-// as before. Upgrade by converting uBO's web_accessible_resources if sites break on them.
+/// Harmless content for `$redirect` rules: uBO's own files, converted by `scripts/build-scriptlets.py`.
 fn stand_ins() -> Vec<Resource> {
-    // (name, uBO's other name, type, base64 content)
-    [
-        ("noop.js", "noopjs", MimeType::ApplicationJavascript, "KGZ1bmN0aW9uKCl7fSkoKTs="), // (function(){})();
-        ("noop.txt", "nooptext", MimeType::TextPlain, ""),
-        ("noop.html", "noopframe", MimeType::TextHtml, "PCFET0NUWVBFIGh0bWw+"), // <!DOCTYPE html>
-        ("noop.css", "noopcss", MimeType::TextCss, ""),
-        ("noop.json", "noopjson", MimeType::ApplicationJson, "e30="), // {}
-        ("empty", "", MimeType::TextPlain, ""),
-        ("noop-vast3.xml", "noopvast-3.0", MimeType::TextXml, "PFZBU1QgdmVyc2lvbj0iMy4wIj48L1ZBU1Q+"), // <VAST version="3.0"></VAST>
-        ("noop-vmap1.xml", "noopvmap-1.0", MimeType::TextXml, "PHZtYXA6Vk1BUCB4bWxuczp2bWFwPSJodHRwOi8vd3d3LmlhYi5uZXQvdmlkZW9zdWl0ZS92bWFwIiB2ZXJzaW9uPSIxLjAiPjwvdm1hcDpWTUFQPg=="), // <vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0"></vmap:VMAP>
-        ("1x1.gif", "1x1-transparent.gif", MimeType::ImageGif, "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"),
-        ("2x2.png", "2x2-transparent.png", MimeType::ImagePng, "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR42mNgQAcAABIAAeRVjecAAAAASUVORK5CYII="),
-        ("3x2.png", "3x2-transparent.png", MimeType::ImagePng, "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAC0lEQVR42mNgwAUAABoAAS+Yl6YAAAAASUVORK5CYII="),
-        ("32x32.png", "32x32-transparent.png", MimeType::ImagePng, "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAGklEQVR42u3BAQEAAACCIP+vbkhAAQAAAO8GECAAAcm1w7EAAAAASUVORK5CYII="),
-    ].into_iter().map(|(name, alias, kind, content)| Resource {
-        name: name.into(),
-        aliases: if alias.is_empty() { Vec::new() } else { vec![alias.into()] },
-        kind: ResourceType::Mime(kind),
-        content: content.into(),
-        dependencies: Vec::new(),
-        permission: PermissionMask::default(),
+    REDIRECTS.lines().filter_map(|line| {
+        let [name, aliases, extension, permission, content] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
+        Some(Resource {
+            name: name.to_owned(),
+            aliases: aliases.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
+            kind: ResourceType::Mime(MimeType::from_extension(&format!(".{extension}"))),
+            content: content.to_owned(),
+            dependencies: Vec::new(),
+            permission: if permission == "1" { TRUSTED } else { PermissionMask::default() },
+        })
     }).collect()
 }
 
 /// The engine hands a stand-in over as `data:<type>;base64,<body>`.
 fn decode_data_url(url: &str) -> Option<(String, Vec<u8>)> {
     let (kind, body) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    Some((kind.to_owned(), decode_base64(body)?))
+}
+
+pub(crate) fn decode_base64(body: &str) -> Option<Vec<u8>> {
     let (mut bytes, mut bits, mut held) = (Vec::new(), 0u32, 0);
     for byte in body.bytes().take_while(|b| *b != b'=') {
         let value = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|c| *c == byte)?;
@@ -173,7 +177,7 @@ fn decode_data_url(url: &str) -> Option<(String, Vec<u8>)> {
         held += 6;
         if held >= 8 { held -= 8; bytes.push((bits >> held) as u8); }
     }
-    Some((kind.to_owned(), bytes))
+    Some(bytes)
 }
 
 /// uBO scriptlets converted by `scripts/build-scriptlets.py`, and the stand-ins.
@@ -195,7 +199,7 @@ fn scriptlet_resources() -> Vec<Resource> {
 }
 
 /// Applies uBO `!#if`/`!#else`/`!#endif` blocks, which adblock-rust treats as comments,
-/// for a Chromium browser without HTML filtering.
+/// for a Chromium browser without HTML filtering, and rewrites rules it would reject (`translate`).
 fn preprocess(list: &str) -> String {
     // Each entry: whether lines inside this block are kept.
     let mut stack: Vec<bool> = Vec::new();
@@ -212,8 +216,10 @@ fn preprocess(list: &str) -> String {
         } else if line.starts_with("!#endif") {
             stack.pop();
         } else if stack.last().copied().unwrap_or(true) {
-            out.push_str(line);
-            out.push('\n');
+            for rule in translate::translate(line) {
+                out.push_str(&rule);
+                out.push('\n');
+            }
         }
     }
     out
@@ -227,9 +233,38 @@ fn ad_domain(line: &str) -> Option<&str> {
     (plain && matches!(options, "" | "third-party" | "3p")).then_some(pattern)
 }
 
+/// The lists' `$urlskip` rules: pages that only pass the visitor on, often past a tracker or an ad.
+pub struct Skips(Vec<(translate::Skip, Blocker)>);
+
+impl Skips {
+    pub fn from_lists(lists: &[(&str, bool)]) -> Self {
+        let mut rules: std::collections::BTreeMap<translate::Skip, String> = Default::default();
+        for (text, _) in lists.iter().filter(|(_, trusted)| *trusted) {
+            // Only the lines that matter: this runs when the first page opens.
+            let few: String = text.lines().filter(|line| line.starts_with("!#") || line.contains("urlskip=")).flat_map(|line| [line, "\n"]).collect();
+            for (rule, skip) in preprocess(&few).lines().filter(|line| !line.starts_with('!')).filter_map(translate::Skip::parse) {
+                let all = rules.entry(skip).or_default();
+                all.push_str(&rule);
+                all.push('\n');
+            }
+        }
+        Self(rules.into_iter().map(|(skip, rules)| {
+            // No scriptlets: a copy of them all in each engine would be slow and large.
+            let mut set = FilterSet::new(false);
+            set.add_filter_list(rules, ParseOptions::default());
+            (skip, Blocker { engine: Engine::new_with_filter_set(set) })
+        }).collect())
+    }
+
+    /// Where the page at `url` leads.
+    pub fn target(&self, url: &str) -> Option<String> {
+        self.0.iter().filter(|(_, rules)| rules.matches(url, url, "document", "GET").unwrap_or(false)).find_map(|(skip, _)| skip.target(url))
+    }
+}
+
 fn cosmetic_rules(list: &str) -> String {
     let page_rule = |line: &str| line.match_indices('#').any(|(at, _)| line[at + 1..].trim_start_matches(['@', '?', '$', '%']).starts_with('#'))
-        || line.rsplit_once('$').is_some_and(|(_, options)| options.split(',').any(|o| matches!(o, "generichide" | "ghide" | "elemhide" | "ehide" | "specifichide" | "shide")));
+        || line.rsplit_once('$').is_some_and(|(_, options)| options.split(',').any(|o| matches!(o, "generichide" | "ghide" | "elemhide" | "ehide" | "specifichide" | "shide") || o.starts_with("csp")));
     preprocess(list).lines().filter(|line| !line.starts_with('!') && page_rule(line)).map(|line| format!("{line}\n")).collect()
 }
 
@@ -239,8 +274,8 @@ fn popup_rules(list: &str) -> String {
         let (pattern, options) = line.rsplit_once('$')?;
         let options: Vec<&str> = options.split(',').collect();
         // uBO's `$all` includes pop-ups.
-        if !options.iter().any(|o| matches!(*o, "popup" | "all")) { return None; }
-        let kept: Vec<&str> = options.into_iter().filter(|o| !matches!(*o, "popup" | "all" | "doc" | "document")).collect();
+        if !options.iter().any(|o| matches!(*o, "popup" | "popunder" | "all")) { return None; }
+        let kept: Vec<&str> = options.into_iter().filter(|o| !matches!(*o, "popup" | "popunder" | "all" | "doc" | "document")).collect();
         Some(format!("{pattern}${}\n", kept.into_iter().chain(["document"]).collect::<Vec<_>>().join(",")))
     }).collect()
 }
@@ -336,10 +371,11 @@ mod tests {
 
     #[test]
     fn blocked_requests_get_stand_ins_and_tracking_parameters_go() {
-        let blocker = Blocker::from_list("||ads.example/a.js$script,redirect=noopjs\n||ads.example/p.gif$image,redirect=1x1.gif\n||ads.example/ima.js$script,redirect=google-ima.js\n$removeparam=utm_source\n||keep.example^$removeparam=id");
+        let blocker = Blocker::from_list("||ads.example/a.js$script,redirect=noopjs\n||ads.example/p.gif$image,redirect=1x1.gif\n||ads.example/ima.js$script,redirect=no-such-file.js\n$removeparam=utm_source\n||keep.example^$removeparam=id");
         let blocker = Blocker::restore_rules(&blocker.serialized_rules()).unwrap();
         let check = |url: &str, kind: &str| blocker.check(url, "https://news.example/", kind, "GET").unwrap();
-        assert_eq!(check("https://ads.example/a.js", "script").stand_in, Some(("application/javascript".into(), b"(function(){})();".to_vec())));
+        assert_eq!(check("https://ads.example/a.js", "script").stand_in, Some(("application/javascript".into(), check("https://ads.example/a.js", "script").stand_in.unwrap().1)));
+        assert!(check("https://ads.example/a.js", "script").stand_in.unwrap().1.starts_with(b"(function() {"));
         let gif = check("https://ads.example/p.gif", "image").stand_in.unwrap();
         assert!(gif.0 == "image/gif" && gif.1.starts_with(b"GIF89a") && gif.1.ends_with(b";"));
         // No stand-in: still blocked.
@@ -377,5 +413,54 @@ mod tests {
         assert!(!blocker.matches("https://i.ytimg.com/vi/x/hqdefault.jpg", "https://www.youtube.com/", "image", "GET").unwrap());
         eprintln!("youtube: {} selectors, {} procedural, {} bytes script",
             page.hide_selectors.len(), page.procedural_actions.len(), page.injected_script.len());
+    }
+
+    /// A rule for a scriptlet or stand-in we don't have does nothing, silently: 1,900 once did.
+    #[test]
+    fn every_name_in_the_lists_exists() {
+        let names: std::collections::HashSet<String> = scriptlet_resources().into_iter().flat_map(|r| r.aliases.into_iter().chain([r.name])).collect();
+        let mut missing = std::collections::BTreeSet::new();
+        for (text, trusted) in BUNDLED_LISTS.iter().filter(|(_, trusted)| *trusted) {
+            for line in preprocess(text).lines().filter(|line| !line.starts_with('!')) {
+                if let Some(call) = line.split_once("##+js(").map(|(_, call)| call.split([',', ')']).next().unwrap_or_default().trim()) {
+                    let file = if call.ends_with(".js") { call.to_owned() } else { format!("{call}.js") };
+                    if !call.is_empty() && !names.contains(&file) { missing.insert(call.to_owned()); }
+                } else if let Some((_, options)) = translate::split_options(line).filter(|_| *trusted && !line.contains("##")) {
+                    for name in options.iter().filter_map(|o| o.strip_prefix("redirect=").or_else(|| o.strip_prefix("redirect-rule="))) {
+                        let name = name.rsplit_once(':').filter(|(_, n)| n.bytes().all(|b| b.is_ascii_digit() || b == b'-')).map_or(name, |(name, _)| name);
+                        if !names.contains(name) && name != "none" { missing.insert(name.to_owned()); }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no such resource: {missing:?}");
+    }
+
+    #[test]
+    fn scriptlets_the_lists_use_most_are_injected() {
+        for call in ["acs, foo, bar", "aeld, click, x", "acis, foo", "noeval", "nofab", "set-constant, a, 1", "nowoif", "rmnt, script, x"] {
+            let page = Blocker::from_lists(&[(&format!("example.com##+js({call})"), true)]).cosmetic("https://example.com/");
+            assert!(page.injected_script.len() > 100, "{call}");
+        }
+    }
+
+    #[test]
+    fn translated_rules_work() {
+        let blocker = Blocker::from_lists(&[("*$script,3p,denyallow=cdn.example,domain=news.example\n||pay.example^$csp=worker-src 'none'\n||scam.example^$doc", true)]);
+        let blocker = Blocker::restore_rules(&blocker.serialized_rules()).unwrap();
+        let script = |url: &str| blocker.matches(url, "https://news.example/", "script", "GET").unwrap();
+        assert!(script("https://ads.example/a.js") && !script("https://cdn.example/a.js") && !script("https://news.example/a.js"));
+        assert_eq!(blocker.csp("https://pay.example/x"), ["worker-src 'none'"]);
+        assert!(blocker.csp("https://news.example/").is_empty());
+        assert!(blocker.matches("https://scam.example/", "https://scam.example/", "document", "GET").unwrap());
+    }
+
+    #[test]
+    fn bundled_skips_reach_the_target() {
+        let skips = Skips::from_lists(&BUNDLED_LISTS);
+        eprintln!("{} kinds of skip", skips.0.len());
+        assert!(skips.0.len() > 40);
+        assert_eq!(skips.target("https://news.example/?url=https%3A%2F%2Fa.example%2F"), None);
+        assert_eq!(Skips::from_lists(&[("||go.example^$doc,urlskip=?to", true)]).target("https://go.example/?to=https%3A%2F%2Fa.example%2F").as_deref(), Some("https://a.example/"));
     }
 }

@@ -164,6 +164,21 @@ fn kwin_scripting(method: &str, args: &[&str]) -> bool {
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
+/// Without its title bar the window would grow by the bar's size, and that size is saved: it got bigger at every start.
+fn bare_script(pid: u32, class: &str) -> String {
+    format!("function bare(w) {{\n  if (!w || w.pid != {pid} || w.resourceClass != {class:?} || !w.normalWindow || w.noBorder) return;\n  \
+        const at = w.frameGeometry, width = w.clientGeometry.width, height = w.clientGeometry.height;\n  w.noBorder = true;\n  \
+        if (!w.fullScreen && !w.maximizeMode && !w.tile) w.frameGeometry = {{x: at.x + (at.width - width) / 2, y: at.y + (at.height - height) / 2, width: width, height: height}};\n}}\n\
+        workspace.windowList().forEach(bare);\nworkspace.windowAdded.connect(bare);\n")
+}
+
+#[test]
+fn a_bare_window_keeps_its_size() {
+    let script = bare_script(7, "browsella");
+    let (read, bare, resize) = (script.find("w.clientGeometry.width").unwrap(), script.find("w.noBorder = true").unwrap(), script.find("w.frameGeometry = {").unwrap());
+    assert!(read < bare && bare < resize && script.contains("w.pid != 7") && script.contains("\"browsella\""));
+}
+
 /// Wayland on Plasma: CEF sets `remove_standard_frame` on Windows only, so Chromium asks KWin to
 /// draw a title bar over Browsella's own on a frameless window. Ask KWin, through a script that
 /// lasts for this desktop session only (nothing is saved), to leave this process's windows bare.
@@ -183,7 +198,7 @@ pub(super) fn hide_kwin_title_bars() {
         let (name, path) = kwin_script();
         // This window's class: `browsella`, or a web app's own `browsella-app-…` (its title bar stayed).
         let class = crate::app_window_class();
-        let script = format!("function bare(w) {{ if (w && w.pid == {} && w.resourceClass == {:?} && w.normalWindow) w.noBorder = true; }}\nworkspace.windowList().forEach(bare);\nworkspace.windowAdded.connect(bare);\n", std::process::id(), class);
+        let script = bare_script(std::process::id(), &class);
         if std::fs::write(&path, script).is_err() { return; }
         if let Some(file) = path.to_str() { if kwin_scripting("loadScript", &[file, &name]) { kwin_scripting("start", &[]); } }
     });

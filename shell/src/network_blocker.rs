@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use browsella_blocker::{Blocker, Verdict};
+use browsella_blocker::{Blocker, Skips, Verdict};
 use cef::{rc::*, wrapper::{byte_read_handler::{ByteReadHandler, ByteStream}, stream_resource_handler::StreamResourceHandler}, *};
 use std::{cell::OnceCell, fs, path::PathBuf, sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
@@ -40,6 +40,8 @@ thread_local! {
     static CUSTOM_ENGINE: OnceCell<Option<Blocker>> = const { OnceCell::new() };
     /// The browser's network engine on the IO thread, with the generation it was built for.
     static NETWORK: std::cell::RefCell<Option<(u64, Blocker)>> = const { std::cell::RefCell::new(None) };
+    /// The lists' redirect-skipping rules (IO thread), with their generation.
+    static SKIPS: std::cell::RefCell<Option<(u64, Skips)>> = const { std::cell::RefCell::new(None) };
     /// The lists' pop-up rules (UI thread), built on the first new window, with their generation.
     static POPUPS: std::cell::RefCell<Option<(u64, Blocker)>> = const { std::cell::RefCell::new(None) };
 }
@@ -88,6 +90,20 @@ pub fn set_custom_filters(text: &str) -> std::io::Result<()> {
     if saved_settings().is_some() { fs::write(profile.join("custom-filters.txt"), text)?; }
     if let Ok(mut custom) = CUSTOM.lock() { *custom = text.to_owned(); }
     // Requests keep the old rules until the new ones are compiled; only the latest save counts.
+    rebuild();
+    Ok(())
+}
+
+/// The profile's lists were updated: requests use them now, page rules from the next start.
+pub fn lists_changed() {
+    if let (Some(profile), Some(rules)) = (saved_settings(), profile_lists(false, |lists| Blocker::cosmetic_from_lists(lists).serialized_rules())) {
+        if let Err(error) = super::list_updates::write(&profile.join(PAGE_RULES_FILE), &rules) { eprintln!("Browsella: page rules not saved: {error}"); }
+    }
+    rebuild();
+}
+
+/// Compiles the rules again in the background.
+fn rebuild() {
     static SAVES: AtomicU64 = AtomicU64::new(0);
     let save = SAVES.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
@@ -97,7 +113,18 @@ pub fn set_custom_filters(text: &str) -> std::io::Result<()> {
         *early = Some(std::thread::spawn(|| Some(rules)));
         GENERATION.fetch_add(1, Ordering::Relaxed);
     });
-    Ok(())
+}
+
+/// The updated lists' page rules, compiled. Page processes are sandboxed: the process they are copied
+/// from reads the file as it starts, before its sandbox closes (`load_page_rules`).
+const PAGE_RULES_FILE: &str = "page-rules.dat";
+const PAGE_RULES_ENV: &str = "BROWSELLA_PAGE_RULES";
+static PAGE_RULES: OnceLock<Vec<u8>> = OnceLock::new();
+
+/// Start of a child process.
+pub fn load_page_rules() {
+    let Some(path) = std::env::var_os(PAGE_RULES_ENV) else { return };
+    if let Ok(rules) = fs::read(path) { let _ = PAGE_RULES.set(rules); }
 }
 
 /// A private window: the main profile's blocker settings, never written to.
@@ -111,6 +138,8 @@ pub fn configure(profile: PathBuf) {
     if let Ok(mut custom) = CUSTOM.lock() { *custom = fs::read_to_string(profile.join("custom-filters.txt")).unwrap_or_default(); }
     let sites = fs::read_to_string(profile.join("blocking-allowed-sites.txt")).unwrap_or_default();
     if let Ok(mut set) = ALLOWED.write() { *set = Some(sites.lines().map(site_key).filter(|s| !s.is_empty()).take(1000).collect()); }
+    // SAFETY: called from main before any thread of ours or Chromium's starts.
+    unsafe { std::env::set_var(PAGE_RULES_ENV, profile.join(PAGE_RULES_FILE)); }
     let _ = SETTINGS.set(profile);
     if enabled() { if let Ok(mut early) = EARLY.lock() { *early = Some(std::thread::spawn(|| profile_engine().map(|engine| engine.serialized_rules()))); } }
 }
@@ -156,13 +185,14 @@ fn bundled_engine() -> Blocker {
 /// Renderer: the bundled lists' page rules only, a fraction of the full engine in every page process.
 fn page_engine() -> Blocker {
     const RULES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page-rules.dat"));
-    Blocker::restore_rules(RULES).unwrap_or_else(|_| Blocker::bundled_cosmetic())
+    PAGE_RULES.get().and_then(|rules| Blocker::restore_rules(rules).ok())
+        .unwrap_or_else(|| Blocker::restore_rules(RULES).unwrap_or_else(|_| Blocker::bundled_cosmetic()))
 }
 
 fn build_engine() -> Blocker { profile_engine().unwrap_or_else(bundled_engine) }
 
 fn profile_engine() -> Option<Blocker> {
-    let engine = profile_lists(Blocker::from_lists);
+    let engine = profile_lists(true, Blocker::from_lists);
     PROFILE_RULES.store(engine.is_some(), Ordering::Relaxed);
     engine
 }
@@ -202,7 +232,7 @@ pub fn popup_blocked(url: &str, opener: &str, browser_id: i32) -> bool {
     let generation = GENERATION.load(Ordering::Relaxed);
     let block = POPUPS.with_borrow_mut(|slot| {
         if slot.as_ref().is_none_or(|(built, _)| *built != generation) {
-            *slot = Some((generation, profile_lists(Blocker::popups).unwrap_or_else(|| Blocker::popups(&browsella_blocker::BUNDLED_LISTS))));
+            *slot = Some((generation, profile_lists(true, Blocker::popups).unwrap_or_else(|| Blocker::popups(&browsella_blocker::BUNDLED_LISTS))));
         }
         slot.as_ref().is_some_and(|(_, engine)| engine.matches(url, opener, "document", "GET").unwrap_or(false))
     });
@@ -213,14 +243,15 @@ pub fn popup_blocked(url: &str, opener: &str, browser_id: i32) -> bool {
     block
 }
 
-fn profile_lists<T>(build: fn(&[(&str, bool)]) -> T) -> Option<T> {
+/// `custom`: with the user's own filters (page processes get those separately).
+fn profile_lists<T>(custom: bool, build: fn(&[(&str, bool)]) -> T) -> Option<T> {
     let read = |name: &str| SETTINGS.get().and_then(|profile| {
         let path = profile.join(name);
         if fs::metadata(&path).ok()?.len() > 12 * 1024 * 1024 { return None; }
         fs::read_to_string(path).ok().filter(|rules| !rules.trim().is_empty())
     });
     // Profile copies from scripts/update-filters.sh replace the bundled lists of the same trust.
-    let (community, ublock, custom) = (read("network-filters.txt"), read("ublock-filters.txt"), read("custom-filters.txt"));
+    let (community, ublock, custom) = (read("network-filters.txt"), read("ublock-filters.txt"), read("custom-filters.txt").filter(|_| custom));
     if community.is_none() && ublock.is_none() && custom.is_none() { return None; }
     let mut lists: Vec<(&str, bool)> = browsella_blocker::BUNDLED_LISTS.iter().copied()
         .filter(|(_, trusted)| if *trusted { ublock.is_none() } else { community.is_none() }).collect();
@@ -267,11 +298,18 @@ pub fn announce_allowed(frames: impl Iterator<Item = Frame>) {
 /// context, before any page script. Runs through V8 directly (no `<script>`/`<style>` element),
 /// so the page's CSP and Trusted Types stay intact; constructed stylesheets are not CSP-gated.
 /// Generic rules (`##.ad`) go by the class names and ids the page uses, asked of the engine as they appear.
-// shortcut: renderers are sandboxed and cannot read the profile: they use the bundled lists plus the
-// custom filters from their launch switch; updated list copies' site rules arrive by message
-// (`profile_cosmetic`), their scriptlets, generic and procedural rules do not.
+// shortcut: renderers are sandboxed and cannot read the profile: they use the lists as of this start
+// (`load_page_rules`) plus the custom filters from their launch switch; site hiding rules updated since
+// arrive by message (`profile_cosmetic`), scriptlets, generic and procedural rules at the next start.
 pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
-    let (Some(frame), Some(context)) = (frame, context) else { return };
+    let Some(frame) = frame else { return };
+    let (id, url) = (CefString::from(&frame.identifier()).to_string(), CefString::from(&frame.url()).to_string());
+    BLANK.with_borrow_mut(|blank| if url.is_empty() || url == "about:blank" { blank.insert(id); } else { blank.remove(&id); });
+    inject(frame, context);
+}
+
+fn inject(frame: &Frame, context: Option<&V8Context>) {
+    let Some(context) = context else { return };
     let url = CefString::from(&frame.url()).to_string();
     if !url.starts_with("https://") && !url.starts_with("http://") { return; }
     let line = command_line_get_global();
@@ -293,11 +331,15 @@ pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     let (plain, procedural): (Vec<String>, Vec<String>) = cosmetic.hide_selectors.into_iter().partition(|selector| !procedural_selector(selector));
     cosmetic.hide_selectors = plain;
     cosmetic.procedural_actions.extend(procedural.iter().map(|selector| serde_json::json!({"selector": [{"type": "css-selector", "arg": selector}]}).to_string()));
+    // `$csp` rules: a page's own `<meta>` policy, in place before any of its scripts is parsed.
+    let mut csp = ENGINE.with(|engine| engine.get_or_init(page_engine).csp(&url));
+    csp.extend(with_custom(|engine| engine.csp(&url)).unwrap_or_default());
+    let csp = serde_json::to_string(&csp).unwrap_or_else(|_| "[]".into());
     // Each entry is already JSON (adblock-rust's format).
     let procedural = format!("[{}]", cosmetic.procedural_actions.join(","));
     let css = serde_json::to_string(&hide_css(&cosmetic.hide_selectors)).unwrap_or_default();
     // uBO scriptlets expect a `scriptletGlobals` object; the function keeps it, `hide` and helpers off `window`.
-    let script = format!("(hide)=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet(),g=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s,g]}};a();document.addEventListener('DOMContentLoaded',a);{GENERIC_SCRIPT}\n;({PROCEDURAL_SCRIPT})({procedural},s)}}catch(e){{}}}}",
+    let script = format!("(hide)=>{{const scriptletGlobals={{}};{}\n;try{{const s=new CSSStyleSheet(),g=new CSSStyleSheet();s.replaceSync({css});const a=()=>{{const d=document;if(!d.adoptedStyleSheets.includes(s))d.adoptedStyleSheets=[...d.adoptedStyleSheets,s,g]}};a();document.addEventListener('DOMContentLoaded',a);{GENERIC_SCRIPT}\n;({PROCEDURAL_SCRIPT})({procedural},s);({CSP_SCRIPT})({csp})}}catch(e){{}}}}",
         cosmetic.injected_script);
     // CEF's Eval does nothing unless both out-params are supplied.
     let (mut result, mut exception) = (None, None);
@@ -306,7 +348,41 @@ pub fn inject_cosmetic(frame: Option<&Frame>, context: Option<&V8Context>) {
     let hide = if cosmetic.generichide { v8_value_create_null() } else {
         v8_value_create_function(Some(&"hide".into()), Some(&mut GenericHide::new(Arc::new(cosmetic.exceptions))))
     };
-    run.execute_function_with_context(Some(&mut context.clone()), None, Some(&[hide]));
+    if run.execute_function_with_context(Some(&mut context.clone()), None, Some(&[hide])).is_none() {
+        // CEF can't call into a window that was reused (see BLANK), only run a script there.
+        // shortcut: without `hide`, so rules by class name or id for every site are left out in such a window.
+        post_task(ThreadId::RENDERER, Some(&mut RunInFrame::new(frame.clone(), format!("({script})(null)"))));
+    }
+}
+
+thread_local! {
+    /// Renderer: frames whose window was made for the empty page they start with. A same-site pop-up's page
+    /// loads into that same window, so no new context announces it.
+    static BLANK: std::cell::RefCell<std::collections::BTreeSet<String>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// Renderer process: a page starts to load in `frame`.
+pub fn page_started(frame: &Frame) {
+    let id = CefString::from(&frame.identifier()).to_string();
+    if !CefString::from(&frame.url()).to_string().starts_with("http") || !BLANK.with_borrow(|blank| blank.contains(&id)) { return; }
+    let context = frame.v8_context();
+    // Asking for the context can announce it after all.
+    if BLANK.with_borrow_mut(|blank| blank.remove(&id)) { inject(frame, context.as_ref()); }
+}
+
+/// Renderer process: a frame's context is gone.
+pub fn frame_gone(frame: &Frame) {
+    BLANK.with_borrow_mut(|blank| { blank.remove(&CefString::from(&frame.identifier()).to_string()); });
+}
+
+wrap_task! {
+    struct RunInFrame { frame: Frame, script: String }
+    impl Task {
+        fn execute(&self) {
+            let fresh = self.frame.browser().and_then(|browser| browser.frame_by_identifier(Some(&CefString::from(&self.frame.identifier()))));
+            if let Some(frame) = fresh { frame.execute_java_script(Some(&self.script.as_str().into()), None, 0); }
+        }
+    }
 }
 
 /// uBO's procedural operators, which no stylesheet understands (see procedural.js).
@@ -319,6 +395,10 @@ fn hide_css(selectors: &[String]) -> String { selectors.iter().map(|selector| fo
 
 /// Runs procedural and action filters (`:has-text`, `:upward`, `:style`, `:remove()`) on the page as it changes.
 const PROCEDURAL_SCRIPT: &str = include_str!("procedural.js");
+
+/// Adds each policy to the page's head as soon as there is one.
+const CSP_SCRIPT: &str = "all=>{if(!all.length)return;const add=()=>{if(!document.head)return false;for(const p of all){const m=document.createElement('meta');m.httpEquiv='Content-Security-Policy';m.content=p;document.head.prepend(m)}return true};\
+if(!add()){const o=new MutationObserver(()=>{if(add())o.disconnect()});o.observe(document,{childList:true,subtree:true})}}";
 
 /// Watches the page for class names and ids, a batch at a time, and adds the generic rules that match to `g`.
 /// Each batch is flushed in the observer callback, which runs before the next paint, so ads never draw first.
@@ -393,6 +473,32 @@ fn with_network<T>(read: impl FnOnce(&Blocker) -> T) -> T {
     })
 }
 
+/// Where a page that only passes the visitor on leads.
+fn skip_target(url: &str) -> Option<String> {
+    let generation = GENERATION.load(Ordering::Relaxed);
+    SKIPS.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|(built, _)| *built != generation) {
+            *slot = Some((generation, profile_lists(true, Skips::from_lists).unwrap_or_else(|| Skips::from_lists(&browsella_blocker::BUNDLED_LISTS))));
+        }
+        slot.as_ref().and_then(|(_, skips)| skips.target(url))
+    })
+}
+
+/// Sites whose page was last answered with `blocked_page`: their icon isn't fetched either.
+static BLOCKED_SITES: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+pub fn page_blocked(url: &str) -> bool {
+    !allowed_on(url) && enabled() && host_of(url).is_some_and(|host| BLOCKED_SITES.lock().is_ok_and(|sites| sites.contains(&host)))
+}
+
+/// Shown instead of a page the lists name as a scam, malware or ad page.
+fn blocked_page(url: &str) -> (String, Vec<u8>) {
+    let host = host_of(url).unwrap_or_default().replace(['<', '>', '&', '"'], "");
+    ("text/html".into(), format!("<!doctype html><meta charset=utf-8><meta name=color-scheme content='light dark'><link rel=icon href='data:,'><title>Page blocked</title>\
+<style>html{{background:Canvas;color:CanvasText}}body{{font:16px/1.5 system-ui,sans-serif;max-width:34em;margin:18vh auto;padding:0 24px}}h1{{font-size:26px}}button{{font:inherit;padding:8px 18px;border-radius:10px;border:1px solid #8888;cursor:pointer}}</style>\
+<h1>Browsella blocked this page</h1><p><b>{host}</b> is on a filter list of scam, malware and advertising sites.</p>\
+<p>To open it anyway, click the shield in the address bar, turn off blocking for this site.</p><button onclick='history.back()'>Go back</button>").into_bytes())
+}
+
 /// The rules' answer for one request.
 fn verdict(url: &str, initiator: &str, kind: &str, method: &str) -> Verdict {
     with_network(|engine| engine.check(url, initiator, kind, method).ok().unwrap_or_default())
@@ -421,11 +527,25 @@ wrap_resource_request_handler! {
                 // Reset here, not in OnLoadStart: that arrives after the new page's first
                 // subresources may already be blocked. shortcut: back/forward-cache restores
                 // make no request, so they keep the previous page's count.
-                if let Some(browser) = b { clear_blocked(browser.identifier()); }
-                // The page itself is never blocked, but its address loses tracking parameters.
+                let bid = b.map_or(-1, |browser| browser.identifier());
+                clear_blocked(bid);
+                // The page itself is blocked only by rules for whole pages (`$doc`). Its address loses tracking
+                // parameters, and a page that only passes the visitor on is skipped.
                 let url = CefString::from(&request.url()).to_string();
-                if enabled() && !allowed_on(&url) && url.contains('?') && (url.starts_with("https://") || url.starts_with("http://")) {
-                    clean(request, verdict(&url, &url, "document", &CefString::from(&request.method()).to_string()));
+                if enabled() && !allowed_on(&url) && (url.starts_with("https://") || url.starts_with("http://")) {
+                    let method = CefString::from(&request.method()).to_string();
+                    let mut verdict = verdict(&url, &url, "document", &method);
+                    if verdict.block {
+                        BLOCKED.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut map) = BLOCKED_BY.lock() { map.insert(bid, 1); }
+                        if let (Some(host), Ok(mut sites)) = (host_of(&url), BLOCKED_SITES.lock()) { sites.insert(host); }
+                        STAND_INS.with_borrow_mut(|all| all.insert(request.identifier(), blocked_page(&url)));
+                        return ReturnValue::CONTINUE;
+                    }
+                    if url.contains('?') {
+                        if let Some(target) = skip_target(&url) { verdict.cleaned_url = Some(target); }
+                        clean(request, verdict);
+                    }
                 }
                 return ReturnValue::CONTINUE;
             }

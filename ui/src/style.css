@@ -574,6 +574,7 @@ html[data-surface="popover"] .chrome-popover {
   backdrop-filter: none; -webkit-backdrop-filter: none;
 }
 html[data-surface="popover"] .chrome-popover.more-popover { width: 260px; max-height: 620px; }
+html[data-surface="popover"] body .chrome-popover.siteinfo-popover { max-height: min(620px, calc(var(--win-h, 720px) - 110px)); }
 /* Find in page: one row, top right under the toolbar like the other cards. */
 .find-card { display: flex; align-items: center; gap: 6px; }
 html[data-surface="popover"] .chrome-popover.find-card { width: 400px; overflow: visible; }
@@ -2033,7 +2034,8 @@ html[data-surface="popover"][data-under-photo] .popover-backdrop {
     var(--under-base, none) calc(var(--under-bx, 0px) / var(--ui-scale, 1)) calc(var(--under-by, 0px) / var(--ui-scale, 1))
       / calc(var(--under-bw, var(--under-w, 0px)) / var(--ui-scale, 1)) calc(var(--under-bh, var(--under-h, 0px)) / var(--ui-scale, 1)) no-repeat;
 }
-html[data-surface="popover"][data-under-photo] body .chrome-popover.lg-glass {
+/* A photo that came after the card opened shows around its corners only: the card keeps the look it opened with. */
+html[data-surface="popover"][data-under-photo]:not([data-under-late]) body .chrome-popover.lg-glass {
   background-color: var(--lg-glass) !important; background-image: var(--lg-rim, none) !important; background-size: 100% 100% !important;
   -webkit-backdrop-filter: blur(var(--lg-blur, 3px)) var(--lg-filter, var(--lg-finish)) !important;
   backdrop-filter: blur(var(--lg-blur, 3px)) var(--lg-filter, var(--lg-finish)) !important;

@@ -319,7 +319,7 @@ impl Shell {
         let page = self.tab_overlays.get(self.active).and_then(Option::as_ref).map(OverlayController::bounds);
         reader_view::place(active_id.filter(|_| !covered).zip(page), relayout);
         if relayout {
-            if self.popover_shown.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
+            if self.popover_shown.get() && !self.popover_low.get() { if let Some(o) = &self.popover_overlay { o.set_visible(1); } }
             if self.ext_shown.get() { if let Some(o) = &self.ext_popup_overlay { o.set_visible(1); } }
             self.raise_ext_card();
             TABS_SHOWN.set(Some(std::time::Instant::now()));
@@ -337,7 +337,9 @@ impl Shell {
         // chrome view; other popovers/ext popups use the last collapsed
         // toolbar bottom.
         let toolbar_bottom = TOOLBAR_BOTTOM.load(Ordering::Relaxed).min(win_h.saturating_sub(1)).max(1);
-        if let (Some(overlay), Some(_popover)) = (&self.popover_overlay, &self.popover) {
+        // A full page (Settings) covers the tab: nothing would hide a card parked below it.
+        if self.popover_low.get() && header_h >= win_h { self.hide_popover_overlay(); }
+        if self.popover_overlay.is_some() && self.popover.is_some() {
             if self.popover_kind.is_some() {
                 let (mut width, height) = self.popover_size;
                 let mut x = (win_w - width - 10).max(0);
@@ -385,8 +387,8 @@ impl Shell {
                         // Only taller or shorter: the photo behind the card already
                         // covers the new rows, so it resizes in place, never hiding.
                         // The fill offer too: showing it again takes the keyboard from the page.
-                        overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
                         self.popover_rect.set(key);
+                        self.place_popover();
                     } else if was_shown {
                         // Moved/resized while shown: debounced settle — keep
                         // the card visible at its old rect and only
@@ -396,8 +398,8 @@ impl Shell {
                         self.popover_sample_pending.set(false);
                         post_delayed_task(ThreadId::UI, Some(&mut ResamplePopover::new(self.popover_gen.get())), 120);
                     } else {
-                        overlay.set_bounds(Some(&Rect { x, y, width: bw, height: bh }));
                         self.popover_rect.set(key);
+                        self.place_popover();
                     }
                 }
             }

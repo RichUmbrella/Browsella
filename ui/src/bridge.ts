@@ -242,7 +242,7 @@ export type BrowserCommand =
   | { type: 'popover'; kind: PopoverKind | null }
   /** `secret`: the password typed on a sign-in card; nothing else sends one. */
   | { type: 'answer'; id: number; ok: boolean; text: string; item: number; secret?: string }
-  | { type: 'popoverSize'; width: number; height: number; scale?: number }
+  | { type: 'popoverSize'; width: number; height: number; scale?: number; clip?: number }
   | { type: 'popoverGone' }
   | { type: 'popoverPlace'; x: number; width: number; y?: number }
   | { type: 'omniQuery'; query: string; open: boolean; index: number }

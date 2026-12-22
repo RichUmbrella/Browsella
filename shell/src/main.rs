@@ -22,6 +22,7 @@ mod passwords;
 mod state;
 mod privacy;
 mod updater;
+mod list_updates;
 mod reader_view;
 mod devtools_dock;
 mod page_save;
@@ -1202,9 +1203,19 @@ wrap_scheme_handler_factory! {
     }
 }
 
+wrap_load_handler! {
+    struct RendererLoad;
+    impl LoadHandler {
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+            if let Some(frame) = frame { network_blocker::page_started(frame); }
+        }
+    }
+}
+
 wrap_render_process_handler! {
     struct Renderer { router: Arc<RendererSideRouter> }
     impl RenderProcessHandler {
+        fn load_handler(&self) -> Option<LoadHandler> { Some(RendererLoad::new()) }
         fn on_context_created(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, c: Option<&mut V8Context>) {
             network_blocker::inject_cosmetic(f.as_deref(), c.as_deref());
             if let Some(frame) = f.as_deref() {
@@ -1261,6 +1272,7 @@ wrap_render_process_handler! {
             if let Some(frame) = devtools { frame.execute_java_script(Some(&devtools_dock::HOST_SCRIPT.into()), None, 0); }
         }
         fn on_context_released(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, c: Option<&mut V8Context>) {
+            if let Some(frame) = f.as_deref() { network_blocker::frame_gone(frame); }
             self.router.on_context_released(b.cloned(), f.cloned(), c.cloned());
         }
         fn on_process_message_received(&self, b: Option<&mut Browser>, f: Option<&mut Frame>, source: ProcessId, m: Option<&mut ProcessMessage>) -> i32 {
@@ -1675,7 +1687,9 @@ enum Command {
     /// Show one chrome popover in its own size-to-content view (`None` hides).
     Popover { kind: Option<String> },
     /// The popover view measured its card; position and show the view at it.
-    PopoverSize { width: i32, height: i32, #[serde(default)] scale: Option<f64> },
+    PopoverSize { width: i32, height: i32, #[serde(default)] scale: Option<f64>, #[serde(default)] clip: Option<i32> },
+    /// The shown card has drawn: uncover it (see place_popover).
+    PopoverPainted,
     /// The surface card has unmounted (exit complete): retract now.
     PopoverGone,
     TabMenu { open: bool },
@@ -2004,7 +2018,7 @@ wrap_task! {
                     if self.generation != shell.popover_gen.get() { return; }
                     if shell.popover_kind.is_none() || !shell.popover_shown.get() { return; }
                     shell.capture_popover_ghost();
-                    if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(0); }
+                    shell.hide_popover_overlay();
                     shell.popover_up.set(false);
                     shell.popover_shown.set(false);
                     shell.layout_views();
@@ -2027,7 +2041,7 @@ wrap_task! {
             SHELL.with_borrow(|slot| {
                 if let Some(shell) = slot {
                     if shell.popover_kind.is_none() {
-                        if let Some(overlay) = &shell.popover_overlay { overlay.set_visible(0); }
+                        if !shell.popover_low.get() || shell.popover_shown.get() { shell.hide_popover_overlay(); }
                         shell.popover_up.set(false);
                         shell.popover_shown.set(false);
                     }
@@ -2325,6 +2339,13 @@ struct Shell {
     chrome_overlay: Option<OverlayController>,
     popover: Option<BrowserView>,
     popover_overlay: Option<OverlayController>,
+    /// The overlay's contents: clips the popover view to its card (see place_popover).
+    popover_clip: Option<Panel>,
+    /// The card's own height when the view is taller (suggestions).
+    popover_clip_h: std::cell::Cell<Option<i32>>,
+    popover_painted: std::cell::Cell<bool>,
+    /// The overlay is visible but below the tabs (`park_popover`).
+    popover_low: std::cell::Cell<bool>,
     popover_kind: Option<String>,
     popover_size: (i32, i32),
     /// Rect-key guard for popover overlay bounds: a same-rect set_bounds
@@ -2931,7 +2952,8 @@ impl Shell {
                 // A waiting dialog (the other split half) took its place: closing now would cancel it.
                 if asks::kind().is_none() { let _ = self.set_popover(None); }
             }
-            Command::PopoverSize { width, height, scale: page_scale } => {
+            Command::PopoverPainted => { if self.popover_shown.get() { self.uncover_popover(); } }
+            Command::PopoverSize { width, height, scale: page_scale, clip } => {
                 // The card's edges arrive in device pixels. CEF sizes a view
                 // to round(DIP * scale) pixels: take the largest DIP size that
                 // stays on the card, so its rim is neither cut nor followed by
@@ -2944,6 +2966,8 @@ impl Shell {
                 let (width, height) = (to_dip(width), to_dip(height));
                 let window = self.window.size();
                 let size = (width.clamp(160, window.width.max(160)), height.clamp(48, window.height.max(48)));
+                let clip = clip.map(|clip| to_dip(clip).clamp(1, size.1));
+                if self.popover_clip_h.replace(clip) != clip { self.place_popover(); }
                 let changed = size != self.popover_size;
                 self.popover_size = size;
                 self.popover_ready.set(true);
@@ -2963,7 +2987,7 @@ impl Shell {
                 // Dedupe duplicate reports (mount reports twice): only post
                 // when no task is pending and the popover isn't shown yet.
                 if self.popover_kind.is_some() && !self.popover_sample_pending.get() && !self.popover_shown.get() {
-                    if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+                    if !self.popover_low.get() { self.hide_popover_overlay(); }
                     self.popover_sample_pending.set(true);
                     // The wait is for a card hidden just now, maybe still in the composite (X11 reads it). Otherwise none.
                     let recent = self.popover_ghost.borrow().as_ref().is_some_and(|ghost| ghost.5.elapsed().as_millis() < 100);
@@ -2975,7 +2999,8 @@ impl Shell {
                 // An old exit animation can finish after another menu opens.
                 // Only a closed menu can acknowledge its own unmount.
                 if self.popover_kind.is_some() { return Some("{}".into()); }
-                if let Some(overlay) = &self.popover_overlay { overlay.set_visible(0); }
+                // Not its page's first load, parked below the tabs.
+                if !self.popover_low.get() || self.popover_shown.get() { self.hide_popover_overlay(); }
                 self.popover_up.set(false);
                 self.popover_shown.set(false);
                 self.popover_sample_pending.set(false);
@@ -4120,6 +4145,7 @@ wrap_task! {
     struct PresentNow;
     impl Task {
         fn execute(&self) {
+            SHELL.with_borrow_mut(|slot| if let Some(shell) = slot { shell.park_popover(); });
             SHELL.with_borrow(|slot| {
                 if let Some(shell) = slot { shell.present(); }
             });
@@ -4286,7 +4312,7 @@ wrap_window_delegate! {
             if !self.private && passwords::on() { if let Some(profile) = self.session_path.as_ref().and_then(|p| p.parent()) { vault::start(profile.to_path_buf()); } }
             let passwords = Vec::new();
             let mut shell = Shell { window: window.clone(), chrome, chrome_overlay: None,
-                popover: None, popover_overlay: None, popover_kind: None, popover_size: (350, 320), popover_activatable: true,
+                popover: None, popover_overlay: None, popover_clip: None, popover_clip_h: std::cell::Cell::new(None), popover_painted: std::cell::Cell::new(false), popover_low: std::cell::Cell::new(false), popover_kind: None, popover_size: (350, 320), popover_activatable: true,
                 popover_rect: std::cell::Cell::new(-1), popover_gen: std::cell::Cell::new(0),
                 popover_sample_pending: std::cell::Cell::new(false), popover_shown: std::cell::Cell::new(false), popover_ghost: RefCell::new(None), popover_up: std::cell::Cell::new(false), popover_ready: std::cell::Cell::new(false),
                 tab_menu_open: std::cell::Cell::new(false), appearance_vars: std::collections::BTreeMap::new(),
@@ -4832,6 +4858,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::current_exe()?.parent().unwrap().to_owned();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let subprocess = arguments.iter().any(|arg| arg.starts_with("--type="));
+    // Pages run in renderers, copies of the zygote.
+    if arguments.iter().any(|arg| arg == "--type=zygote" || arg == "--type=renderer") { network_blocker::load_page_rules(); }
     if subprocess { no_core_dump(); }
     if !subprocess && arguments.iter().any(|arg| {
         let name = arg.split('=').next().unwrap_or("");
@@ -4951,6 +4979,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         background_color: 0xff444d59,
         ..Default::default()
     };
+    if !private && app_slug.is_none() { list_updates::spawn(profile.clone()); }
     // Chosen by the setting, not a flag: a Wayland start that fails gets a second try on X11.
     let try_wayland = window_shape::wayland() && window_shape::platform_arg().is_none();
     if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 0 {

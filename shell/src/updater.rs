@@ -62,7 +62,7 @@ fn version(text: &str) -> Option<(u32, u32, u32)> {
 /// Release files come only from this project's GitHub releases.
 const DOWNLOADS: &str = "https://github.com/RichUmbrella/Browsella/releases/download/";
 
-fn fetch(url: &str, out: Option<&Path>) -> Result<Vec<u8>, String> {
+pub(super) fn fetch(url: &str, out: Option<&Path>) -> Result<Vec<u8>, String> {
     let mut cmd = crate::command("curl");
     cmd.args(["-fsSL", "--proto", "=https", "--retry", "2", "--max-time", "900",
         "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: Browsella-updater"]);
