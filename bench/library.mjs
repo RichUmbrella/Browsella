@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Bookmarks, history and workspaces across a restart; page fullscreen in both kinds of tab.
-// node bench/library.mjs <binary> [lists|workspaces|fullscreen]   (needs an X display; fullscreen needs a window manager: PLAT=wayland in a nested KWin)
+// Bookmarks, history and workspaces across a restart; page fullscreen, saving pages and screenshots, and tab tools in both kinds of tab.
+// node bench/library.mjs <binary> [lists|workspaces|fullscreen|saving|tools]   (needs an X display; fullscreen needs a window manager: PLAT=wayland in a nested KWin)
 import {spawn,execFileSync} from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'; import {tmpdir} from 'node:os'; import {skipSetup} from './skip-setup.mjs';
 const bin=process.argv[2],s=ms=>new Promise(r=>setTimeout(r,ms));
 const srv=http.createServer((q,r)=>{r.setHeader('content-type','text/html');const n=q.url.slice(1)||'root';r.end(`<title>${n}</title><body style="height:4000px"><h1>${n}</h1><p>umbrella one umbrella two umbrella</p><input id=i autofocus><a id=l href="/linked">l</a> <a id=b target=_blank href="/blank">b</a><form action="/form"><input name=q></form>`)}).listen(0,'127.0.0.1');await s(80);const P=srv.address().port,U=n=>`http://a.localhost:${P}/${n}`;
@@ -66,5 +66,32 @@ for(const kind of['first','later']){const n='f'+kind;if(kind==='later')await tab
  await ev(p,"document.documentElement.requestFullscreen()");await s(800);await ev(p,"location.href='/x"+kind+"'");await s(1100);await T('   leaving the page ends it: '+await full('x'+kind),async()=>await full('x'+kind)===w0.replace('true','false'));
  const q=await page('x'+kind);await ev(q,"document.documentElement.requestFullscreen()");await s(800);await cmd({type:'newTab'});await s(900);const nt=(await now()).id;await go('n'+kind);await T('   another tab ends it: '+await full('n'+kind),async()=>/^false/.test(await full('n'+kind))&&+(await full('n'+kind)).split(',')[2]<900);
  const f=await tab('c'+kind);await ev(await page('c'+kind),"document.documentElement.requestFullscreen()");await s(800);await cmd({type:'close',id:f});await s(900);const left=(await now()).url.split('/').pop();await T('   closing the tab ends it: '+await full(left),async()=>/^false/.test(await full(left))&&+(await full(left)).split(',')[2]<900)}
+}
+if(mode==='saving'){
+const D=()=>{try{return fs.readdirSync(dir)}catch{return[]}};let dir=prof+'/Downloads';const dls=async()=>(await st()).downloads??[];
+const title=async(n,t)=>{await go(n);await ev(await page(n),'document.title='+JSON.stringify(t));await s(300)};
+for(const kind of['first','later']){const n='s'+kind;if(kind==='later')await tab(n);else await go(n);await until(async()=>/s\w+$/.test((await now()).url));
+ let r=await cmd({type:'savePage'});await s(900);await T(kind+' page saved: '+(r.error??'ok')+' '+D(),()=>D().includes(n+'.mhtml')&&fs.readFileSync(dir+'/'+n+'.mhtml','utf8').includes('multipart/related'));
+ r=await cmd({type:'screenshot'});await s(900);await T('   screenshot: '+(r.error??'ok'),()=>fs.readFileSync(dir+'/'+n+'.png').subarray(1,4).toString()==='PNG'&&fs.statSync(dir+'/'+n+'.png').size>2000);
+ const before=D().length;await Promise.all([cmd({type:'screenshot'}),cmd({type:'screenshot'})]);await s(1200);await T('   two quick ones give two files: '+(D().length-before),()=>D().length===before+2);
+ for(const [what,t] of[['Japanese','日本語のとても長い題名'.repeat(14)],['emoji','😀'.repeat(150)],['path','../../../etc/x:y\\z'],['dots','...'],['trailing',' a. ']]){await title('t'+what+kind,t);const b=D().length;r=await cmd({type:'savePage'});await s(700);await T('   title '+what+': '+(r.error??'ok')+' '+D().filter(f=>!/^[st](first|later)/.test(f)).slice(-1).join().slice(0,24),()=>D().length===b+1)}}
+await T('listed in downloads',async()=>(await dls()).some(d=>/mhtml$/.test(d.name)));
+await cmd({type:'setDownloadsDir',dir:''});await go('dflt');let r=await cmd({type:'savePage'});await s(800);await T('folder set back to the default: '+(r.error??'ok'),()=>D().includes('dflt.mhtml')||fs.existsSync(prof+'/dflt.mhtml'));
+dir=prof+'/Other';r=await cmd({type:'setDownloadsDir',dir});await go('oth');await cmd({type:'savePage'});await s(800);await T('own folder: '+(r.error??'ok'),()=>D().includes('oth.mhtml'));
+fs.rmSync(dir,{recursive:true});await go('del');r=await cmd({type:'savePage'});await s(900);await T('folder deleted meanwhile: '+(r.error??'ok')+' ask '+JSON.stringify((await st()).ask),async()=>D().includes('del.mhtml'));
+fs.mkdirSync(dir,{recursive:true});fs.chmodSync(dir,0o500);await go('ro');r=await cmd({type:'savePage'});await s(900);await T('folder read-only says so: '+(r.error??'ok')+' ask '+JSON.stringify((await st()).ask)?.slice(0,150),async()=>!!(await st()).ask);fs.chmodSync(dir,0o700);
+}
+if(mode==='tools'){
+const x0=()=>st();const tk=async()=>act(await st());
+for(const kind of['first','later']){const n='d'+kind;if(kind==='later')await tab(n);else await go(n);await until(async()=>page(n));
+ const w=()=>page(n).then(p=>ev(p,'innerWidth+"x"+innerHeight'));const w0=await w();let r=await cmd({type:'devTools'});await s(2500);const w1=await w();const dt=(await list()).filter(t=>/devtools/.test(t.url)).length;await T(kind+' DevTools docks: '+(r.error??'ok')+' '+w0+' -> '+w1+' targets '+dt,()=>w1!==w0);
+ await go(n+'b');await s(500);await T('   page still works beside it',async()=>(await tk()).url.endsWith(n+'b'));await cmd({type:'devTools'});await s(1200);await T('   and closes: '+await ev(await page(n+'b'),'innerWidth+"x"+innerHeight'),async()=>await ev(await page(n+'b'),'innerWidth+"x"+innerHeight')===w0);
+ await cmd({type:'devTools'});await s(1500);await tab(n+'t');await s(400);await T('   not beside another tab',async()=>await ev(await page(n+'t'),'innerWidth+"x"+innerHeight')===w0);const id=(await tk()).id;await cmd({type:'close',id});await s(500);await cmd({type:'devTools'});await s(800);
+ const me=(await tk()).id;await cmd({type:'setMuted',id:me,muted:true});await T('   mute',async()=>(await tk()).muted===true);await cmd({type:'setMuted',id:me,muted:false});await T('   unmute',async()=>(await tk()).muted===false);
+ await cmd({type:'endTab',id:me});await s(1500);let x=await x0();await T('   end tab: crashed '+act(x).crashed+' ask '+JSON.stringify(x.ask),()=>act(x).crashed);if(x.ask)await cmd({type:'answer',id:x.ask.id,ok:true,text:'',item:0});else await cmd({type:'reload'});await s(1200);await T('   and reloads',async()=>!(await tk()).crashed&&await ev(await page(n+'b'),'1+1')===2);
+ r=await cmd({type:'captureTab'});await s(700);const pic=await cmd({type:'tabPreview',id:me});await T('   hover picture: '+String(pic.image).length,()=>/^data:image/.test(pic.image));
+ const pf=await cmd({type:'getPerformance'});await T('   performance figures '+JSON.stringify(pf).slice(0,90),()=>!pf.error);
+ r=await cmd({type:'setBlockingAllowed',allowed:true});await s(900);await cmd({type:'setBlockingAllowed',allowed:false});await s(700);await T('   page alive after the switch',async()=>await ev(await page(n+'b'),'1+1')===2)}
+await tab('c1');await tab('c2');await tab('c3');const ts=(await x0()).tabs;const c2=ts.find(t=>/c2$/.test(t.url)).id;await cmd({type:'pin',id:ts[0].id,pinned:true});await cmd({type:'activate',id:c2});await cmd({type:'closeLeft'});await s(700);await T('close left keeps the pinned: '+await names(),async()=>(await x0()).tabs.length===3);await cmd({type:'closeOthers',id:c2});await s(700);await T('close others keeps the pinned: '+await names(),async()=>(await x0()).tabs.length===2);
 }
 await done();

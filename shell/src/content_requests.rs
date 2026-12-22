@@ -355,7 +355,7 @@ pub fn default_dir() -> Option<PathBuf> {
 
 // Only the chosen directory receives downloads; names are sanitized and
 // collisions get a numeric suffix so an existing file is never overwritten.
-fn sanitize_name(name: &str) -> String {
+pub(super) fn sanitize_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '_' } else { c }).collect();
     let cleaned = cleaned.trim().trim_start_matches('.').trim();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." { return "Download".into(); }
@@ -368,7 +368,7 @@ fn sanitize_name(name: &str) -> String {
     format!("{}{ext}", cleaned[..end].trim_end())
 }
 
-fn collision_path(dir: &std::path::Path, name: &str, kept: impl Fn(&std::path::Path) -> bool) -> PathBuf {
+pub(super) fn collision_path(dir: &std::path::Path, name: &str, kept: impl Fn(&std::path::Path) -> bool) -> PathBuf {
     let candidate = dir.join(name);
     if !candidate.exists() && !kept(&candidate) { return candidate; }
     let path = std::path::Path::new(name);
@@ -1515,7 +1515,7 @@ wrap_context_menu_handler! {
                 }
                 CTX_SAVE_PAGE | CTX_SCREENSHOT => if let Some(b) = browser {
                     let kind = if command_id == CTX_SAVE_PAGE { super::page_save::Kind::Page } else { super::page_save::Kind::Screenshot };
-                    if let Some(dir) = super::peek(|slot| slot.as_ref()?.downloads_dir.clone()) { super::page_save::save(b, &dir, kind); }
+                    super::page_save::save(b, kind);
                 },
                 CTX_ADD_WORD => {
                     let word = CefString::from(&params.misspelled_word()).to_string();

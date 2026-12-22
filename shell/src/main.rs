@@ -3461,7 +3461,7 @@ impl Shell {
             Command::SavePage | Command::Screenshot => {
                 let _ = self.set_popover(None);
                 let kind = if matches!(command, Command::SavePage) { page_save::Kind::Page } else { page_save::Kind::Screenshot };
-                page_save::save(&active, self.downloads_dir.as_deref()?, kind)?;
+                page_save::save(&active, kind)?;
             }
             Command::DevTools => {
                 let _ = self.set_popover(None);
