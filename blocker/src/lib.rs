@@ -453,11 +453,20 @@ mod tests {
         eprintln!("bundled engine built in {:?}", start.elapsed());
         let page = blocker.cosmetic("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
         assert!(page.injected_script.contains("jsonPrune("), "YouTube player ad pruning scriptlet");
+        assert!(!page.injected_script.contains("serverContract"), "player reloads YouTube refuses");
         assert!(page.hide_selectors.iter().any(|s| s.contains("ytd-ad-slot-renderer")), "YouTube ad slot hiding");
         assert!(blocker.matches("https://googleads.g.doubleclick.net/pagead/id", "https://www.youtube.com/", "xmlhttprequest", "GET").unwrap());
         assert!(!blocker.matches("https://i.ytimg.com/vi/x/hqdefault.jpg", "https://www.youtube.com/", "image", "GET").unwrap());
         eprintln!("youtube: {} selectors, {} procedural, {} bytes script",
             page.hide_selectors.len(), page.procedural_actions.len(), page.injected_script.len());
+    }
+
+    /// A lost quote here is broken JSON for the page: YouTube then said "You're offline" on every video with ads.
+    #[test]
+    fn replacements_keep_their_quotes() {
+        let script = |rule: &str| Blocker::from_lists(&[(rule, true)]).cosmetic("https://a.example/").injected_script;
+        assert!(script(r#"||a.example/api?$xhr,1p,replace=/"adSlots"/"no_ads"/"#).contains(r#""\"no_ads\"""#));
+        assert!(script(r#"||a.example/api?$xhr,1p,replace=/"on":true/"on":false\,"b":1/"#).contains(r#""\"on\":false,\"b\":1""#));
     }
 
     /// A rule for a scriptlet or stand-in we don't have does nothing, silently: 1,900 once did.

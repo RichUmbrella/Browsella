@@ -28,6 +28,7 @@ pub fn spawn(profile: std::path::PathBuf) {
                     Err(error) => eprintln!("Browsella: filter lists not updated: {error}"),
                 }
             }
+            if super::network_blocker::enabled() && super::network_blocker::page_rules_outdated(&profile) { super::network_blocker::lists_changed(); }
             std::thread::sleep(Duration::from_secs(60 * 60));
         }
     });

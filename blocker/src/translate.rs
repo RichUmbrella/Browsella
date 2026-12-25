@@ -29,8 +29,18 @@ fn value<'a>(options: &[&'a str], names: &[&str]) -> Option<&'a str> {
 
 fn escape_commas(text: &str) -> String { split_plain(text, ',').join("\\,") }
 
+/// `text` as one scriptlet argument. Quotes around an argument are dropped, so text that starts with one goes inside another kind.
+fn argument(text: &str) -> Option<String> {
+    if !text.starts_with(['"', '\'', '`']) { return Some(escape_commas(text)); }
+    let quote = ['\'', '"', '`'].into_iter().find(|quote| !text.contains(*quote))?;
+    Some(format!("{quote}{}{quote}", text.replace("\\,", ",")))
+}
+
 /// `line`, or the rules that stand for it (none: it has no equivalent and adblock-rust drops it anyway).
 pub fn translate(line: &str) -> Vec<String> {
+    // shortcut: uBO reloads YouTube's player with altered requests as soon as it buffers; YouTube refuses those and the video
+    // never starts. Left alone it starts after a few seconds, without the ad. Drop this once uBO's own rule works (2026-12-25).
+    if line.starts_with("www.youtube.com##+js(rpnt, script,") && line.contains("serverContract") { return Vec::new(); }
     if let Some((domains, rule)) = line.split_once("##^").or_else(|| line.split_once("#@#^")) {
         return html_filter(domains, rule, line.contains("#@#^")).into_iter().collect();
     }
@@ -75,7 +85,7 @@ fn replace_rule(pattern: &str, options: &[&str], replace: &str) -> Vec<String> {
         None if has(&["3p", "third-party"]) => return Vec::new(),
         None => match host { Some(host) => host.to_owned(), None => return Vec::new() },
     };
-    let (find, with) = (format!("/{}/{flags}", escape_commas(find)), escape_commas(with));
+    let (find, Some(with)) = (format!("/{}/{flags}", escape_commas(find)), argument(with)) else { return Vec::new() };
     if has(&["xhr", "xmlhttprequest"]) {
         let url = if pattern == "*" || pattern.is_empty() { "*".to_owned() } else { format!("/{}/", url_regex(pattern)) };
         ["trusted-replace-xhr-response", "trusted-replace-fetch-response"].iter()
@@ -158,9 +168,10 @@ mod tests {
         assert_eq!(one("a.tv##^.ad"), "a.tv##.ad");
         assert!(translate("a.tv##^responseheader(location)").is_empty());
         assert_eq!(translate(r#"||a.tv/list?$xhr,1p,replace=/"ads":\[.*?\]\,/"none"/g"#), [
-            r#"a.tv##+js(trusted-replace-xhr-response, /"ads":\[.*?\]\,/g, "none", /a\.tv\/list\?/)"#,
-            r#"a.tv##+js(trusted-replace-fetch-response, /"ads":\[.*?\]\,/g, "none", /a\.tv\/list\?/)"#]);
+            r#"a.tv##+js(trusted-replace-xhr-response, /"ads":\[.*?\]\,/g, '"none"', /a\.tv\/list\?/)"#,
+            r#"a.tv##+js(trusted-replace-fetch-response, /"ads":\[.*?\]\,/g, '"none"', /a\.tv\/list\?/)"#]);
         assert_eq!(one("||a.tv^$doc,replace=/popunder//"), "a.tv##+js(trusted-rpnt, script, /popunder/, )");
+        assert!(translate("www.youtube.com##+js(rpnt, script, /(\\(function serverContract\\(\\)|^if)/, x)").is_empty());
         // Everything else stays as it is.
         for line in ["||ads.example^", "a.tv##.ad", "/x\\.js$/$script,3p", "@@||a.tv^$ghide"] { assert_eq!(one(line), line); }
     }

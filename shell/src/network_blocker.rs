@@ -110,7 +110,7 @@ pub fn set_custom_filters(text: &str) -> std::io::Result<()> {
 /// The profile's lists were updated: requests use them now, page rules from the next start.
 pub fn lists_changed() {
     if let (Some(profile), Some(rules)) = (saved_settings(), profile_lists(false, |lists| Blocker::cosmetic_from_lists(lists).serialized_rules())) {
-        if let Err(error) = super::list_updates::write(&profile.join(PAGE_RULES_FILE), &rules) { eprintln!("Browsella: page rules not saved: {error}"); }
+        if let Err(error) = super::list_updates::write(&profile.join(PAGE_RULES_FILE), &[PAGE_RULES_ID, &rules].concat()) { eprintln!("Browsella: page rules not saved: {error}"); }
     }
     rebuild();
 }
@@ -132,12 +132,23 @@ fn rebuild() {
 /// from reads the file as it starts, before its sandbox closes (`load_page_rules`).
 const PAGE_RULES_FILE: &str = "page-rules.dat";
 const PAGE_RULES_ENV: &str = "BROWSELLA_PAGE_RULES";
+/// The file starts with this: rules another build compiled are not used.
+const PAGE_RULES_ID: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/page-rules.id"));
 static PAGE_RULES: OnceLock<Vec<u8>> = OnceLock::new();
 
 /// Start of a child process.
 pub fn load_page_rules() {
     let Some(path) = std::env::var_os(PAGE_RULES_ENV) else { return };
-    if let Ok(rules) = fs::read(path) { let _ = PAGE_RULES.set(rules); }
+    if let Some(rules) = fs::read(path).ok().and_then(own_page_rules) { let _ = PAGE_RULES.set(rules); }
+}
+
+fn own_page_rules(mut file: Vec<u8>) -> Option<Vec<u8>> {
+    file.starts_with(PAGE_RULES_ID).then(|| { file.drain(..PAGE_RULES_ID.len()); file })
+}
+
+/// Another build compiled the saved page rules: `lists_changed` makes them again.
+pub fn page_rules_outdated(profile: &std::path::Path) -> bool {
+    fs::read(profile.join(PAGE_RULES_FILE)).is_ok_and(|file| own_page_rules(file).is_none())
 }
 
 /// A private window: the main profile's blocker settings, never written to.
@@ -655,6 +666,12 @@ wrap_resource_request_handler! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_rules_from_another_build_are_not_used() {
+        assert_eq!(super::own_page_rules([super::PAGE_RULES_ID, b"rules"].concat()).as_deref(), Some(&b"rules"[..]));
+        assert_eq!(super::own_page_rules(b"rules from an older build".to_vec()), None);
+    }
 
     #[test]
     fn embedded_rules_match_live_network_and_cosmetic_filters() {

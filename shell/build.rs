@@ -6,6 +6,9 @@ fn main() {
     let rules = browsella_blocker::Blocker::bundled().serialized_rules();
     std::fs::write(out.join("bundled-rules.dat"), rules).expect("write bundled rules");
     let page_rules = browsella_blocker::Blocker::bundled_cosmetic().serialized_rules();
+    // Marks the page rules a profile compiles: a build that translates rules differently must not use old ones.
+    let id = std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), &page_rules);
+    std::fs::write(out.join("page-rules.id"), id.to_be_bytes()).expect("write page rules id");
     std::fs::write(out.join("page-rules.dat"), page_rules).expect("write page rules");
     std::fs::write(out.join("socket-hosts.dat"), browsella_blocker::listed_hosts(&browsella_blocker::BUNDLED_LISTS)).expect("write socket hosts");
     let root = std::env::var("BROWSELLA_CEF_LIB").expect("Run scripts/build-cef.sh");
