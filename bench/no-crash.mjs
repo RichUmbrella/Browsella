@@ -109,8 +109,11 @@ const send = (method, params = {}, sessionId) => new Promise((resolve, reject) =
 async function start() {
   profile = fs.mkdtempSync(path.join(os.tmpdir(), 'browsella-crash-'));
   for (const file of ['filter-lists-checked', 'password-manager-off']) fs.writeFileSync(path.join(profile, file), '');
+  // Its own home, so the download check does not save into the real Downloads folder.
+  const home = path.join(profile, 'home'); fs.mkdirSync(path.join(home, 'Downloads'), { recursive: true });
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') };
   dead = false; id = 0; waiting = new Map();
-  child = spawn(bin, [`--ozone-platform=${wayland ? 'wayland' : 'x11'}`, '--password-store=basic', `--user-data-dir=${profile}`, '--remote-debugging-port=0', `${site}/first`, `${site}/second`], { stdio: 'ignore', detached: true });
+  child = spawn(bin, [`--ozone-platform=${wayland ? 'wayland' : 'x11'}`, '--password-store=basic', `--user-data-dir=${profile}`, '--remote-debugging-port=0', `${site}/first`, `${site}/second`], { stdio: 'ignore', detached: true, env });
   child.on('exit', (code, signal) => { dead = `BROWSER DIED (${signal ?? 'exit ' + code})`; });
   for (let n = 0; n < 100; n++) {
     try {

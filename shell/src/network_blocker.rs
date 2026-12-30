@@ -57,21 +57,25 @@ fn host_of(url: &str) -> Option<String> { url::Url::parse(url).ok()?.host_str().
 /// Is blocking off on the site of `url` (that host or any host under it)?
 pub fn allowed_on(url: &str) -> bool {
     let Some(host) = host_of(url) else { return false };
-    ALLOWED.read().ok().and_then(|set| set.as_ref().map(|set| set.iter().any(|site| host == *site || host.ends_with(&format!(".{site}"))))).unwrap_or(false)
+    ALLOWED.read().ok().and_then(|set| set.as_ref().map(|set| set.iter().any(|site| covers(site, &host)))).unwrap_or(false)
 }
 
 pub fn allowed_sites() -> Vec<String> { ALLOWED.read().ok().and_then(|set| set.clone()).map(|set| set.into_iter().collect()).unwrap_or_default() }
 
-/// Turns blocking off (`allowed`) or back on for one site, and saves the list.
+/// `host` is `site` or under it.
+fn covers(site: &str, host: &str) -> bool { host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')) }
+
+/// Turns blocking off (`allowed`) or back on for one site, and saves the list. Back on also drops
+/// an entry for the site above it: otherwise the switch would do nothing on a subdomain.
 pub fn set_allowed(site: &str, allowed: bool) -> std::io::Result<()> {
     let site = site_key(site.trim());
-    if site.is_empty() || site.len() > 253 || !site.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':') {
+    if site.is_empty() || site.len() > 253 || !site.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)) {
         return Err(std::io::Error::other("not a site"));
     }
     let list = {
         let mut set = ALLOWED.write().map_err(|_| std::io::Error::other("lock"))?;
         let set = set.get_or_insert_with(Default::default);
-        if allowed { if set.len() < 1000 { set.insert(site); } } else { set.remove(&site); }
+        if allowed { if set.len() < 1000 { set.insert(site); } } else { set.retain(|off| !covers(off, &site)); }
         set.iter().cloned().collect::<Vec<_>>().join("\n")
     };
     if let Some(profile) = saved_settings() { super::vault::write_atomic(&profile.join("blocking-allowed-sites.txt"), list.as_bytes())?; }
@@ -666,6 +670,11 @@ wrap_resource_request_handler! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_covers_itself_and_its_subdomains_only() {
+        for (host, want) in [("a.com", true), ("news.a.com", true), ("ba.com", false), ("com", false)] { assert_eq!(super::covers("a.com", host), want, "{host}"); }
+    }
 
     #[test]
     fn page_rules_from_another_build_are_not_used() {

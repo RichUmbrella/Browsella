@@ -3532,6 +3532,8 @@ impl Shell {
             }
             Command::RemoveExtension { dir } => {
                 let target = dir.trim();
+                // Its folder is deleted below: only ever one from the list, never a path made up of "..".
+                if !self.extensions.iter().any(|d| d == target) { return None; }
                 self.extensions.retain(|d| d != target);
                 self.pinned_extensions.retain(|d| d != target);
                 self.disabled_extensions.retain(|d| d != target);
